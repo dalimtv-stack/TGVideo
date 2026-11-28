@@ -52,16 +52,23 @@ function ensureMedia3Dependencies() {
     return;
   }
   let gradle = fs.readFileSync(BUILD_GRADLE_PATH, 'utf-8');
+  const media3Version = '1.11.1';
   if (!gradle.includes('androidx.media3:media3-exoplayer')) {
     const media3Deps = `
-    // AndroidX Media3 ExoPlayer para reproducción nativa y Android TV
-    implementation 'androidx.media3:media3-exoplayer:1.5.1'
-    implementation 'androidx.media3:media3-ui:1.5.1'
-    implementation 'androidx.media3:media3-common:1.5.1'
+    // AndroidX Media3 ExoPlayer para reproducción nativa y Android TV (versión más reciente)
+    implementation 'androidx.media3:media3-exoplayer:${media3Version}'
+    implementation 'androidx.media3:media3-ui:${media3Version}'
+    implementation 'androidx.media3:media3-common:${media3Version}'
 `;
     gradle = gradle.replace(/dependencies\s*\{/, 'dependencies {' + media3Deps);
     fs.writeFileSync(BUILD_GRADLE_PATH, gradle, 'utf-8');
-    console.log('[prepare-android] Dependencias AndroidX Media3 (1.5.1) inyectadas en build.gradle.');
+    console.log(`[prepare-android] Dependencias AndroidX Media3 (${media3Version}) inyectadas en build.gradle.`);
+  } else {
+    gradle = gradle.replace(/implementation\s+['"]androidx\.media3:media3-exoplayer:[^'"]+['"]/g, `implementation 'androidx.media3:media3-exoplayer:${media3Version}'`);
+    gradle = gradle.replace(/implementation\s+['"]androidx\.media3:media3-ui:[^'"]+['"]/g, `implementation 'androidx.media3:media3-ui:${media3Version}'`);
+    gradle = gradle.replace(/implementation\s+['"]androidx\.media3:media3-common:[^'"]+['"]/g, `implementation 'androidx.media3:media3-common:${media3Version}'`);
+    fs.writeFileSync(BUILD_GRADLE_PATH, gradle, 'utf-8');
+    console.log(`[prepare-android] Dependencias AndroidX Media3 actualizadas a (${media3Version}) en build.gradle.`);
   }
 }
 

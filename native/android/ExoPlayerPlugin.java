@@ -258,7 +258,7 @@ public class ExoPlayerPlugin extends Plugin {
 
         getActivity().runOnUiThread(() -> {
             if (player != null) {
-                setScrubbingModeInternal(enabled);
+                player.setScrubbingModeEnabled(enabled);
 
                 if (enabled) {
                     player.setSeekParameters(SeekParameters.CLOSEST_SYNC);
@@ -465,28 +465,13 @@ public class ExoPlayerPlugin extends Plugin {
         }
     }
 
-    /**
-     * Invocación segura de setScrubbingModeEnabled por reflexión para compatibilidad
-     * con distintas versiones de Media3 (introducido en Media3 1.8.0).
-     */
-    private void setScrubbingModeInternal(boolean enabled) {
-        if (player == null) return;
-        try {
-            java.lang.reflect.Method m = player.getClass().getMethod("setScrubbingModeEnabled", boolean.class);
-            m.invoke(player, enabled);
-        } catch (Throwable t) {
-            // No disponible en Media3 < 1.8.0; no interrumpe la reproducción ni la compilación
-            Log.d(TAG, "setScrubbingModeEnabled no soportado en esta versión de Media3");
-        }
-    }
-
     private void stopPlayback() {
         stopProgressTimer();
         if (streamServer != null) {
             streamServer.cleanPending();
         }
         if (player != null) {
-            setScrubbingModeInternal(false);
+            player.setScrubbingModeEnabled(false);
             player.stop();
             player.clearMediaItems();
             player.release();
