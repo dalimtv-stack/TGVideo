@@ -22,6 +22,39 @@ export async function playExoPlayer(opts) {
   const {
     client, peerOf, file, title, profile, resumeAt = 0, mount, sync, nextFile, onNext, fallbackToArt, switchPlayer, onClose,
   } = opts;
+  const activeSync = sync || (typeof window !== "undefined" ? window.sync : null);
+  const activeProfile = profile || (typeof window !== "undefined" ? window.currentProfile : null);
+
+  const resolveFileKey = () => String(
+    file?.key ||
+    (file?.channelId && file?.messageId ? `${file.channelId}:${file.messageId}` : "") ||
+    (file?.channel?.id && file?.messageId ? `${file.channel.id}:${file.messageId}` : "") ||
+    (title?.channel?.id && file?.messageId ? `${title.channel.id}:${file.messageId}` : "") ||
+    file?.id ||
+    file?.messageId ||
+    ""
+  );
+
+  const saveAndPushProgress = (pos, dur, isCompleted = false, immediate = false) => {
+    const fKey = resolveFileKey();
+    const pid = activeProfile?.id;
+    if (!fKey || !pid || dur <= 0) return null;
+    const prg = saveProgress(pid, fKey, Math.floor(pos), Math.floor(dur), isCompleted);
+    if (activeSync) {
+      try {
+        if (immediate) {
+          activeSync.pushProfile({ profile: activeProfile, progress: prg }).catch(err => {
+            console.warn("[exoplayer] Error en pushProfile:", err);
+          });
+        } else {
+          activeSync.schedulePush({ profile: activeProfile, progress: prg });
+        }
+      } catch (err) {
+        console.warn("[exoplayer] Fallo programando sync:", err);
+      }
+    }
+    return prg;
+  };
 
   const isAndroidNative = typeof window !== 'undefined' &&
     (window.Capacitor?.isNativePlatform?.() || window.Capacitor?.platform === 'android');

@@ -96,8 +96,22 @@ function makeTitle({ id, ch, name, origen, seccion, files }) {
 const YEAR_RE = /\b((?:19|20)\d{2})\b/;
 const YEAR_GROUP_RE = /^(?:por\s+año|por\s+ano|años|anos|décadas|decadas|por\s+década|por\s+decada)$/i;
 
+export function isGenericFileName(name = '') {
+  const clean = String(name || '')
+    .trim()
+    .replace(/\.[a-zA-Z0-9]{2,5}$/i, '')
+    .replace(/^[\[\(].*?[\]\)]\s*/, '');
+  if (!clean || clean.length < 2) return true;
+  return (
+    /^(?:video|vid|mov|img|file|document|input|stream|pvi)?[-_ ]?\d{4}[-_ ]?\d{2}[-_ ]?\d{2}/i.test(clean) ||
+    /^(?:video|vid|file|document|input|stream|pvi)?[-_ ]?\d+$/i.test(clean) ||
+    /^(?:serie|desconocida|unknown|sin secci[oó]n|\(sin secci[oó]n\)|\d+)$/i.test(clean)
+  );
+}
+
 // Nombre de la serie a partir del archivo: texto anterior a S01E02 / 1x02 / T1E02 / T01, E04 / Lupin T1 C01
 export function seriesNameFromFile(fileName = '', trailingMap = null, numberedMap = null) {
+  if (isGenericFileName(fileName)) return null;
   if (trailingMap) {
     const trailingInfo = getTrailingSeriesForFile(fileName, trailingMap);
     if (trailingInfo?.candidate) return trailingInfo.candidate;
@@ -117,7 +131,7 @@ export function seriesNameFromFile(fileName = '', trailingMap = null, numberedMa
   let name = (m ? m[1] : base).replace(/[\s\-–—:,]+$/, '').replace(/\s+/g, ' ').trim();
   // Quitar año al final entre paréntesis si existe (ej. "Breaking Bad (2008)" -> "Breaking Bad")
   name = name.replace(/\s*[\(\[]?(?:19|20)\d{2}[\)\]]?\s*$/, '').trim();
-  if (!name || name.length < 2 || /^(?:serie|desconocida|unknown|sin secci[oó]n|\(sin secci[oó]n\)|video|file|input|\d+)$/i.test(name)) {
+  if (!name || name.length < 2 || isGenericFileName(name) || /^(?:serie|desconocida|unknown|sin secci[oó]n|\(sin secci[oó]n\)|video|file|input|\d+)$/i.test(name)) {
     return null;
   }
   return name;
@@ -683,6 +697,7 @@ export async function buildTitles(client, channels, peerOf, onProgress, cache = 
           if (!name || typeof name !== 'string') return false;
           const trimmed = name.trim();
           if (trimmed.length < 2) return false;
+          if (isGenericFileName(trimmed)) return false;
           if (/^(?:serie|desconocida|unknown|sin secci[oó]n|\(sin secci[oó]n\)|video|file|input|\d+)$/i.test(trimmed)) return false;
           return true;
         };
@@ -705,6 +720,23 @@ export async function buildTitles(client, channels, peerOf, onProgress, cache = 
           }
           else if (isValidSeriesCandidate(prefixName)) sName = prefixName;
           else if (isValidSeriesCandidate(sectionName)) sName = sectionName;
+
+          // Si el nombre del archivo es genérico o no dio candidato válido, buscar en el caption
+          if (!sName && (f.rawCaption || f.caption)) {
+            const rawCap = f.rawCaption || f.caption;
+            const capSeries = seriesNameFromFile(rawCap);
+            if (isValidSeriesCandidate(capSeries)) {
+              sName = capSeries;
+              const capYear = extractTitleAndYear(rawCap).year;
+              if (capYear && !f.yearHint) f.yearHint = capYear;
+            } else {
+              const capCand = extractTitlesFromCaption(rawCap)[0];
+              if (isValidSeriesCandidate(capCand?.title)) {
+                sName = capCand.title;
+                if (capCand.year && !f.yearHint) f.yearHint = capCand.year;
+              }
+            }
+          }
 
           if (fileTmdb || sName) {
             currentUnknownGroup = null;

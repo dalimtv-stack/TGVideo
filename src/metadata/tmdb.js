@@ -398,6 +398,7 @@ export async function fetchTmdbTrailer(type, id, signal) {
 }
 
 const normalize = s => String(s || "")
+  .replace(/½/g, " 1/2 ")
   .replace(/ñ/g, "n").replace(/Ñ/g, "N")
   .normalize("NFD")
   .replace(/[\u0300-\u036f]/g, "")
@@ -552,6 +553,12 @@ async function searchTmdbCandidates(type, query, year, signal) {
       params[type === "tv" ? "first_air_date_year" : "year"] = String(searchYear).trim();
     }
     let res = await request(`/search/${type}`, params, signal).catch(() => null);
+    if ((!res?.results || res.results.length === 0) && cleanQ.includes('½')) {
+      res = await request(`/search/${type}`, { ...params, query: cleanQ.replace(/½/g, ' 1/2 ').replace(/\s+/g, ' ').trim() }, signal).catch(() => null);
+    }
+    if ((!res?.results || res.results.length === 0) && cleanQ.includes('1/2')) {
+      res = await request(`/search/${type}`, { ...params, query: cleanQ.replace(/1\/2/g, '½').trim() }, signal).catch(() => null);
+    }
     if ((!res?.results || res.results.length === 0) && searchYear && type !== "collection") {
       res = await request(`/search/${type}`, { query: cleanQ }, signal).catch(() => null);
     }
@@ -638,10 +645,8 @@ async function searchTmdbCandidates(type, query, year, signal) {
 const CAPTION_MISS = new Set();
 
 async function searchByCaptions(type, title, alreadyTried, signal) {
-  if (title?.isUnknownSeries || /^serie\s+desconocida/i.test(title?.nombre || '')) {
-    return null;
-  }
   const captions = [...new Set((title.archivos || []).map(f => f.rawCaption || f.caption).filter(c => c && c.trim()))].slice(0, 5);
+  if (!captions.length) return null;
   for (const caption of captions) {
     const cands = extractTitlesFromCaption(caption);
     for (const cand of cands) {
@@ -810,6 +815,11 @@ async function enrichSaga(title, { signal } = {}) {
   };
   await kv.set(cacheKey, metadata).catch(error => console.warn("[tmdb] Caché no disponible", error));
   title.metadata = metadata;
+  if (metadata.id) title.tmdbId = metadata.id;
+  if (metadata.name && (title.isUnknownSeries || !title.nombre || /^serie\s+desconocida/i.test(title.nombre))) {
+    title.nombre = metadata.name;
+    title.isUnknownSeries = false;
+  }
   return metadata;
 }
 
@@ -1006,6 +1016,11 @@ export async function enrichTitle(title, { signal } = {}) {
     collection, ageRating };
   await kv.set(cacheKey, metadata).catch(error => console.warn("[tmdb] Caché no disponible", error));
   title.metadata = metadata;
+  if (metadata.id) title.tmdbId = metadata.id;
+  if (metadata.name && (title.isUnknownSeries || !title.nombre || /^serie\s+desconocida/i.test(title.nombre))) {
+    title.nombre = metadata.name;
+    title.isUnknownSeries = false;
+  }
   return metadata;
 }
 

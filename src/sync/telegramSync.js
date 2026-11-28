@@ -1,5 +1,6 @@
 // src/sync/telegramSync.js
 import { Api } from 'telegram';
+import { CustomFile } from 'telegram/client/uploads.js';
 import { loadFavorites, loadProgress } from '../player/progress.js';
 import { mergeImagePrefMaps, readImagePrefs } from '../metadata/imagePrefs.js';
 import { createImagePrefsSync } from './imagePrefsSync.js';
@@ -723,7 +724,7 @@ export function createTelegramSync({ getClient, peerOf }) {
       }
 
       // Asegurar que el progreso local quede incluido y fusionado exhaustivamente
-      const localPrg = typeof loadProgress === 'function' ? loadProgress(pid) : {};
+      const localPrg = typeof loadProgress === 'function' ? (rawPid && rawPid !== pid ? mergeProgress(loadProgress(rawPid), loadProgress(pid)) : loadProgress(pid)) : {};
       const currentPrg = snapshot.progress && Object.keys(snapshot.progress).length > 0
         ? mergeProgress(localPrg, snapshot.progress)
         : localPrg;
@@ -747,6 +748,8 @@ export function createTelegramSync({ getClient, peerOf }) {
       });
 
       if (sentMsg?.id) {
+        listFilesCache = null;
+        listFilesCacheTime = 0;
         docCache.set(sentMsg.id, snapshot);
         if (typeof localStorage !== 'undefined') {
           try {

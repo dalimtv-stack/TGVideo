@@ -3,7 +3,7 @@
 import { applyEpisodeOverrides, applySeriesMoves, getEpisodeSeriesMove } from './externalTitlesCache.js';
 import { isVideoMessage, getFileName, parseCaption, parseEpisode, detectTrailingSeriesMap, getTrailingSeriesForFile, detectNumberedSeriesMap, getNumberedSeriesForFile } from '../library/parse.js';
 import { extractTitleAndYear, extractTitlesFromCaption } from '../metadata/tmdb.js';
-import { seriesNameFromFile, normalizeMovieKey } from '../library/titles.js';
+import { seriesNameFromFile, normalizeMovieKey, isGenericFileName } from '../library/titles.js';
 import { getOverride, getOverrideByTmdbId } from '../metadata/overrides.js';
 
 function resolveExternalMetadata(id, tmdbId, files, virtualId, metadataMap = {}) {
@@ -300,6 +300,23 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
         if (!f.episode || f.episode === 0) f.episode = numberedInfo.episode;
       } else if (isValidSeriesCandidate(prefixCandidate)) {
         knownName = prefixCandidate;
+      }
+
+      // Si el nombre del archivo es genérico o no dio candidato, buscar en el caption
+      if (!knownName && (f.rawCaption || f.caption)) {
+        const rawCap = f.rawCaption || f.caption;
+        const capSeries = seriesNameFromFile(rawCap);
+        if (isValidSeriesCandidate(capSeries)) {
+          knownName = capSeries;
+          const capYear = extractTitleAndYear(rawCap).year;
+          if (capYear && !f.yearHint) f.yearHint = capYear;
+        } else {
+          const capCand = extractTitlesFromCaption(rawCap)[0];
+          if (isValidSeriesCandidate(capCand?.title)) {
+            knownName = capCand.title;
+            if (capCand.year && !f.yearHint) f.yearHint = capCand.year;
+          }
+        }
       }
 
       if (!f.season || f.season <= 0) {

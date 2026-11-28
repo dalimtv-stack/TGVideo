@@ -20,7 +20,7 @@ import { createTelegramClient } from './core/telegram.js';
 import { createTelegramSync, getCachedProfiles } from './sync/telegramSync.js';
 import { loadLibrary, restoreLocalLibraryCache } from './library/channels.js';
 import { buildTitles, mergeMoviesByTmdb, attachAutoCollections } from './library/titles.js';
-import { buildHomeRows, posterColor, hasLibraryChanges, smoothUpdateHomeRows } from './ui/home.js';
+import { buildHomeRows, posterColor, hasLibraryChanges, smoothUpdateHomeRows, updateHomeContinueWatching } from './ui/home.js';
 import { getNewsPrefs } from './library/newsPrefs.js';
 import { initDpad, setBackHandler, focusFirst, focusInRow } from './ui/dpad.js';
 import { loadProgress, loadFavorites, saveFavorites, mergeFavorites, writeFullProgress, titleState, isFavorite, toggleFavorite, toggleAllWatched } from './player/progress.js';
@@ -90,50 +90,28 @@ function showError(msg) {
 
 function promptUI(title, placeholder = '', type = 'text') {
   return new Promise((resolve) => {
-    showScreen(`
-      <div class="screen center">
-        <h2>${title}</h2>
-        <input id="prompt-input" type="${type}" placeholder="${placeholder}"
-               style="margin:1.5rem 0;padding:0.8rem 1rem;width:min(320px,90%);font-size:1.1rem;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#fff;" />
-        <button id="prompt-ok" class="btn">Continuar</button>
-      </div>
-    `);
+    showScreen(`<div class="screen center"><h2>${title}</h2><input id="prompt-input" type="${type}" placeholder="${placeholder}" style="margin:1.5rem 0;padding:0.8rem 1rem;width:min(320px,90%);font-size:1.1rem;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#fff;" /><button id="prompt-ok" class="btn">Continuar</button></div>`);
     const input = document.getElementById('prompt-input');
-    const btn = document.getElementById('prompt-ok');
-    input?.focus();
     const submit = () => resolve(input?.value?.trim() || '');
-    btn?.addEventListener('click', submit);
+    input?.focus();
+    document.getElementById('prompt-ok')?.addEventListener('click', submit);
     input?.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
   });
 }
 
 function promptPhoneUI() {
   return new Promise((resolve) => {
-    showScreen(`
-      <div class="screen center">
-        <h2>Número de teléfono</h2>
-        <p style="color:#aaa;font-size:0.95rem;margin-top:0.4rem;">Introduce tu prefijo y tu número de Telegram:</p>
-        <div style="display:flex;gap:0.6rem;margin:1.5rem 0;width:min(340px,92%);align-items:center;justify-content:center;">
-          <input id="prompt-phone-prefix" type="tel" inputmode="tel" data-focusable value="+34"
-                 style="padding:0.8rem 0.6rem;width:76px;text-align:center;font-size:1.1rem;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#fff;" />
-          <input id="prompt-phone-num" type="tel" inputmode="tel" data-focusable placeholder="600 000 000"
-                 style="flex:1;padding:0.8rem 1rem;font-size:1.1rem;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#fff;" />
-        </div>
-        <button id="prompt-ok" class="btn" data-focusable>Continuar</button>
-      </div>
-    `);
+    showScreen(`<div class="screen center"><h2>Número de teléfono</h2><p style="color:#aaa;font-size:0.95rem;margin-top:0.4rem;">Introduce tu prefijo y tu número de Telegram:</p><div style="display:flex;gap:0.6rem;margin:1.5rem 0;width:min(340px,92%);align-items:center;justify-content:center;"><input id="prompt-phone-prefix" type="tel" inputmode="tel" data-focusable value="+34" style="padding:0.8rem 0.6rem;width:76px;text-align:center;font-size:1.1rem;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#fff;" /><input id="prompt-phone-num" type="tel" inputmode="tel" data-focusable placeholder="600 000 000" style="flex:1;padding:0.8rem 1rem;font-size:1.1rem;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#fff;" /></div><button id="prompt-ok" class="btn" data-focusable>Continuar</button></div>`);
     const prefixInput = document.getElementById('prompt-phone-prefix');
     const numInput = document.getElementById('prompt-phone-num');
-    const btn = document.getElementById('prompt-ok');
     numInput?.focus();
     const submit = () => {
       let pref = prefixInput?.value?.trim() || '+34';
       if (!pref.startsWith('+')) pref = '+' + pref;
       const num = numInput?.value?.replace(/\s+/g, '').trim();
-      if (!num) return;
-      resolve(pref + num);
+      if (num) resolve(pref + num);
     };
-    btn?.addEventListener('click', submit);
+    document.getElementById('prompt-ok')?.addEventListener('click', submit);
     numInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
     prefixInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') numInput?.focus(); });
   });
@@ -141,53 +119,27 @@ function promptPhoneUI() {
 
 function promptCodeUI() {
   return new Promise((resolve) => {
-    showScreen(`
-      <div class="screen center">
-        <h2>Código de Telegram</h2>
-        <p style="color:#aaa;font-size:0.95rem;margin-top:0.4rem;">Introduce el código numérico recibido en Telegram:</p>
-        <input id="prompt-input" type="tel" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code" data-focusable placeholder="12345"
-               style="margin:1.5rem 0;padding:0.8rem 1rem;width:min(240px,90%);text-align:center;letter-spacing:0.3em;font-size:1.4rem;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#fff;" />
-        <button id="prompt-ok" class="btn" data-focusable>Continuar</button>
-      </div>
-    `);
+    showScreen(`<div class="screen center"><h2>Código de Telegram</h2><p style="color:#aaa;font-size:0.95rem;margin-top:0.4rem;">Introduce el código numérico recibido en Telegram:</p><input id="prompt-input" type="tel" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code" data-focusable placeholder="12345" style="margin:1.5rem 0;padding:0.8rem 1rem;width:min(240px,90%);text-align:center;letter-spacing:0.3em;font-size:1.4rem;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#fff;" /><button id="prompt-ok" class="btn" data-focusable>Continuar</button></div>`);
     const input = document.getElementById('prompt-input');
-    const btn = document.getElementById('prompt-ok');
-    input?.focus();
     const submit = () => resolve(input?.value?.trim() || '');
-    btn?.addEventListener('click', submit);
+    input?.focus();
+    document.getElementById('prompt-ok')?.addEventListener('click', submit);
     input?.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
   });
 }
 
 function promptApiCredentialsUI() {
   return new Promise((resolve) => {
-    showScreen(`
-      <div class="screen center" style="max-width:440px;margin:0 auto;text-align:center;">
-        <h2>Configurar Telegram API</h2>
-        <p style="color:#aaa;font-size:0.9rem;margin:0.5rem 0 1.2rem;line-height:1.4;">
-          Esta APK no tiene las credenciales incrustadas.<br>
-          Introduce tu API ID y Hash de <strong style="color:#fff;">my.telegram.org</strong>:
-        </p>
-        <div style="display:flex;flex-direction:column;gap:0.8rem;width:100%;align-items:center;">
-          <input id="prompt-api-id" type="number" placeholder="API ID (ej: 1234567)"
-                 style="padding:0.8rem 1rem;width:min(320px,90%);font-size:1rem;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#fff;" />
-          <input id="prompt-api-hash" type="text" placeholder="API Hash (32 caracteres)"
-                 style="padding:0.8rem 1rem;width:min(320px,90%);font-size:1rem;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#fff;" />
-          <button id="prompt-api-ok" class="btn" style="margin-top:0.4rem;width:min(320px,90%);">Guardar y Conectar</button>
-        </div>
-      </div>
-    `);
+    showScreen(`<div class="screen center" style="max-width:440px;margin:0 auto;text-align:center;"><h2>Configurar Telegram API</h2><p style="color:#aaa;font-size:0.9rem;margin:0.5rem 0 1.2rem;line-height:1.4;">Esta APK no tiene las credenciales incrustadas.<br>Introduce tu API ID y Hash de <strong style="color:#fff;">my.telegram.org</strong>:</p><div style="display:flex;flex-direction:column;gap:0.8rem;width:100%;align-items:center;"><input id="prompt-api-id" type="number" placeholder="API ID (ej: 1234567)" style="padding:0.8rem 1rem;width:min(320px,90%);font-size:1rem;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#fff;" /><input id="prompt-api-hash" type="text" placeholder="API Hash (32 caracteres)" style="padding:0.8rem 1rem;width:min(320px,90%);font-size:1rem;border-radius:8px;border:1px solid #444;background:#1a1a1a;color:#fff;" /><button id="prompt-api-ok" class="btn" style="margin-top:0.4rem;width:min(320px,90%);">Guardar y Conectar</button></div></div>`);
     const idInput = document.getElementById('prompt-api-id');
     const hashInput = document.getElementById('prompt-api-hash');
-    const btn = document.getElementById('prompt-api-ok');
     idInput?.focus();
     const submit = () => {
       const id = idInput?.value?.trim();
       const hash = hashInput?.value?.trim();
-      if (!id || !hash) return;
-      resolve({ apiId: id, apiHash: hash });
+      if (id && hash) resolve({ apiId: id, apiHash: hash });
     };
-    btn?.addEventListener('click', submit);
+    document.getElementById('prompt-api-ok')?.addEventListener('click', submit);
     hashInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
     idInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') hashInput?.focus(); });
   });
@@ -657,6 +609,8 @@ function startBackgroundLibraryCheck(tg) {
       const profiles = typeof getCachedProfiles === 'function' ? getCachedProfiles() : [];
       const curProfile = profiles.find(p => p.id === profileId) || profiles[0];
       if (curProfile) {
+        const bgSync = typeof window !== 'undefined' ? window.sync : null;
+        if (bgSync) syncProfileOnly(bgSync, curProfile);
         const smoothOk = smoothUpdateHomeRows({
           titles,
           progress: loadProgress(curProfile.id),
@@ -692,8 +646,11 @@ async function syncProfileOnly(sync, profile) {
     if (sync && profile?.id) {
       const remote = await sync.pullProfile(profile.id).catch(e => { console.warn('[sync] pullProfile error', e); return null; });
       if (remote) {
+        let progressChanged = false;
         if (remote.progress) {
-          const mergedPrg = sync.mergeProgress(loadProgress(profile.id), remote.progress);
+          const oldPrg = loadProgress(profile.id);
+          const mergedPrg = sync.mergeProgress(oldPrg, remote.progress);
+          if (JSON.stringify(oldPrg) !== JSON.stringify(mergedPrg)) progressChanged = true;
           writeFullProgress(profile.id, mergedPrg);
         }
         const remoteFavs = mergeFavorites(remote.favorites || [], remote.profile?.favorites || []);
@@ -722,6 +679,22 @@ async function syncProfileOnly(sync, profile) {
             favorites: mergedFavs,
             image_prefs: mergedImg,
           }).catch(e => console.warn('[sync] push merged error', e));
+        }
+        if (progressChanged && ACTIVE_HOME_SECTION === 'inicio' && TITLES_CACHE?.length) {
+          try {
+            updateHomeContinueWatching({
+              titles: TITLES_CACHE,
+              progress: loadProgress(profile.id),
+              profile,
+              tg: TG_CLIENT,
+              sync,
+              libraryViews,
+              loadPoster,
+              esc,
+              cardHtml,
+              getNewsPrefs,
+            });
+          } catch (_) {}
         }
       }
     }
@@ -777,6 +750,7 @@ async function loadAndSyncAll(tg, sync, profile, { force = false } = {}) {
 
 async function showHome(tg, sync, profile, { fast = false, reload = false, force = false, focusTitleId = null, focusRowId = null, focusCardIndex = null, focusExpandBtn = false, focusSort = null, focusSortToggle = false, focusViewBtn = false, selectedSection = ACTIVE_HOME_SECTION, fromPointer = false } = {}) {
   applyProfileScale(profile);
+  if (typeof window !== 'undefined') window.currentProfile = profile;
   if (selectedSection !== 'inicio') {
     setBackHandler(() => {
       destroyCarousel();
@@ -1480,4 +1454,13 @@ async function start() {
 }
 hookConsole();
 initDpad();
+if (typeof document !== 'undefined') {
+  let lastSyncVis = Date.now();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && Date.now() - lastSyncVis > 6000) {
+      lastSyncVis = Date.now();
+      if (window.sync && window.currentProfile) syncProfileOnly(window.sync, window.currentProfile);
+    }
+  });
+}
 start();

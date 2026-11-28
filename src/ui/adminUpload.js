@@ -406,7 +406,7 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
         </div>
         <div class="admin-field-group">
           <label>Temporada común (si aplica):</label>
-          <input type="number" class="admin-input" data-focusable id="meta-default-season" value="1" min="1" />
+          <input type="number" class="admin-input" data-focusable id="meta-default-season" value="${commonSeason}" min="1" />
         </div>
       </div>
 
@@ -433,7 +433,7 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
                   ${idx + 1}. ${esc(f.name)}
                 </span>
                 <span style="color: #38bdf8; font-weight: 600;">
-                  T${ep.season}·E${String(ep.episode).padStart(2, '0')} · ${formatBytes(f.size)}
+                  T${ep.season > 0 ? ep.season : commonSeason}·E${String(ep.episode).padStart(2, '0')} · ${formatBytes(f.size)}
                 </span>
               </div>
             `;
@@ -642,43 +642,55 @@ async function startConcurrentUploads({ files, seriesName, defaultSeason, tmdbId
   const concurrency = 2; // 2 subidas simultáneas
   let nextIdx = 0;
 
+  // Pre-registrar de inmediato todas las tareas en la barra inferior para que se vean al instante en cola
+  const queuedTasks = files.map((file, idx) => {
+    const epInfo = parseEpisodeHelper(file.name, idx + 1);
+    const s = epInfo.season || defaultSeason;
+    const e = epInfo.episode;
+    const epCode = `T${s}·E${String(e).padStart(2, '0')}`;
+    const extMatch = file.name.match(/\.([a-zA-Z0-9]{2,5})$/);
+    const ext = extMatch ? `.${extMatch[1]}` : '.mp4';
+    const finalFilename = `${seriesName} - ${s}x${String(e).padStart(2, '0')}${ext}`;
+    const isMp4 = isMp4File(file, finalFilename);
+
+    const caption = buildStandardCaption({
+      fileName: finalFilename,
+      tmdbId,
+      rating,
+      ageRating,
+      synopsis,
+      section: epCode,
+    });
+
+    const taskId = startUploadTask(`Subiendo: ${finalFilename}`, 'En cola (esperando turno)…', 0);
+
+    return {
+      taskId,
+      file,
+      finalFilename,
+      caption,
+      videoAsDocument: !isMp4,
+    };
+  });
+
   async function worker() {
-    while (nextIdx < files.length) {
-      const idx = nextIdx++;
-      const file = files[idx];
-      const epInfo = parseEpisodeHelper(file.name, idx + 1);
-      const s = epInfo.season || defaultSeason;
-      const e = epInfo.episode;
-      const epCode = `T${s}·E${String(e).padStart(2, '0')}`;
-      const extMatch = file.name.match(/\.([a-zA-Z0-9]{2,5})$/);
-      const ext = extMatch ? `.${extMatch[1]}` : '.mp4';
-      const finalFilename = `${seriesName} - ${s}x${String(e).padStart(2, '0')}${ext}`;
-
-      const caption = buildStandardCaption({
-        fileName: finalFilename,
-        tmdbId,
-        rating,
-        ageRating,
-        synopsis,
-        section: epCode,
-      });
-
-      const isMp4 = isMp4File(file, finalFilename);
-
+    while (nextIdx < queuedTasks.length) {
+      const item = queuedTasks[nextIdx++];
       await startBackgroundUpload({
-        file,
-        finalFilename,
-        caption,
+        existingTaskId: item.taskId,
+        file: item.file,
+        finalFilename: item.finalFilename,
+        caption: item.caption,
         targetChannelId,
         targetTitle,
-        videoAsDocument: !isMp4,
+        videoAsDocument: item.videoAsDocument,
         client,
         tg
       });
     }
   }
 
-  const workers = Array.from({ length: Math.min(concurrency, files.length) }, () => worker());
+  const workers = Array.from({ length: Math.min(concurrency, queuedTasks.length) }, () => worker());
   await Promise.allSettled(workers);
 }
 
@@ -782,6 +794,7 @@ async function uploadFileChunked(client, { file, name, onProgress }) {
 }
 
 export async function startBackgroundUpload({
+  existingTaskId = null,
   file,
   finalFilename,
   caption,
@@ -801,11 +814,12 @@ export async function startBackgroundUpload({
   }
 
   let currentPercent = 0;
-  const taskId = startUploadTask(`Subiendo: ${finalFilename}`, `Preparando subida a ${targetTitle}…`, 0);
+  const taskId = existingTaskId || startUploadTask(`Subiendo: ${finalFilename}`, `Preparando subida a ${targetTitle}…`, 0);
   const setTaskStatus = (status, percent = currentPercent) => {
     currentPercent = Math.max(0, Math.min(100, Number(percent) || 0));
     updateUploadTask(taskId, { title: `Subiendo: ${finalFilename}`, status, percent: currentPercent });
   };
+  setTaskStatus(`Preparando subida a ${targetTitle}…`, 0);
 
   try {
     let peer = null;

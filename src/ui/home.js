@@ -377,3 +377,142 @@ export function smoothUpdateHomeRows({
 
   return anyUpdated;
 }
+
+/**
+ * Actualiza exclusivamente la fila de "Seguir viendo" en la Home en tiempo real
+ * cuando llegan progresos sincronizados desde otros dispositivos (Android TV, etc.),
+ * sin redibujar toda la pantalla ni provocar parpadeos o saltos de foco.
+ */
+
+/**
+ * Actualiza exclusivamente la fila de "Seguir viendo" en la Home en tiempo real
+ * cuando llegan progresos sincronizados desde otros dispositivos (Android TV, etc.),
+ * sin redibujar toda la pantalla ni provocar parpadeos o saltos de foco.
+ */
+export function updateHomeContinueWatching({ titles = [], progress = {}, profile, tg, sync, libraryViews, loadPoster, esc, cardHtml, getNewsPrefs }) {
+  if (typeof document === "undefined") return false;
+  const homeMain = document.querySelector(".home-main");
+  if (!homeMain) return false;
+
+  const prefs = typeof getNewsPrefs === "function" ? getNewsPrefs(profile) : {};
+  const rows = buildHomeRows(titles, progress, prefs);
+  const continueRow = rows.find(r => r.id === "continue");
+  let continueEl = homeMain.querySelector('.row[data-row-id="continue"]');
+
+  if (!continueRow || !continueRow.items.length) {
+    if (continueEl) {
+      continueEl.remove();
+      return true;
+    }
+    return false;
+  }
+
+  const safeEsc = typeof esc === "function" ? esc : (s => String(s || ""));
+
+  if (!continueEl) {
+    const rowSection = document.createElement("section");
+    rowSection.className = "row row-enter-smooth";
+    rowSection.dataset.rowId = "continue";
+    rowSection.innerHTML = `
+      <div class="row-header">
+        <h2 class="row-title">${safeEsc(continueRow.title)}</h2>
+      </div>
+      <div class="row-track">
+        <div class="lib-card row-expand-card" tabindex="0" data-focusable data-row-id="continue" title="Ver todos en cuadrícula" aria-label="Ver todos ${safeEsc(continueRow.title)}">
+          <div class="row-expand-card-inner">
+            <span class="row-expand-plus">+</span>
+          </div>
+        </div>
+        ${continueRow.items.map(t => cardHtml(t, progress)).join("")}
+      </div>`;
+
+    const expandBtn = rowSection.querySelector(".row-expand-card");
+    if (expandBtn) {
+      expandBtn.onclick = () => {
+        libraryViews?.showGroupGrid?.(tg, sync, profile, continueRow);
+      };
+    }
+
+    rowSection.querySelectorAll(".lib-card[data-title]").forEach((card, idx) => {
+      const t = continueRow.items[idx];
+      if (t) card._titleData = t;
+      card.onclick = () => {
+        if (t) libraryViews?.showDetail?.(tg, sync, profile, t, { fromRowId: "continue", fromCardIndex: idx + 1 });
+      };
+    });
+
+    rowSection.querySelectorAll(".lib-card-poster img.poster-image").forEach(img => {
+      const url = img.getAttribute("data-poster-url") || img.src;
+      if (url && loadPoster) loadPoster(img, url);
+    });
+
+    homeMain.insertBefore(rowSection, homeMain.firstChild);
+    return true;
+  }
+
+  const trackEl = continueEl.querySelector(".row-track");
+  if (!trackEl) return false;
+
+  const currentCards = Array.from(trackEl.querySelectorAll(".lib-card[data-title]"));
+  const currentIds = currentCards.map(c => String(c.dataset.title));
+  const newIds = continueRow.items.map(t => String(t.id));
+
+  const isIdentical = currentIds.length === newIds.length && currentIds.every((id, idx) => id === newIds[idx]);
+  if (isIdentical) {
+    continueRow.items.forEach((item, idx) => {
+      const card = currentCards[idx];
+      if (!card) return;
+      const st = titleState(item, progress);
+      const prgBar = card.querySelector(".lib-card-progress-bar");
+      const prgContainer = card.querySelector(".lib-card-progress");
+      if (st.pct > 0) {
+        if (prgBar) {
+          prgBar.style.width = `${st.pct}%`;
+        } else if (prgContainer) {
+          prgContainer.innerHTML = `<div class="lib-card-progress-bar" style="width:${st.pct}%;"></div>`;
+        }
+      }
+    });
+    return false;
+  }
+
+  const activeEl = document.activeElement;
+  const focusedTitleId = activeEl?.dataset?.title;
+
+  const expandBtn = trackEl.querySelector(".row-expand-card");
+  const expandBtnHtml = expandBtn ? expandBtn.outerHTML : `
+    <div class="lib-card row-expand-card" tabindex="0" data-focusable data-row-id="continue" title="Ver todos en cuadrícula" aria-label="Ver todos ${safeEsc(continueRow.title)}">
+      <div class="row-expand-card-inner">
+        <span class="row-expand-plus">+</span>
+      </div>
+    </div>`;
+
+  trackEl.innerHTML = expandBtnHtml + continueRow.items.map(t => cardHtml(t, progress)).join("");
+
+  const newExpandBtn = trackEl.querySelector(".row-expand-card");
+  if (newExpandBtn) {
+    newExpandBtn.onclick = () => {
+      libraryViews?.showGroupGrid?.(tg, sync, profile, continueRow);
+    };
+  }
+
+  trackEl.querySelectorAll(".lib-card[data-title]").forEach((card, idx) => {
+    const t = continueRow.items[idx];
+    if (t) card._titleData = t;
+    card.onclick = () => {
+      if (t) libraryViews?.showDetail?.(tg, sync, profile, t, { fromRowId: "continue", fromCardIndex: idx + 1 });
+    };
+  });
+
+  trackEl.querySelectorAll(".lib-card-poster img.poster-image").forEach(img => {
+    const url = img.getAttribute("data-poster-url") || img.src;
+    if (url && loadPoster) loadPoster(img, url);
+  });
+
+  if (focusedTitleId) {
+    const refocused = trackEl.querySelector(`.lib-card[data-title="${focusedTitleId}"]`);
+    if (refocused) refocused.focus({ preventScroll: true });
+  }
+
+  return true;
+}
