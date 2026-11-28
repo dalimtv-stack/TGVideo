@@ -1,3 +1,4 @@
+// src/ui/home.js
 // Proveedor de filas de la Home (independiente del HTML / skin)
 import { titleState } from '../player/progress.js';
 import { sortNews, NEWS_HOME_LIMIT, NEWS_GRID_LIMIT } from '../library/newsPrefs.js';
@@ -217,4 +218,162 @@ const PALETTE = ['#5b2a86','#1f6f8b','#8b1e3f','#2d6a4f','#9c6644','#3a0ca3','#b
 export function posterColor(s) {
   let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) | 0;
   return PALETTE[Math.abs(h) % PALETTE.length];
+}
+
+function esc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/**
+ * Compara dos listas de títulos para determinar si ha habido novedades reales
+ * (títulos nuevos o eliminados, nuevos episodios/archivos, cambios de fecha o metadatos TMDB).
+ * Si no hay diferencias, devuelve false, evitando redibujar la pantalla.
+ */
+export function hasLibraryChanges(prevTitles, newTitles) {
+  if (!prevTitles && !newTitles) return false;
+  if (!prevTitles || !newTitles) return true;
+  if (prevTitles.length !== newTitles.length) return true;
+
+  const prevMap = new Map();
+  for (let i = 0; i < prevTitles.length; i++) {
+    const t = prevTitles[i];
+    prevMap.set(String(t.id), t);
+  }
+
+  for (let i = 0; i < newTitles.length; i++) {
+    const nt = newTitles[i];
+    const pt = prevMap.get(String(nt.id));
+    if (!pt) return true;
+    if ((nt.ultimoMensajeFecha || 0) !== (pt.ultimoMensajeFecha || 0)) return true;
+    const nFiles = nt.archivos?.length || 0;
+    const pFiles = pt.archivos?.length || 0;
+    if (nFiles !== pFiles) return true;
+    if (Boolean(nt.metadata) !== Boolean(pt.metadata)) return true;
+    if (nt.metadata && pt.metadata) {
+      if (nt.metadata.id !== pt.metadata.id) return true;
+      if (nt.metadata.poster !== pt.metadata.poster) return true;
+      if ((nt.metadata.name || nt.nombre || "") !== (pt.metadata.name || pt.nombre || "")) return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Inserta suavemente nuevas tarjetas o filas en la Home activa sin destruir el DOM,
+ * sin reajustar el scroll, sin perder el foco del mando a distancia y sin parpadeos.
+ */
+export function smoothUpdateHomeRows({
+  titles,
+  progress = {},
+  newsPrefs = {},
+  libraryViews,
+  tg,
+  sync,
+  profile,
+  loadPoster,
+  cardHtml,
+}) {
+  const homeMain = document.querySelector(".home-main");
+  if (!homeMain) return false;
+
+  const newRows = buildHomeRows(titles, progress, newsPrefs);
+  if (!newRows.length) return false;
+
+  const escapeAttr = (s) => (window.CSS && CSS.escape) ? CSS.escape(s) : String(s).replace(/["\\]/g, "\\$&");
+
+  let anyUpdated = false;
+
+  for (const newRow of newRows) {
+    const rowEl = homeMain.querySelector(`.row[data-row-id="${escapeAttr(newRow.id)}"]`);
+    if (rowEl) {
+      const trackEl = rowEl.querySelector(".row-track");
+      if (!trackEl) continue;
+
+      const existingCards = new Map();
+      trackEl.querySelectorAll(".lib-card[data-title]").forEach(c => {
+        existingCards.set(String(c.dataset.title), c);
+      });
+
+      const newItems = (newRow.items || []).filter(item => !existingCards.has(String(item.id)));
+      if (newItems.length > 0) {
+        anyUpdated = true;
+        const expandBtn = trackEl.querySelector(".row-expand-card");
+
+        for (const item of newItems) {
+          const html = cardHtml(item, progress);
+          const tmpl = document.createElement("template");
+          tmpl.innerHTML = html.trim();
+          const cardEl = tmpl.content.firstElementChild;
+          if (!cardEl) continue;
+
+          cardEl.classList.add("card-enter-smooth");
+          cardEl._titleData = item;
+          cardEl.onclick = () => {
+            libraryViews?.showDetail?.(tg, sync, profile, item, { fromRowId: newRow.id });
+          };
+
+          const img = cardEl.querySelector(".lib-card-poster img.poster-image");
+          if (img && loadPoster) {
+            const url = img.getAttribute("data-poster-url") || img.src;
+            if (url) loadPoster(img, url);
+          }
+
+          if (expandBtn && expandBtn.nextSibling) {
+            trackEl.insertBefore(cardEl, expandBtn.nextSibling);
+          } else if (expandBtn) {
+            trackEl.appendChild(cardEl);
+          } else {
+            trackEl.prepend(cardEl);
+          }
+        }
+      }
+    } else {
+      anyUpdated = true;
+      const rowSection = document.createElement("section");
+      rowSection.className = "row row-enter-smooth";
+      rowSection.dataset.rowId = newRow.id;
+      rowSection.innerHTML = `
+        <div class="row-header">
+          <h2 class="row-title">${esc(newRow.title)}</h2>
+        </div>
+        <div class="row-track">
+          <div class="lib-card row-expand-card" tabindex="0" data-focusable data-row-id="${esc(newRow.id)}" title="Ver todos en cuadrícula" aria-label="Ver todos ${esc(newRow.title)}">
+            <div class="row-expand-card-inner">
+              <span class="row-expand-plus">+</span>
+            </div>
+          </div>
+          ${newRow.items.map(t => cardHtml(t, progress)).join("")}
+        </div>`;
+
+      const expandBtn = rowSection.querySelector(".row-expand-card");
+      if (expandBtn) {
+        expandBtn.onclick = () => {
+          libraryViews?.showGroupGrid?.(tg, sync, profile, newRow);
+        };
+      }
+
+      rowSection.querySelectorAll(".lib-card[data-title]").forEach((card, idx) => {
+        const t = newRow.items[idx];
+        if (t) card._titleData = t;
+        card.onclick = () => {
+          if (t) libraryViews?.showDetail?.(tg, sync, profile, t, { fromRowId: newRow.id, fromCardIndex: idx + 1 });
+        };
+      });
+
+      rowSection.querySelectorAll(".lib-card-poster img.poster-image").forEach(img => {
+        const url = img.getAttribute("data-poster-url") || img.src;
+        if (url && loadPoster) loadPoster(img, url);
+      });
+
+      homeMain.appendChild(rowSection);
+    }
+  }
+
+  return anyUpdated;
 }

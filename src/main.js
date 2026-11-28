@@ -20,7 +20,7 @@ import { createTelegramClient } from './core/telegram.js';
 import { createTelegramSync, getCachedProfiles } from './sync/telegramSync.js';
 import { loadLibrary, restoreLocalLibraryCache } from './library/channels.js';
 import { buildTitles, mergeMoviesByTmdb, attachAutoCollections } from './library/titles.js';
-import { buildHomeRows, posterColor } from './ui/home.js';
+import { buildHomeRows, posterColor, hasLibraryChanges, smoothUpdateHomeRows } from './ui/home.js';
 import { getNewsPrefs } from './library/newsPrefs.js';
 import { initDpad, setBackHandler, focusFirst, focusInRow } from './ui/dpad.js';
 import { loadProgress, loadFavorites, saveFavorites, mergeFavorites, writeFullProgress, titleState, isFavorite, toggleFavorite, toggleAllWatched } from './player/progress.js';
@@ -195,6 +195,7 @@ function promptApiCredentialsUI() {
 
 // ---------- Home con biblioteca ----------
 let TITLES_CACHE = null;
+let HOME_RENDERED_SNAPSHOT = null;
 let CHANNELS_CACHE = [];
 let ACTIVE_HOME_SECTION = 'inicio';
 let metadataController = null;
@@ -628,11 +629,50 @@ function startBackgroundLibraryCheck(tg) {
       await prewarmPosterCache(titles);
       BG_LIBRARY_STATUS = '';
       BG_LIBRARY_DONE = true;
-      if (document.querySelector('.home-screen') && !document.querySelector('.modal-overlay, .art-video-player')) {
-        const profileId = localStorage.getItem('tgvideo_last_profile_id');
-        const profiles = typeof getCachedProfiles === 'function' ? getCachedProfiles() : [];
-        const curProfile = profiles.find(p => p.id === profileId) || profiles[0];
-        if (curProfile) {
+
+      const baseTitles = HOME_RENDERED_SNAPSHOT || TITLES_CACHE;
+      const hasChanges = hasLibraryChanges(baseTitles, titles);
+      TITLES_CACHE = titles;
+
+      if (!hasChanges) {
+        perfLog('[bgLibrary] Comprobación terminada: sin cambios. Se omite redibujado para evitar parpadeos.');
+        return TITLES_CACHE;
+      }
+
+      perfLog(`[bgLibrary] Novedades detectadas (${titles.length} títulos totales).`);
+      HOME_PROCESSED = { ref: null, profileId: null };
+
+      // Si el usuario no está en la Home activa o está viendo un reproductor, modal o detalle,
+      // no interrumpir la navegación: la biblioteca ya queda en segundo plano para su próxima visita.
+      const isViewingHome = document.querySelector('.home-screen') &&
+        !document.querySelector('.modal-overlay, .art-video-player, .detail, .admin-view, .settings-view') &&
+        ACTIVE_HOME_SECTION === 'inicio';
+
+      if (!isViewingHome) {
+        perfLog('[bgLibrary] El usuario está en otra vista; actualización preparada en segundo plano.');
+        return TITLES_CACHE;
+      }
+
+      const profileId = localStorage.getItem('tgvideo_last_profile_id');
+      const profiles = typeof getCachedProfiles === 'function' ? getCachedProfiles() : [];
+      const curProfile = profiles.find(p => p.id === profileId) || profiles[0];
+      if (curProfile) {
+        const smoothOk = smoothUpdateHomeRows({
+          titles,
+          progress: loadProgress(curProfile.id),
+          newsPrefs: getNewsPrefs(curProfile),
+          libraryViews,
+          tg,
+          sync,
+          profile: curProfile,
+          loadPoster,
+          cardHtml,
+        });
+        if (smoothOk) {
+          HOME_RENDERED_SNAPSHOT = titles.slice();
+          HOME_PROCESSED = { ref: titles, profileId: curProfile.id };
+          perfLog('[bgLibrary] Novedades incorporadas suavemente con animación en la Home.');
+        } else {
           showHome(tg, sync, curProfile, { fast: true });
         }
       }
@@ -1156,6 +1196,7 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
   }, 80);
   perfLog(`showHome(${selectedSection}): render HTML+eventos ${Math.round(perfNow() - tBuild)} ms, total ${Math.round(perfNow() - tStart)} ms`);
   requestAnimationFrame(() => requestAnimationFrame(() => perfLog(`showHome(${selectedSection}): pintado en pantalla ${Math.round(perfNow() - tStart)} ms`)));
+  HOME_RENDERED_SNAPSHOT = (TITLES_CACHE || []).slice();
   let metaSaveTimer = null;
   const saveMetaDebounced = () => {
     clearTimeout(metaSaveTimer);
@@ -1170,7 +1211,8 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
         const newTitles = attachAutoCollections(mergeMoviesByTmdb(TITLES_CACHE));
         if (newTitles.length !== beforeCount) {
           TITLES_CACHE = newTitles;
-          if (document.querySelector('.home-screen') && !document.querySelector('.carousel-stage:focus, .carousel-stage.dpad-focused') && (selectedSection === 'inicio' || selectedSection === 'colecciones')) {
+          HOME_PROCESSED = { ref: null, profileId: null };
+          if (document.querySelector('.home-screen') && !document.querySelector('.carousel-stage:focus, .carousel-stage.dpad-focused') && selectedSection === 'colecciones') {
             showHome(tg, sync, profile, { focusSort: getSectionSort(profile.id, selectedSection), fromPointer: true });
           }
         }
@@ -1224,8 +1266,11 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
       if (!metadataController.signal.aborted && TITLES_CACHE) {
         const before = TITLES_CACHE.length;
         TITLES_CACHE = attachAutoCollections(mergeMoviesByTmdb(TITLES_CACHE));
-        if (TITLES_CACHE.length !== before && document.querySelector('.home-screen') && !document.querySelector('.carousel-stage:focus, .carousel-stage.dpad-focused') && (selectedSection === 'inicio' || selectedSection === 'colecciones')) {
-          showHome(tg, sync, profile, { selectedSection: ACTIVE_HOME_SECTION, focusSort: getSectionSort(profile.id, ACTIVE_HOME_SECTION), fromPointer: true });
+        if (TITLES_CACHE.length !== before) {
+          HOME_PROCESSED = { ref: null, profileId: null };
+          if (document.querySelector('.home-screen') && !document.querySelector('.carousel-stage:focus, .carousel-stage.dpad-focused') && selectedSection === 'colecciones') {
+            showHome(tg, sync, profile, { selectedSection: ACTIVE_HOME_SECTION, focusSort: getSectionSort(profile.id, ACTIVE_HOME_SECTION), fromPointer: true });
+          }
         }
       }
     }).catch(() => {}).finally(() => {

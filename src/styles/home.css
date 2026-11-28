@@ -1238,3 +1238,40 @@ html.is-tv .settings-dialog {
   font-weight: var(--grid-title-weight, 700) !important;
   color: var(--grid-title-color, #fff);
 }
+
+/* Animación suave de entrada para nuevos vídeos añadidos a una sección en segundo plano */
+@keyframes cardEnterSmooth {
+  0% {
+    opacity: 0;
+    transform: scale(0.88) translateY(14px);
+  }
+  60% {
+    opacity: 0.95;
+    transform: scale(1.02) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.card-enter-smooth {
+  animation: cardEnterSmooth 0.45s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  will-change: transform, opacity;
+}
+
+@keyframes rowEnterSmooth {
+  0% {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.row-enter-smooth {
+  animation: rowEnterSmooth 0.5s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  will-change: transform, opacity;
+}
