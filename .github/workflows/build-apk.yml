@@ -248,16 +248,24 @@ jobs:
           if os.path.exists(app_gradle):
               with open(app_gradle, "r", encoding="utf-8") as f:
                   g = f.read()
+              media3_version = "1.11.1"
               if "androidx.media3:media3-exoplayer" not in g:
-                  media3_deps = """
-              implementation 'androidx.media3:media3-exoplayer:1.5.1'
-              implementation 'androidx.media3:media3-ui:1.5.1'
-              implementation 'androidx.media3:media3-common:1.5.1'
+                  media3_deps = f"""
+              implementation 'androidx.media3:media3-exoplayer:{media3_version}'
+              implementation 'androidx.media3:media3-ui:{media3_version}'
+              implementation 'androidx.media3:media3-common:{media3_version}'
                   """
                   g = re.sub(r'dependencies\s*\{', 'dependencies {' + media3_deps, g, count=1)
                   with open(app_gradle, "w", encoding="utf-8") as f:
                       f.write(g)
-                  print("Dependencias de ExoPlayer Media3 agregadas a build.gradle.")
+                  print(f"Dependencias de ExoPlayer Media3 ({media3_version}) agregadas a build.gradle.")
+              else:
+                  g = re.sub(r"implementation\s+['\"]androidx\.media3:media3-exoplayer:[^'\"]+['\"]", f"implementation 'androidx.media3:media3-exoplayer:{media3_version}'", g)
+                  g = re.sub(r"implementation\s+['\"]androidx\.media3:media3-ui:[^'\"]+['\"]", f"implementation 'androidx.media3:media3-ui:{media3_version}'", g)
+                  g = re.sub(r"implementation\s+['\"]androidx\.media3:media3-common:[^'\"]+['\"]", f"implementation 'androidx.media3:media3-common:{media3_version}'", g)
+                  with open(app_gradle, "w", encoding="utf-8") as f:
+                      f.write(g)
+                  print(f"Dependencias de ExoPlayer Media3 actualizadas a ({media3_version}) en build.gradle.")
 
           layout_dir = "android/app/src/main/res/layout"
           os.makedirs(layout_dir, exist_ok=True)
