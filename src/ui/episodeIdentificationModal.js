@@ -3,7 +3,7 @@
 
 import { Api } from "telegram";
 import { modal } from "./settings.js";
-import { buildStandardCaption, formatEpisodeFileName, parseCaption } from "../library/parse.js";
+import { buildStandardCaption, formatEpisodeFileName, parseCaption, isSeriesSynopsis, isGenericEpisodeTitle } from "../library/parse.js";
 import { attachSpatialNav } from "./spatialNav.js";
 import { saveEpisodeOverride } from "./externalTitlesCache.js";
 
@@ -93,20 +93,22 @@ export function showEpisodeIdentificationModal({
     const existingCaption = parseCaption(rawCaption);
     const oldFileName = existingCaption.fileName || file.captionFileName || file.fileName || file.label || '';
     const updatedFileName = formatEpisodeFileName(oldFileName, season, episode);
+    const cleanedSyn = (!isSeriesSynopsis(existingCaption.synopsis, title?.metadata?.overview) ? existingCaption.synopsis : "") || (!isSeriesSynopsis(file.synopsis, title?.metadata?.overview) ? file.synopsis : "") || "";
+    const cleanEpTitle = customTitle || (!isGenericEpisodeTitle(existingCaption.episodeTitle) ? existingCaption.episodeTitle : "") || (!isGenericEpisodeTitle(file.episodeTitle) ? file.episodeTitle : "");
     const updatedCaption = buildStandardCaption({
       fileName: updatedFileName,
       season,
       episode,
-      episodeTitle: customTitle || existingCaption.episodeTitle || file.episodeTitle || '',
+      episodeTitle: cleanEpTitle,
       section: existingCaption.section || file.section || title?.origen?.seccion || null,
       tmdbId: existingCaption.tmdbId || file.tmdbId || null,
       imdbId: existingCaption.imdbId || file.imdbId || null,
-      director: existingCaption.director || '',
-      writer: existingCaption.writer || '',
-      cast: existingCaption.cast || '',
-      rating: existingCaption.rating || '',
-      ageRating: existingCaption.ageRating || '',
-      synopsis: existingCaption.synopsis || file.synopsis || '',
+      director: existingCaption.director || "",
+      writer: existingCaption.writer || "",
+      cast: existingCaption.cast || "",
+      rating: existingCaption.rating || "",
+      ageRating: existingCaption.ageRating || "",
+      synopsis: cleanedSyn,
     });
 
     // En canales propios, Telegram es la fuente compartida entre dispositivos.
@@ -163,6 +165,12 @@ export function showEpisodeIdentificationModal({
       delete file.metadata.overview;
       delete file.metadata.air_date;
       file.episodeTitle = null;
+    }
+    file.synopsis = cleanedSyn;
+    if (cleanedSyn) {
+      file.metadata = { ...(file.metadata || {}), overview: cleanedSyn };
+    } else if (file.metadata?.overview && isSeriesSynopsis(file.metadata.overview, title?.metadata?.overview)) {
+      delete file.metadata.overview;
     }
 
     // 2. Persistir también el override/cache local.

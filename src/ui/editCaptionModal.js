@@ -1,7 +1,7 @@
 // src/ui/editCaptionModal.js
 import { Api } from 'telegram';
 import { modal } from './settings.js';
-import { parseCaption, buildStandardCaption } from '../library/parse.js';
+import { parseCaption, buildStandardCaption, isSeriesSynopsis, isGenericEpisodeTitle } from '../library/parse.js';
 import { attachSpatialNav } from './spatialNav.js';
 import { startUploadTask, updateUploadTask, finishUploadTask, failUploadTask, isTaskCancelled } from './uploadTasks.js';
 import {
@@ -201,8 +201,13 @@ export function showEditCaptionModal({
     const cast = cap.cast || title.metadata?.cast || '';
     const rating = cap.rating || title.metadata?.rating || title.metadata?.vote_average || '';
     const ageRating = cap.ageRating || title.metadata?.ageRating || '';
-    const synopsis = cap.synopsis || (isSeries ? (f?.synopsis && f.synopsis !== title.metadata?.overview ? f.synopsis : '') : (f?.synopsis || title.metadata?.overview || ''));
-    const episodeTitle = isSeries ? (cap.episodeTitle || f?.episodeTitle || f?.metadata?.name || '') : '';
+    const cleanCapSyn = isSeries ? (isSeriesSynopsis(cap.synopsis, title.metadata?.overview) ? "" : cap.synopsis) : cap.synopsis;
+    const cleanFileSyn = isSeries ? (isSeriesSynopsis(f?.synopsis, title.metadata?.overview) ? "" : f?.synopsis) : f?.synopsis;
+    const synopsis = cleanCapSyn || cleanFileSyn || (!isSeries ? (title.metadata?.overview || "") : "");
+    const cleanCapEpTitle = !isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : "";
+    const cleanFileEpTitle = !isGenericEpisodeTitle(f?.episodeTitle) ? f?.episodeTitle : "";
+    const cleanMetaEpTitle = !isGenericEpisodeTitle(f?.metadata?.name) ? f?.metadata?.name : "";
+    const episodeTitle = isSeries ? (cleanCapEpTitle || cleanFileEpTitle || cleanMetaEpTitle || "") : "";
     const rawText = f?.rawCaption || f?.caption || buildStandardCaption({
       fileName,
       season: isSeries ? (f?.season ?? cap.season) : undefined,

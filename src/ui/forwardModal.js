@@ -3,7 +3,7 @@ import { Api } from 'telegram';
 import { fetchTmdbFullDetails, extractTitleAndYear, enrichTitle, extractTitlesFromCaption, searchTmdbManual } from '../metadata/tmdb.js';
 import { createKV } from '../core/kv.js';
 import { loadLibrary } from '../library/channels.js';
-import { parseCaption, buildStandardCaption, parseEpisode, prettyEpisodeName } from '../library/parse.js';
+import { parseCaption, buildStandardCaption, parseEpisode, prettyEpisodeName, isSeriesSynopsis, isGenericEpisodeTitle } from '../library/parse.js';
 import { normalizeMovieKey, seriesNameFromFile } from '../library/titles.js';
 import { getOverride, getOverrideByTmdbId } from '../metadata/overrides.js';
 import { EXT_CHANNEL_TITLES_CACHE, getEpisodeSeriesMove, filterSeriesFilesByMoves } from './externalTitlesCache.js';
@@ -1160,20 +1160,22 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
           const epInfo = isCurEpSeries ? (curEp || parseEpisode(curFilename) || parseEpisode(curFile.fileName || '')) : null;
           const sNum = epInfo?.season > 0 ? epInfo.season : (curFile.season > 0 ? curFile.season : (cap.season > 0 ? cap.season : null));
           const eNum = epInfo?.episode > 0 ? epInfo.episode : (curFile.episode > 0 ? curFile.episode : (cap.episode > 0 ? cap.episode : null));
+          const cleanFwdEpTitle = (!isGenericEpisodeTitle(curFile.episodeTitle) ? curFile.episodeTitle : "") || (!isGenericEpisodeTitle(curFile.metadata?.name) ? curFile.metadata?.name : "") || (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : "");
+          const cleanFwdSyn = (!isSeriesSynopsis(curFile.synopsis, seriesMeta?.overview) ? curFile.synopsis : "") || (fileMeta?.overview && !isSeriesSynopsis(fileMeta.overview, seriesMeta?.overview) ? fileMeta.overview : "") || (!isSeriesSynopsis(cap.synopsis, seriesMeta?.overview) ? cap.synopsis : "");
           const epCaption = buildStandardCaption({
             fileName: curFilename,
             season: isCurEpSeries ? sNum : null,
             episode: isCurEpSeries ? eNum : null,
-            episodeTitle: isCurEpSeries ? (curFile.episodeTitle || curFile.metadata?.name || cap.episodeTitle || '') : '',
+            episodeTitle: isCurEpSeries ? cleanFwdEpTitle : "",
             section: targetSection,
-            tmdbId: fileMeta?.id || (isCurEpSeries ? effectiveTmdbId : '') || curFile.tmdbId || cap.tmdbId || '',
-            imdbId: fileMeta?.imdbId || fileMeta?.imdb_id || curFile.imdbId || cap.imdbId || '',
-            director: fileMeta?.director || cap.director || '',
-            writer: fileMeta?.writer || cap.writer || '',
-            cast: fileMeta?.cast || cap.cast || '',
-            rating: fileMeta?.rating || fileMeta?.vote_average || cap.rating || '',
-            ageRating: fileMeta?.ageRating || cap.ageRating || '',
-            synopsis: curFile.synopsis || (isCurEpSeries ? (fileMeta?.overview && fileMeta.overview !== seriesMeta?.overview ? fileMeta.overview : '') : fileMeta?.overview) || cap.synopsis || '',
+            tmdbId: fileMeta?.id || (isCurEpSeries ? effectiveTmdbId : "") || curFile.tmdbId || cap.tmdbId || "",
+            imdbId: fileMeta?.imdbId || fileMeta?.imdb_id || curFile.imdbId || cap.imdbId || "",
+            director: fileMeta?.director || cap.director || "",
+            writer: fileMeta?.writer || cap.writer || "",
+            cast: fileMeta?.cast || cap.cast || "",
+            rating: fileMeta?.rating || fileMeta?.vote_average || cap.rating || "",
+            ageRating: fileMeta?.ageRating || cap.ageRating || "",
+            synopsis: isCurEpSeries ? cleanFwdSyn : (fileMeta?.overview || cap.synopsis || ""),
           });
 
           let sentMsg = null;
@@ -1309,20 +1311,22 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
         const epSingle = isSingleSeries ? (parseEpisode(filename) || parseEpisode(curTargetFile.fileName || '')) : null;
         const sSingle = epSingle?.season > 0 ? epSingle.season : (curTargetFile.season > 0 ? curTargetFile.season : (cap.season > 0 ? cap.season : null));
         const eSingle = epSingle?.episode > 0 ? epSingle.episode : (curTargetFile.episode > 0 ? curTargetFile.episode : (cap.episode > 0 ? cap.episode : null));
+        const cleanSingleEpTitle = (!isGenericEpisodeTitle(curTargetFile.episodeTitle) ? curTargetFile.episodeTitle : "") || (!isGenericEpisodeTitle(curTargetFile.metadata?.name) ? curTargetFile.metadata?.name : "") || (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : "");
+        const cleanSingleSyn = (!isSeriesSynopsis(curTargetFile.synopsis, meta?.overview) ? curTargetFile.synopsis : "") || (!isSeriesSynopsis(cap.synopsis, meta?.overview) ? cap.synopsis : "");
         const standardCaption = buildStandardCaption({
           fileName: filename,
           season: isSingleSeries ? sSingle : null,
           episode: isSingleSeries ? eSingle : null,
-          episodeTitle: isSingleSeries ? (curTargetFile.episodeTitle || curTargetFile.metadata?.name || cap.episodeTitle || '') : '',
+          episodeTitle: isSingleSeries ? cleanSingleEpTitle : "",
           section: singleSection,
-          tmdbId: meta?.id || effectiveTmdbId || cap.tmdbId || '',
-          imdbId: meta?.imdbId || meta?.imdb_id || effectiveTitle?.imdbId || cap.imdbId || '',
-          director: meta?.director || cap.director || '',
-          writer: meta?.writer || cap.writer || '',
-          cast: meta?.cast || cap.cast || '',
-          rating: meta?.rating || meta?.vote_average || cap.rating || '',
-          ageRating: meta?.ageRating || cap.ageRating || '',
-          synopsis: isSingleSeries ? (curTargetFile.synopsis || cap.synopsis || '') : (meta?.overview || meta?.synopsis || file.synopsis || cap.synopsis || ''),
+          tmdbId: meta?.id || effectiveTmdbId || cap.tmdbId || "",
+          imdbId: meta?.imdbId || meta?.imdb_id || effectiveTitle?.imdbId || cap.imdbId || "",
+          director: meta?.director || cap.director || "",
+          writer: meta?.writer || cap.writer || "",
+          cast: meta?.cast || cap.cast || "",
+          rating: meta?.rating || meta?.vote_average || cap.rating || "",
+          ageRating: meta?.ageRating || cap.ageRating || "",
+          synopsis: isSingleSeries ? cleanSingleSyn : (meta?.overview || meta?.synopsis || file.synopsis || cap.synopsis || ""),
         });
 
         setProgressBar(bar, {

@@ -10,7 +10,7 @@ import { showEpisodeIdentificationModal } from './episodeIdentificationModal.js'
 import { showMoveEpisodeModal, executeEpisodeMove } from './moveEpisodeModal.js';
 import { groupTitles, unbundleTitles } from '../library/titles.js';
 import { getOverride, getOverrideByTmdbId } from '../metadata/overrides.js';
-import { prettyEpisodeName } from '../library/parse.js';
+import { prettyEpisodeName, isSeriesSynopsis, isGenericEpisodeTitle } from '../library/parse.js';
 import { extractTitleAndYear } from '../metadata/tmdb.js';
 import { getSagaMovieGroups } from './home.js';
 import { showCollectionPicker } from './collectionPicker.js';
@@ -1066,10 +1066,14 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
       const ep = (t.tipo === 'serie' && (f.season || f.episode)) ? `T${f.season || 1}·E${String(f.episode).padStart(2, '0')}` : '';
       const filmYear = f.metadata?.date?.slice(0, 4) || f.fileName.match(/\b(?:19|20)\d{2}\b/)?.[0] || t.metadata?.date?.slice(0, 4) || '';
       const normalizedMovieName = t.metadata?.name || t.metadata?.title || t.nombre;
+      const isShowName = f.metadata?.name && normalizedMovieName &&
+        f.metadata.name.trim().toLowerCase() === normalizedMovieName.trim().toLowerCase();
+      const rawEpTitle = (!isShowName && !isGenericEpisodeTitle(f.metadata?.name) && f.metadata?.name) || (!isGenericEpisodeTitle(f.episodeTitle) && f.episodeTitle) || "";
+      const epDisplayTitle = rawEpTitle || prettyEpisodeName(f.captionFileName || f.fileName || f.label, normalizedMovieName, f.episode);
       const filmTitle = t.isSaga
         ? (f.metadata?.name || f.sagaName || f.label)
         : t.tipo === 'serie'
-          ? (f.metadata?.name || prettyEpisodeName(f.fileName || f.label, normalizedMovieName))
+          ? epDisplayTitle
           : (t.archivos.length > 1 ? (f.label || `Versión ${files.indexOf(f) + 1}`) : (f.metadata?.name || normalizedMovieName || f.sagaName || f.label));
       // En series se muestra la fecha oficial de emisión de TMDB si está disponible.
       // Se omite la fecha interna de subida a Telegram según especificación.
@@ -1085,7 +1089,9 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
       const fileDurationSecs = f.duration || (t.metadata?.runtime ? (t.metadata.runtime * 60) : 0);
       const durStr = fmtDur(fileDurationSecs);
       const poster = f.metadata?.poster ? `<img class="saga-film-poster" src="${esc(memoryCache.get(f.metadata.poster) || f.metadata.poster)}" alt="" loading="lazy">` : `<div class="saga-film-poster saga-film-placeholder">${esc(filmYear || '🎬')}</div>`;
-      const synopsis = f.metadata?.overview ? `<div class="saga-film-synopsis">${esc(f.metadata.overview)}</div>` : '';
+      const isSeriesSyn = isSeriesSynopsis(f.metadata?.overview, t.metadata?.overview || t.overview);
+      const epOverviewDisplay = (!isSeriesSyn && f.metadata?.overview) ? f.metadata.overview : "";
+      const synopsis = epOverviewDisplay ? `<div class="saga-film-synopsis">${esc(epOverviewDisplay)}</div>` : '';
       return `<div class="ep ${t.isSaga ? 'saga-film' : ''}" tabindex="0" data-focusable data-key="${esc(f.key)}">
         ${t.isSaga ? poster : `<div class="ep-num">${ep || '•'}</div>`}
         <div class="ep-info"><div class="ep-name">${esc(filmTitle)}</div>
@@ -1284,9 +1290,13 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
         for (const f of currentFiles) {
           const ep = episodes.find(e => e.episode_number === f.episode);
           if (ep) {
-            f.metadata = { ...(f.metadata || {}), name: ep.name || f.metadata?.name || f.episodeTitle, overview: ep.overview || '', air_date: ep.air_date || f.metadata?.air_date, still_path: ep.still_path || f.metadata?.still_path };
-            if (ep.name) f.episodeTitle = ep.name;
-            if (ep.overview) f.synopsis = ep.overview;
+            const isGenCurrent = isGenericEpisodeTitle(f.metadata?.name) || (t.metadata?.name && f.metadata?.name && f.metadata.name.trim().toLowerCase() === t.metadata.name.trim().toLowerCase());
+            const epName = ep.name || (!isGenCurrent ? f.metadata?.name : "") || (!isGenericEpisodeTitle(f.episodeTitle) ? f.episodeTitle : "");
+            const cleanedCurOverview = (f.metadata?.overview && !isSeriesSynopsis(f.metadata.overview, t.metadata?.overview)) ? f.metadata.overview : "";
+            const epOverview = ep.overview || cleanedCurOverview || "";
+            f.metadata = { ...(f.metadata || {}), name: epName, overview: epOverview, air_date: ep.air_date || f.metadata?.air_date, still_path: ep.still_path || f.metadata?.still_path };
+            if (epName) f.episodeTitle = epName;
+            f.synopsis = epOverview;
             updated = true;
           }
         }

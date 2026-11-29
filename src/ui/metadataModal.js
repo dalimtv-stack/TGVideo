@@ -3,7 +3,7 @@ import { Api } from 'telegram';
 import { modal } from './settings.js';
 import { extractTitleAndYear, searchTmdbManual, setManualMetadata, clearManualMetadata, enrichTitle, fetchTmdbFullDetails, fetchSeasonEpisodes } from '../metadata/tmdb.js';
 import { bulkEditMessageCaptions } from '../library/telegramCaptions.js';
-import { buildStandardCaption, parseCaption } from '../library/parse.js';
+import { buildStandardCaption, parseCaption, isSeriesSynopsis, isGenericEpisodeTitle } from '../library/parse.js';
 import { loadPoster } from '../metadata/posterCache.js';
 import { fetchFanartBest, parseFanartMovieId, isFanartCollectionUrl } from '../metadata/fanart.js';
 import { getImagePrefs, setImagePref, IMAGE_KINDS } from '../metadata/imagePrefs.js';
@@ -272,17 +272,18 @@ export function showMetadataModal(title, onUpdated, { client, peerOf, profile, s
               const s = Number(f.season) || 1;
               const epList = episodesBySeason.get(s) || [];
               const epMeta = epList.find(x => x.episode_number === f.episode);
-              const epTitle = epMeta?.name || f.episodeTitle;
-              const epSynopsis = epMeta?.overview || (f.synopsis && f.synopsis !== selected.overview ? f.synopsis : "");
+              const epTitle = epMeta?.name || (!isGenericEpisodeTitle(f.episodeTitle) ? f.episodeTitle : "");
+              const existingSyn = f.synopsis && !isSeriesSynopsis(f.synopsis, selected.overview) ? f.synopsis : "";
+              const epSynopsis = epMeta?.overview || existingSyn || "";
               f.metadata = {
                 ...(f.metadata || {}),
-                name: epTitle || f.metadata?.name,
-                overview: epSynopsis || "",
+                name: epTitle || (!isGenericEpisodeTitle(f.metadata?.name) ? f.metadata?.name : ""),
+                overview: epSynopsis,
                 air_date: epMeta?.air_date || f.metadata?.air_date,
                 still_path: epMeta?.still_path || f.metadata?.still_path,
               };
               if (epTitle) f.episodeTitle = epTitle;
-              if (epSynopsis) f.synopsis = epSynopsis;
+              f.synopsis = epSynopsis;
               f.tmdbId = selected.id;
             }
           } else if (title.archivos && !isCollection) {
@@ -335,7 +336,23 @@ export function showMetadataModal(title, onUpdated, { client, peerOf, profile, s
                   let modified = false;
                   for (const f of cachedFiles) {
                     if (targetMsgIds.has(String(f.messageId))) {
-                      f.metadata = selected;
+                      if (isTv) {
+                        const s = Number(f.season) || 1;
+                        const epList = episodesBySeason.get(s) || [];
+                        const epMeta = epList.find(x => x.episode_number === f.episode);
+                        const epTitle = epMeta?.name || (!isGenericEpisodeTitle(f.episodeTitle) ? f.episodeTitle : "");
+                        const epSyn = epMeta?.overview || (f.metadata?.overview && !isSeriesSynopsis(f.metadata.overview, selected.overview) ? f.metadata.overview : "") || "";
+                        f.metadata = {
+                          name: epTitle || (!isGenericEpisodeTitle(f.metadata?.name) ? f.metadata?.name : ""),
+                          overview: epSyn,
+                          air_date: epMeta?.air_date || f.metadata?.air_date,
+                          still_path: epMeta?.still_path || f.metadata?.still_path,
+                        };
+                        if (epTitle) f.episodeTitle = epTitle;
+                        f.synopsis = epSyn;
+                      } else {
+                        f.metadata = selected;
+                      }
                       f.tmdbId = selected.id;
                       modified = true;
                     }
@@ -360,7 +377,23 @@ export function showMetadataModal(title, onUpdated, { client, peerOf, profile, s
                   if (Array.isArray(libObj.cache[cKey])) {
                     for (const f of libObj.cache[cKey]) {
                       if (targetMsgIds.has(String(f.messageId))) {
-                        f.metadata = selected;
+                        if (isTv) {
+                          const s = Number(f.season) || 1;
+                          const epList = episodesBySeason.get(s) || [];
+                          const epMeta = epList.find(x => x.episode_number === f.episode);
+                          const epTitle = epMeta?.name || (!isGenericEpisodeTitle(f.episodeTitle) ? f.episodeTitle : "");
+                          const epSyn = epMeta?.overview || (f.metadata?.overview && !isSeriesSynopsis(f.metadata.overview, selected.overview) ? f.metadata.overview : "") || "";
+                          f.metadata = {
+                            name: epTitle || (!isGenericEpisodeTitle(f.metadata?.name) ? f.metadata?.name : ""),
+                            overview: epSyn,
+                            air_date: epMeta?.air_date || f.metadata?.air_date,
+                            still_path: epMeta?.still_path || f.metadata?.still_path,
+                          };
+                          if (epTitle) f.episodeTitle = epTitle;
+                          f.synopsis = epSyn;
+                        } else {
+                          f.metadata = selected;
+                        }
                         f.tmdbId = selected.id;
                       }
                     }
@@ -381,7 +414,26 @@ export function showMetadataModal(title, onUpdated, { client, peerOf, profile, s
                     ct.poster = selected.poster || ct.poster;
                     ct.backdrop = selected.background || selected.backdrop || ct.backdrop;
                     if (ct.archivos) {
-                      ct.archivos.forEach(f => { f.metadata = selected; f.tmdbId = selected.id; });
+                      ct.archivos.forEach(f => {
+                        if (isTv) {
+                          const s = Number(f.season) || 1;
+                          const epList = episodesBySeason.get(s) || [];
+                          const epMeta = epList.find(x => x.episode_number === f.episode);
+                          const epTitle = epMeta?.name || (!isGenericEpisodeTitle(f.episodeTitle) ? f.episodeTitle : "");
+                          const epSyn = epMeta?.overview || (f.metadata?.overview && !isSeriesSynopsis(f.metadata.overview, selected.overview) ? f.metadata.overview : "") || "";
+                          f.metadata = {
+                            name: epTitle || (!isGenericEpisodeTitle(f.metadata?.name) ? f.metadata?.name : ""),
+                            overview: epSyn,
+                            air_date: epMeta?.air_date || f.metadata?.air_date,
+                            still_path: epMeta?.still_path || f.metadata?.still_path,
+                          };
+                          if (epTitle) f.episodeTitle = epTitle;
+                          f.synopsis = epSyn;
+                        } else {
+                          f.metadata = selected;
+                        }
+                        f.tmdbId = selected.id;
+                      });
                     }
 
                     // Si otro título en el mismo canal comparte ahora este mismo TMDB ID, unificarlos
@@ -451,8 +503,9 @@ export function showMetadataModal(title, onUpdated, { client, peerOf, profile, s
                   const e = Number.isInteger(file.episode) ? file.episode : (Number.isInteger(existingCap.episode) ? existingCap.episode : null);
                   const epList = episodesBySeason.get(s) || [];
                   const epMeta = epList.find(x => x.episode_number === e);
-                  const epTitle = epMeta?.name || file.episodeTitle || existingCap.episodeTitle || "";
-                  const epSynopsis = epMeta?.overview || (existingCap.synopsis && existingCap.synopsis !== selected.overview ? existingCap.synopsis : "") || "";
+                  const epTitle = epMeta?.name || (!isGenericEpisodeTitle(file.episodeTitle) ? file.episodeTitle : "") || (!isGenericEpisodeTitle(existingCap.episodeTitle) ? existingCap.episodeTitle : "");
+                  const cleanedExistingSyn = existingCap.synopsis && !isSeriesSynopsis(existingCap.synopsis, selected.overview) ? existingCap.synopsis : "";
+                  const epSynopsis = epMeta?.overview || cleanedExistingSyn || "";
 
                   const finalCaption = buildStandardCaption({
                     fileName: preservedFileName,

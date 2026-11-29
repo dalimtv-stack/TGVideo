@@ -362,6 +362,10 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
         </div>
       </div>
 
+      <div class="admin-field-group" id="group-meta-episodetitle" style="${isEp ? '' : 'display:none;'}">
+        <label>Título del episodio (opcional):</label>
+        <input type="text" class="admin-input" data-focusable id="meta-episodetitle" placeholder="Ej. No Need to Know" />
+      </div>
       <div class="admin-field-group">
         <label>Sinopsis:</label>
         <textarea class="admin-textarea" data-focusable id="meta-synopsis" rows="3" placeholder="Sinopsis del título…"></textarea>
@@ -412,9 +416,14 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
           const eps = await fetchSeasonEpisodes(details.id, sNum);
           const epData = eps?.find(x => x.episode_number === eNum);
           if (epData) {
-            currentTmdbExtra.episodeTitle = epData.name || '';
-            currentTmdbExtra.episodeOverview = epData.overview || '';
-            const synInput = document.getElementById('meta-synopsis');
+            const epCleanTitle = (!isGenericEpisodeTitle(epData.name) ? epData.name : "") || "";
+            currentTmdbExtra.episodeTitle = epCleanTitle;
+            currentTmdbExtra.episodeOverview = epData.overview || "";
+            const epTitleInput = document.getElementById("meta-episodetitle");
+            if (epTitleInput && epCleanTitle) {
+              epTitleInput.value = epCleanTitle;
+            }
+            const synInput = document.getElementById("meta-synopsis");
             if (synInput && epData.overview) {
               synInput.value = epData.overview;
             }
@@ -472,15 +481,20 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
     }
 
     const isTvOrEp = isTv || isEp || season !== null;
+    const synInputVal = document.getElementById("meta-synopsis")?.value?.trim() || "";
     const epSynopsisVal = isTvOrEp
-      ? (document.getElementById('meta-synopsis')?.value?.trim() || currentTmdbExtra.episodeOverview || '')
-      : (document.getElementById('meta-synopsis')?.value?.trim() || currentTmdbExtra.overview || '');
+      ? (synInputVal && !isSeriesSynopsis(synInputVal, currentTmdbExtra.overview) ? synInputVal : (currentTmdbExtra.episodeOverview || ""))
+      : (synInputVal || currentTmdbExtra.overview || "");
+    const epTitleInputVal = document.getElementById("meta-episodetitle")?.value?.trim();
+    const epTitleVal = isTvOrEp
+      ? (!isGenericEpisodeTitle(epTitleInputVal) ? epTitleInputVal : (!isGenericEpisodeTitle(currentTmdbExtra.episodeTitle) ? currentTmdbExtra.episodeTitle : ""))
+      : "";
 
     const caption = buildStandardCaption({
       fileName: finalFilename,
       season,
       episode,
-      episodeTitle: isTvOrEp ? (currentTmdbExtra.episodeTitle || '') : '',
+      episodeTitle: epTitleVal,
       section: section || '',
       tmdbId: document.getElementById('meta-tmdb-id')?.value?.trim() || currentTmdbExtra.id || '',
       imdbId: currentTmdbExtra.imdbId || '',
@@ -762,15 +776,15 @@ function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null) {
           const ratingInput = document.getElementById('meta-rating');
           if (ratingInput && vote) ratingInput.value = Number(vote).toFixed(1);
 
-          const synopsisInput = document.getElementById('meta-synopsis');
-          if (synopsisInput) synopsisInput.value = overview;
-
-          const filenameInput = document.getElementById('meta-final-filename');
-          const isTv = typeSelect?.value === 'tv';
-          const epDetectedInInput = parseEpisode(filenameInput?.value || '');
-          const epDetectedInOrig = parseEpisode(file?.name || '');
+          const filenameInput = document.getElementById("meta-final-filename");
+          const isTv = typeSelect?.value === "tv";
+          const epDetectedInInput = parseEpisode(filenameInput?.value || "");
+          const epDetectedInOrig = parseEpisode(file?.name || "");
           const isSeriesMode = isTv || (epDetectedInInput.episode > 0 || epDetectedInInput.season > 0) ||
                                (epDetectedInOrig.episode > 0 || epDetectedInOrig.season > 0);
+
+          const synopsisInput = document.getElementById("meta-synopsis");
+          if (synopsisInput && !isSeriesMode) synopsisInput.value = overview;
 
           // Si es serie, actualizar Sección / Serie con el nombre canónico de la serie
           const sectionInput = document.getElementById('meta-section');
@@ -909,8 +923,8 @@ async function startConcurrentUploads({
 
     const seasonEps = episodesBySeason?.get?.(s) || [];
     const epData = seasonEps.find(x => x.episode_number === e);
-    const epTitle = epData?.name || '';
-    const epOverview = epData?.overview || '';
+    const epTitle = (!isGenericEpisodeTitle(epData?.name) ? epData.name : "") || "";
+    const epOverview = epData?.overview || "";
 
     const caption = buildStandardCaption({
       fileName: finalFilename,
