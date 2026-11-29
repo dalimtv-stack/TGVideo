@@ -517,6 +517,13 @@ export async function fetchTmdbFullDetails(type, id, signal) {
       }
     }
     return {
+      id: data.id,
+      title: data.title || data.name || "",
+      name: data.name || data.title || "",
+      date: data.release_date || data.first_air_date || "",
+      year: (data.release_date || data.first_air_date || "").slice(0, 4),
+      release_date: data.release_date || "",
+      first_air_date: data.first_air_date || "",
       director,
       writer,
       cast,

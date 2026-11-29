@@ -4,6 +4,12 @@ import { modal } from './settings.js';
 import { parseCaption, buildStandardCaption } from '../library/parse.js';
 import { attachSpatialNav } from './spatialNav.js';
 import { startUploadTask, updateUploadTask, finishUploadTask, failUploadTask, isTaskCancelled } from './uploadTasks.js';
+import {
+  extractTitleAndYear,
+  fetchTmdbFullDetails,
+  searchTmdbManual,
+  parseTmdbId,
+} from '../metadata/tmdb.js';
 
 
 function getFloodWaitSeconds(err) {
@@ -17,6 +23,48 @@ function getFloodWaitSeconds(err) {
     if (!isNaN(s) && s > 0) return s;
   }
   return 0;
+}
+
+
+function extractMovieTags(name = "", caption = "") {
+  const combined = `${name} ${caption}`;
+  let resolution = null;
+  const resMatch = combined.match(/(?:\[|\b)(2160p|1080p|720p|480p|4k|uhd)(?:\]|\b)/i);
+  if (resMatch) {
+    const raw = resMatch[1].toLowerCase();
+    if (raw === "2160p" || raw === "4k" || raw === "uhd") {
+      resolution = raw === "2160p" ? "2160p" : "4K";
+    } else if (raw === "1080p") {
+      resolution = "1080p";
+    } else if (raw === "720p") {
+      resolution = "720p";
+    } else if (raw === "480p") {
+      resolution = "480p";
+    }
+  }
+
+  let isDual = false;
+  if (/(?:\[|\b)(dual|dual[- ]?audio|multi[- ]?audio)(?:\]|\b)/i.test(combined)) {
+    isDual = true;
+  }
+
+  return { resolution, isDual };
+}
+
+function formatMovieFileName(tmdbTitle, year, originalFileName, caption = "") {
+  if (!tmdbTitle) return "";
+  const extMatch = String(originalFileName || "").match(/\.([a-zA-Z0-9]{2,5})$/);
+  const ext = extMatch ? `.${extMatch[1]}` : ".mp4";
+
+  const { resolution, isDual } = extractMovieTags(originalFileName, caption);
+
+  let tags = "";
+  if (resolution) tags += `[${resolution}]`;
+  if (isDual) tags += `[Dual]`;
+
+  const cleanYear = year ? ` (${year})` : "";
+  const sep = tags ? ` ${tags}` : "";
+  return `${tmdbTitle}${cleanYear}${sep}${ext}`;
 }
 
 function esc(value) {
@@ -219,8 +267,13 @@ export function showEditCaptionModal({
               <label style="font-size: 0.78rem; font-weight: 600; color: #94a3b8;">Sección:</label>
               <input type="text" id="cap-input-section" data-focusable value="${esc(formValues.section)}" placeholder="Ej: Clásicas, Series, Acción" style="padding: 0.5rem 0.7rem; background: #11141a; border: 1px solid rgba(255,255,255,0.15); border-radius: 5px; color: #fff; font-size: 0.85rem;">
             </div>
-            <div style="flex: 1; min-width: 110px; display: flex; flex-direction: column; gap: 0.25rem;">
-              <label style="font-size: 0.78rem; font-weight: 600; color: #94a3b8;">ID TMDB:</label>
+            <div style="flex: 1; min-width: 140px; display: flex; flex-direction: column; gap: 0.25rem;">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.35rem;">
+                <label style="font-size: 0.78rem; font-weight: 600; color: #94a3b8;">ID TMDB:</label>
+                <button type="button" id="btn-edit-cap-tmdb" data-focusable title="Buscar y rellenar campos faltantes desde TMDB" style="background: rgba(56, 189, 248, 0.18); border: 1px solid #38bdf8; color: #38bdf8; border-radius: 4px; font-size: 0.72rem; padding: 1px 7px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; font-weight: 600; line-height: 1.2;">
+                  <span>🎬 Rellenar TMDB</span>
+                </button>
+              </div>
               <input type="text" id="cap-input-tmdb" data-focusable value="${esc(formValues.tmdbId)}" placeholder="Ej: 2211" style="padding: 0.5rem 0.7rem; background: #11141a; border: 1px solid rgba(255,255,255,0.15); border-radius: 5px; color: #fff; font-size: 0.85rem;">
             </div>
             <div style="flex: 1; min-width: 110px; display: flex; flex-direction: column; gap: 0.25rem;">
@@ -386,6 +439,125 @@ export function showEditCaptionModal({
   [inputFilename, inputSection, inputTmdb, inputImdb, inputDirector, inputWriter, inputCast, inputRating, inputAgeRating, inputSynopsis, inputRawText].forEach(el => {
     el?.addEventListener('input', updatePreview);
   });
+
+  const btnTmdb = overlay.querySelector('#btn-edit-cap-tmdb');
+  if (btnTmdb) {
+    btnTmdb.onclick = async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      const origBtnHtml = btnTmdb.innerHTML;
+      btnTmdb.disabled = true;
+      btnTmdb.innerHTML = '<span>⏳ Consultando…</span>';
+      if (statusEl) {
+        statusEl.textContent = 'Consultando datos en TMDB…';
+        statusEl.style.color = '#38bdf8';
+      }
+
+      try {
+        let tmdbId = parseTmdbId(inputTmdb?.value?.trim()) || null;
+        const isSeries = title?.tipo === 'serie' || Boolean(currentSelectedFile?.season);
+        const mediaType = isSeries ? 'tv' : 'movie';
+        let foundDetails = null;
+
+        // Si ya hay un ID TMDB introducido, consultar directamente
+        if (tmdbId) {
+          foundDetails = await fetchTmdbFullDetails(mediaType, tmdbId);
+        }
+
+        // Si no hay ID o no devolvió detalles suficientes, buscar por título o nombre de archivo
+        if (!foundDetails || (!foundDetails.title && !foundDetails.name && !foundDetails.director && !foundDetails.cast)) {
+          const rawCandidate = inputFilename?.value || currentSelectedFile?.fileName || currentSelectedFile?.captionFileName || title?.nombre || currentSelectedFile?.label || '';
+          const parsed = extractTitleAndYear(rawCandidate);
+          const searchQuery = parsed.title || rawCandidate.replace(/\.[a-zA-Z0-9]{2,5}$/, '').replace(/[._]/g, ' ').trim();
+
+          if (searchQuery) {
+            const results = await searchTmdbManual(searchQuery);
+            if (Array.isArray(results) && results.length > 0) {
+              const matched = (parsed.year && results.find(r => r.year === parsed.year)) || results[0];
+              if (matched && matched.id) {
+                tmdbId = matched.id;
+                const matchType = matched.media_type || (matched.name ? 'tv' : 'movie');
+                foundDetails = await fetchTmdbFullDetails(matchType, tmdbId);
+                if (foundDetails) {
+                  foundDetails.title = foundDetails.title || matched.title || matched.name;
+                  foundDetails.name = foundDetails.name || matched.name || matched.title;
+                  foundDetails.year = foundDetails.year || matched.year;
+                }
+              }
+            }
+          }
+        }
+
+        if (!foundDetails || (!foundDetails.id && !tmdbId && !foundDetails.director && !foundDetails.cast && !foundDetails.overview)) {
+          if (statusEl) {
+            statusEl.textContent = '⚠️ No se encontraron datos en TMDB para este título/ID.';
+            statusEl.style.color = '#f59e0b';
+          }
+          alert('No se encontraron datos en TMDB. Comprueba el ID TMDB o el nombre de archivo.');
+          return;
+        }
+
+        // 1. Rellenar campos que falten o estén vacíos
+        if (tmdbId && inputTmdb && !inputTmdb.value.trim()) {
+          inputTmdb.value = String(tmdbId);
+        }
+        if (foundDetails.imdbId && inputImdb && !inputImdb.value.trim()) {
+          inputImdb.value = foundDetails.imdbId;
+        }
+        if (foundDetails.director && inputDirector && !inputDirector.value.trim()) {
+          inputDirector.value = foundDetails.director;
+        }
+        if (foundDetails.writer && inputWriter && !inputWriter.value.trim()) {
+          inputWriter.value = foundDetails.writer;
+        }
+        if (foundDetails.cast && inputCast && !inputCast.value.trim()) {
+          inputCast.value = foundDetails.cast;
+        }
+        if (foundDetails.rating && inputRating && !inputRating.value.trim()) {
+          inputRating.value = String(foundDetails.rating);
+        }
+        if (foundDetails.ageRating && inputAgeRating && !inputAgeRating.value.trim()) {
+          inputAgeRating.value = foundDetails.ageRating;
+        }
+        if (foundDetails.overview && inputSynopsis && !inputSynopsis.value.trim()) {
+          inputSynopsis.value = foundDetails.overview;
+        }
+        if (foundDetails.collection?.name && inputSection && !inputSection.value.trim()) {
+          inputSection.value = foundDetails.collection.name;
+        }
+
+        // 2. Para películas: proponer nombre canónico con año entre paréntesis y etiquetas [resolución][Dual]
+        if (!isSeries && !isCommonMode && inputFilename) {
+          const tmdbTitle = foundDetails.title || foundDetails.name || title?.nombre;
+          const year = foundDetails.year || (foundDetails.date ? foundDetails.date.slice(0, 4) : null) || extractTitleAndYear(inputFilename.value || currentSelectedFile?.fileName).year;
+          const origFileName = inputFilename.value || currentSelectedFile?.fileName || currentSelectedFile?.captionFileName || '';
+          const origCaption = currentSelectedFile?.rawCaption || currentSelectedFile?.caption || '';
+
+          const proposed = formatMovieFileName(tmdbTitle, year, origFileName, origCaption);
+          if (proposed) {
+            inputFilename.value = proposed;
+          }
+        }
+
+        updatePreview();
+
+        if (statusEl) {
+          statusEl.textContent = '✓ Datos completados desde TMDB con éxito';
+          statusEl.style.color = '#34d399';
+        }
+      } catch (err) {
+        console.error('[editCaptionModal] Error consultando TMDB:', err);
+        if (statusEl) {
+          statusEl.textContent = `Error TMDB: ${err.message || String(err)}`;
+          statusEl.style.color = '#f87171';
+        }
+      } finally {
+        btnTmdb.disabled = false;
+        btnTmdb.innerHTML = origBtnHtml;
+      }
+    };
+  }
 
   // Selector de objetivo en caso de múltiples archivos
   if (targetCommonBtn) {

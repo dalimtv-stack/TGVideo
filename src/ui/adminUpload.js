@@ -5,7 +5,17 @@ import { loadLibrary } from '../library/channels.js';
 import { buildStandardCaption, prettyName, parseEpisode } from '../library/parse.js';
 import { searchTmdbManual, cleanSearchName, extractTitleAndYear, parseTmdbId } from '../metadata/tmdb.js';
 import { createKV } from '../core/kv.js';
-import { startUploadTask, updateUploadTask, finishUploadTask, failUploadTask, isTaskCancelled } from './uploadTasks.js';
+import {
+  startUploadTask,
+  updateUploadTask,
+  finishUploadTask,
+  failUploadTask,
+  isTaskCancelled,
+  isTaskPaused,
+  isTaskRestartRequested,
+  clearTaskRestart,
+  waitIfPaused,
+} from './uploadTasks.js';
 
 const kv = createKV();
 const LIB_KEY = 'library_v2';
@@ -732,7 +742,7 @@ async function startConcurrentUploads({ files, seriesName, defaultSeason, tmdbId
  * provocado por GramJS al intentar leer archivos grandes (> 2 GB) con Response.arrayBuffer().
  * Soporta archivos de hasta 4 GB para usuarios con Telegram Premium.
  */
-async function uploadFileChunked(client, { file, name, onProgress, isCancelled, workers }) {
+async function uploadFileChunked(client, { file, name, onProgress, isCancelled, isPaused, waitIfPaused, isRestartRequested, workers }) {
   const size = file.size;
   const fileName = name || file.name || 'video.mp4';
   const LARGE_FILE_THRESHOLD = 10 * 1024 * 1024;
@@ -795,6 +805,12 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
       if (typeof isCancelled === 'function' && isCancelled()) {
         throw new Error('Subida cancelada por el usuario');
       }
+      if (typeof isRestartRequested === 'function' && isRestartRequested()) {
+        throw new Error('RESTART_REQUESTED');
+      }
+      if (typeof waitIfPaused === 'function') {
+        await waitIfPaused();
+      }
 
       const j = nextPartIndex++;
       if (j >= partCount) break;
@@ -811,34 +827,52 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
         if (typeof isCancelled === 'function' && isCancelled()) {
           throw new Error('Subida cancelada por el usuario');
         }
+        if (typeof isRestartRequested === 'function' && isRestartRequested()) {
+          throw new Error('RESTART_REQUESTED');
+        }
+        if (typeof waitIfPaused === 'function') {
+          await waitIfPaused();
+        }
         if (activeError) throw activeError;
 
         let sender = null;
         try {
           sender = await client.getSender(client.session.dcId);
-          if (isLarge) {
-            await sender.send(new Api.upload.SaveBigFilePart({
-              fileId,
-              filePart: j,
-              fileTotalParts: partCount,
-              bytes,
-            }));
-          } else {
-            await sender.send(new Api.upload.SaveFilePart({
-              fileId,
-              filePart: j,
-              bytes,
-            }));
-          }
+          const sendPromise = isLarge
+            ? sender.send(new Api.upload.SaveBigFilePart({
+                fileId,
+                filePart: j,
+                fileTotalParts: partCount,
+                bytes,
+              }))
+            : sender.send(new Api.upload.SaveFilePart({
+                fileId,
+                filePart: j,
+                bytes,
+              }));
+
+          // Protección contra cuelgues indefinidos en socket de Telegram
+          const timeoutPromise = new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('TIMEOUT_CHUNK_STALL')), 35000)
+          );
+
+          await Promise.race([sendPromise, timeoutPromise]);
           sent = true;
         } catch (err) {
           retries++;
-          if (sender && !sender.isConnected?.()) {
-            await new Promise(r => setTimeout(r, 1000));
+          if (err?.message === 'TIMEOUT_CHUNK_STALL' || (sender && !sender.isConnected?.())) {
+            console.warn(`[upload] Bloque ${j} congelado o socket desconectado, reconectando sender (intento ${retries})...`);
+            try {
+              if (client?.getSender) {
+                const s = await client.getSender(client.session.dcId).catch(() => null);
+                if (s?.connect) await s.connect().catch(() => {});
+              }
+            } catch (_) {}
+            await new Promise(r => setTimeout(r, 1200));
           } else if (err?.className === 'FloodWaitError' || err?.errorMessage === 'FLOOD_WAIT') {
             await new Promise(r => setTimeout(r, (err.seconds || 2) * 1000));
-          } else if (retries < 8) {
-            await new Promise(r => setTimeout(r, 1000 * retries));
+          } else if (retries < 10) {
+            await new Promise(r => setTimeout(r, 1000 * Math.min(retries, 5)));
           } else {
             activeError = err;
             throw err;
@@ -923,18 +957,47 @@ export async function startBackgroundUpload({
 
     setTaskStatus(`Iniciando transferencia de ${formatBytes(file.size)}…`, 1);
 
-    const inputFile = await uploadFileChunked(client, {
-      file,
-      name: finalFilename,
-      isCancelled: () => isTaskCancelled(taskId),
-      onProgress: (progress, speedStr, etaStr) => {
-        if (isTaskCancelled(taskId)) throw new Error('Subida cancelada por el usuario');
-        const pct = Math.min(100, Math.round(progress * 100));
-        const uploadedBytes = Math.round(progress * file.size);
-        const detailStr = speedStr ? ` · ${speedStr}${etaStr ? ` · Restante: ${etaStr}` : ''}` : '';
-        setTaskStatus(`Subiendo: ${formatBytes(uploadedBytes)} / ${formatBytes(file.size)} (${pct}%)${detailStr}`, pct);
+    let inputFile = null;
+    let uploadSuccess = false;
+    while (!uploadSuccess) {
+      if (isTaskCancelled(taskId)) {
+        failUploadTask(taskId, 'Subida cancelada por el usuario');
+        return;
       }
-    });
+      clearTaskRestart(taskId);
+
+      try {
+        inputFile = await uploadFileChunked(client, {
+          file,
+          name: finalFilename,
+          isCancelled: () => isTaskCancelled(taskId),
+          isPaused: () => isTaskPaused(taskId),
+          waitIfPaused: () => waitIfPaused(taskId),
+          isRestartRequested: () => isTaskRestartRequested(taskId),
+          onProgress: (progress, speedStr, etaStr) => {
+            if (isTaskCancelled(taskId)) throw new Error('Subida cancelada por el usuario');
+            if (isTaskRestartRequested(taskId)) throw new Error('RESTART_REQUESTED');
+            const pct = Math.min(100, Math.round(progress * 100));
+            const uploadedBytes = Math.round(progress * file.size);
+            const detailStr = speedStr ? ` · ${speedStr}${etaStr ? ` · Restante: ${etaStr}` : ''}` : '';
+            setTaskStatus(`Subiendo: ${formatBytes(uploadedBytes)} / ${formatBytes(file.size)} (${pct}%)${detailStr}`, pct);
+          }
+        });
+        uploadSuccess = true;
+      } catch (err) {
+        if (err?.message === 'RESTART_REQUESTED' || isTaskRestartRequested(taskId)) {
+          clearTaskRestart(taskId);
+          setTaskStatus('🔄 Reiniciando subida desde el 0%…', 0);
+          await new Promise(r => setTimeout(r, 600));
+          continue;
+        }
+        if (isTaskCancelled(taskId) || err?.message === 'Subida cancelada por el usuario') {
+          failUploadTask(taskId, 'Subida cancelada por el usuario');
+          return;
+        }
+        throw err;
+      }
+    }
 
     setTaskStatus('Registrando mensaje y metadatos en Telegram…', 100);
 

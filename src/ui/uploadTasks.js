@@ -53,6 +53,30 @@ function ensureBar() {
         return;
       }
 
+      const pauseTaskBtn = e.target.closest('[data-pause-task]');
+      if (pauseTaskBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        pauseTask(pauseTaskBtn.dataset.pauseTask);
+        return;
+      }
+
+      const resumeTaskBtn = e.target.closest('[data-resume-task]');
+      if (resumeTaskBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        resumeTask(resumeTaskBtn.dataset.resumeTask);
+        return;
+      }
+
+      const restartTaskBtn = e.target.closest('[data-restart-task]');
+      if (restartTaskBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        restartTask(restartTaskBtn.dataset.restartTask);
+        return;
+      }
+
       const cancelTaskBtn = e.target.closest('[data-cancel-task]');
       if (cancelTaskBtn) {
         e.preventDefault();
@@ -191,9 +215,9 @@ function render() {
                 </div>
               </div>
             </div>
-            <div class="admin-upload-bar-right" style="display: flex; align-items: center; gap: 0.65rem; flex: 0 0 260px;">
-              <div class="admin-upload-bar-track" style="flex: 1; height: 7px; background: rgba(255,255,255,0.15); border-radius: 9px; overflow: hidden;">
-                <div class="admin-upload-bar-fill" style="width: ${Math.max(0, Math.min(100, Number(t.percent) || 0))}%; height: 100%; background: ${t.error ? '#ef4444' : t.done ? '#10b981' : '#38bdf8'}; transition: width 0.3s ease;"></div>
+            <div class="admin-upload-bar-right" style="display: flex; align-items: center; gap: 0.5rem; flex: 0 0 auto; min-width: 320px; justify-content: flex-end;">
+              <div class="admin-upload-bar-track" style="flex: 1; min-width: 80px; height: 7px; background: rgba(255,255,255,0.15); border-radius: 9px; overflow: hidden;">
+                <div class="admin-upload-bar-fill" style="width: ${Math.max(0, Math.min(100, Number(t.percent) || 0))}%; height: 100%; background: ${t.error ? '#ef4444' : t.done ? '#10b981' : t.paused ? '#eab308' : '#38bdf8'}; transition: width 0.3s ease;"></div>
               </div>
               <span class="admin-upload-bar-pct" style="width: 38px; text-align: right; color: #fff; font-size: 0.82rem; font-weight: 600;">
                 ${Math.round(Number(t.percent) || 0)}%
@@ -201,6 +225,18 @@ function render() {
               ${t.done || t.error ? `
                 <button type="button" data-close-task="${esc(t.id)}" title="Quitar de la lista" aria-label="Cerrar tarea" data-focusable tabindex="0" style="background: transparent; border: 0; color: #94a3b8; font-size: 1.15rem; cursor: pointer; padding: 0 5px; line-height: 1;">×</button>
               ` : `
+                ${t.paused ? `
+                  <button type="button" data-resume-task="${esc(t.id)}" title="Reanudar esta subida" aria-label="Reanudar subida" data-focusable tabindex="0" style="background: rgba(34,197,94,0.22); border: 1px solid rgba(34,197,94,0.45); color: #86efac; font-size: 0.75rem; font-weight: 600; border-radius: 4px; padding: 2px 7px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; line-height: 1.2;">
+                    <span>▶</span><span>Reanudar</span>
+                  </button>
+                ` : `
+                  <button type="button" data-pause-task="${esc(t.id)}" title="Pausar esta subida" aria-label="Pausar subida" data-focusable tabindex="0" style="background: rgba(234,179,8,0.22); border: 1px solid rgba(234,179,8,0.45); color: #fef08a; font-size: 0.75rem; font-weight: 600; border-radius: 4px; padding: 2px 7px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; line-height: 1.2;">
+                    <span>⏸</span><span>Pausar</span>
+                  </button>
+                `}
+                <button type="button" data-restart-task="${esc(t.id)}" title="Reiniciar esta subida" aria-label="Reiniciar subida" data-focusable tabindex="0" style="background: rgba(56,189,248,0.22); border: 1px solid rgba(56,189,248,0.45); color: #7dd3fc; font-size: 0.75rem; font-weight: 600; border-radius: 4px; padding: 2px 7px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; line-height: 1.2;">
+                  <span>🔄</span><span>Reiniciar</span>
+                </button>
                 <button type="button" data-cancel-task="${esc(t.id)}" title="Cancelar este proceso" aria-label="Cancelar proceso" data-focusable tabindex="0" style="background: rgba(239,68,68,0.22); border: 1px solid rgba(239,68,68,0.45); color: #fca5a5; font-size: 0.75rem; font-weight: 600; border-radius: 4px; padding: 2px 7px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; line-height: 1.2;">
                   <span>⏹</span><span>Parar</span>
                 </button>
@@ -250,8 +286,14 @@ export function startUploadTask(title, status = 'Iniciando…', percent = 0, onC
     done: false,
     error: false,
     cancelled: false,
+    paused: false,
+    restartRequested: false,
+    savedStatus: '',
     abortController,
     onCancel: typeof onCancel === 'function' ? onCancel : null,
+    onPause: null,
+    onResume: null,
+    onRestart: null,
   });
   render();
   return id;
@@ -296,6 +338,7 @@ export function updateUploadTask(id, patch = {}) {
     fillEl.style.width = `${percentNum}%`;
     if (updated.error) fillEl.style.background = '#ef4444';
     else if (updated.done) fillEl.style.background = '#10b981';
+    else if (updated.paused) fillEl.style.background = '#eab308';
     else fillEl.style.background = '#38bdf8';
   }
 
@@ -361,4 +404,62 @@ export function stopAllTasks() {
 export function isTaskCancelled(id) {
   const current = tasks.get(String(id));
   return Boolean(current?.cancelled);
+}
+
+export function pauseTask(id) {
+  const current = tasks.get(String(id));
+  if (!current || current.done || current.error || current.cancelled) return;
+  current.paused = true;
+  current.savedStatus = current.status;
+  current.status = `⏸ En pausa (${Math.round(current.percent || 0)}%)`;
+  try { current.onPause?.(); } catch (_) {}
+  document.dispatchEvent(new CustomEvent('tgv:task-paused', { detail: { taskId: String(id) } }));
+  render();
+}
+
+export function resumeTask(id) {
+  const current = tasks.get(String(id));
+  if (!current || current.done || current.error || current.cancelled) return;
+  current.paused = false;
+  if (current.savedStatus) current.status = current.savedStatus;
+  try { current.onResume?.(); } catch (_) {}
+  document.dispatchEvent(new CustomEvent('tgv:task-resumed', { detail: { taskId: String(id) } }));
+  render();
+}
+
+export function restartTask(id) {
+  const current = tasks.get(String(id));
+  if (!current || current.done) return;
+  current.restartRequested = true;
+  current.paused = false;
+  current.cancelled = false;
+  current.error = false;
+  current.percent = 0;
+  current.status = '🔄 Reiniciando subida…';
+  try { current.onRestart?.(); } catch (_) {}
+  document.dispatchEvent(new CustomEvent('tgv:task-restarted', { detail: { taskId: String(id) } }));
+  render();
+}
+
+export function isTaskPaused(id) {
+  const current = tasks.get(String(id));
+  return Boolean(current?.paused);
+}
+
+export function isTaskRestartRequested(id) {
+  const current = tasks.get(String(id));
+  return Boolean(current?.restartRequested);
+}
+
+export function clearTaskRestart(id) {
+  const current = tasks.get(String(id));
+  if (current) current.restartRequested = false;
+}
+
+export async function waitIfPaused(id) {
+  const current = tasks.get(String(id));
+  if (!current || !current.paused) return;
+  while (current && current.paused && !current.cancelled && !current.restartRequested) {
+    await new Promise(r => setTimeout(r, 400));
+  }
 }
