@@ -3,7 +3,8 @@ import { isAndroidTV, isAndroidApp, applyDevicePixelZoom } from '../core/platfor
 import { startAppUpdate } from '../core/updater.js';
 import { checkForUpdate, CURRENT_VERSION } from '../core/updateCheck.js';
 import { isDevLogEnabled, setDevLogEnabled, startDevLogging, stopDevLogging, uploadDevLog } from '../utils/devLogger.js';
-import { getGlobalConfig, getTmdbKey, getFanartKey, getCacheMaxMb, saveGlobalConfig } from '../settings/global.js';
+import { getGlobalConfig, getTmdbKey, getFanartKey, getTvdbKey, getTvdbPin, getCacheMaxMb, saveGlobalConfig } from '../settings/global.js';
+import { validateTvdbKey, clearTvdbCache } from '../metadata/tvdb.js';
 import { validateFanartKey } from '../metadata/fanart.js';
 import { loadProgress } from '../player/progress.js';
 import { getPosterCacheStats, optimizePosterCache, clearPosterCache, loadPoster } from '../metadata/posterCache.js';
@@ -897,6 +898,9 @@ function globalSettings(sync, onChanged, libraryTitles = []) {
   const status = ownKey ? 'Usando tu clave personalizada de TMDB.' : demoAvailable ? 'Usando clave demo integrada.' : 'No hay clave demo configurada. Introduce tu clave de TMDB.';
   const ownFanartKey = !!getGlobalConfig().fanart?.apiKey;
   const fanartStatus = ownFanartKey ? 'Clave de Fanart.tv configurada y activa.' : 'Opcional. Introduce tu clave de Fanart.tv para logos, carteles y fondos alternativos.';
+  const ownTvdbKey = !!getGlobalConfig().tvdb?.apiKey;
+  const tvdbPinVal = getGlobalConfig().tvdb?.pin || '';
+  const tvdbStatus = ownTvdbKey ? 'Clave de TheTVDB v4 configurada y activa para completar episodios sin traducir.' : 'Opcional. Introduce tu clave de TheTVDB v4 para obtener títulos y sinopsis de episodios cuando no estén en castellano en TMDB.';
   const currentMaxMb = getCacheMaxMb() || 100;
 
   const { overlay, close } = modal('Ajustes globales', `
@@ -917,6 +921,18 @@ function globalSettings(sync, onChanged, libraryTitles = []) {
           <input name="fanartApiKey" type="password" autocomplete="off" data-focusable placeholder="${ownFanartKey ? 'Nueva clave (dejar vacío para conservar)' : 'API Key de Fanart.tv'}">
         </label>
         ${ownFanartKey ? `<button class="btn-ghost btn-sm" data-focusable type="button" id="reset-fanart">Eliminar clave de Fanart.tv</button>` : ''}
+      </fieldset>
+
+      <fieldset class="settings-section">
+        <legend class="settings-legend">Metadatos de episodios (TheTVDB)</legend>
+        <p class="settings-hint">${tvdbStatus}</p>
+        <label>Clave de TheTVDB v4 (API Key)
+          <input name="tvdbApiKey" type="password" autocomplete="off" data-focusable placeholder="${ownTvdbKey ? 'Nueva clave (dejar vacío para conservar)' : 'API Key de TheTVDB v4'}">
+        </label>
+        <label>PIN de suscriptor (opcional)
+          <input name="tvdbPin" type="password" autocomplete="off" data-focusable value="${esc(tvdbPinVal)}" placeholder="Solo si tu cuenta requiere PIN de suscriptor">
+        </label>
+        ${ownTvdbKey ? `<button class="btn-ghost btn-sm" data-focusable type="button" id="reset-tvdb">Eliminar clave de TheTVDB</button>` : ''}
       </fieldset>
 
       <fieldset class="settings-section">
@@ -999,7 +1015,7 @@ function globalSettings(sync, onChanged, libraryTitles = []) {
     msg.textContent = '✓ Caché de portadas vaciada por completo.';
   });
 
-  async function save({ apiKey, fanartApiKey, cacheMaxMb }) {
+  async function save({ apiKey, fanartApiKey, tvdbApiKey, tvdbPin, cacheMaxMb }) {
     const buttons = overlay.querySelectorAll('button'); buttons.forEach(b => b.disabled = true);
     const message = overlay.querySelector('[role="status"]');
     message.textContent = 'Guardando configuración…';
@@ -1019,7 +1035,15 @@ function globalSettings(sync, onChanged, libraryTitles = []) {
           throw new Error('No se pudo validar la clave de Fanart.tv: ' + (err?.message || err));
         }
       }
-      await saveGlobalConfig(sync, { apiKey, fanartApiKey, cacheMaxMb });
+      if (tvdbApiKey) {
+        try {
+          await validateTvdbKey(tvdbApiKey, tvdbPin);
+        } catch (err) {
+          throw new Error('No se pudo validar la clave de TheTVDB: ' + (err?.message || err));
+        }
+      }
+      clearTvdbCache();
+      await saveGlobalConfig(sync, { apiKey, fanartApiKey, tvdbApiKey, tvdbPin, cacheMaxMb });
       close(); onChanged();
     } catch (error) { message.textContent = error.message; }
     finally { buttons.forEach(b => b.disabled = false); }
@@ -1029,10 +1053,14 @@ function globalSettings(sync, onChanged, libraryTitles = []) {
     e.preventDefault();
     const key = e.currentTarget.elements.apiKey.value.trim();
     const fanartKey = e.currentTarget.elements.fanartApiKey.value.trim();
+    const tvdbKey = e.currentTarget.elements.tvdbApiKey?.value?.trim() || '';
+    const tvdbPin = e.currentTarget.elements.tvdbPin?.value?.trim() || '';
     const cacheMaxMb = Number(e.currentTarget.elements.cacheMaxMb.value) || 100;
     save({
       apiKey: key || (ownKey ? undefined : ''),
       fanartApiKey: fanartKey || (ownFanartKey ? undefined : ''),
+      tvdbApiKey: tvdbKey || (ownTvdbKey ? undefined : ''),
+      tvdbPin,
       cacheMaxMb
     });
   };
@@ -1043,5 +1071,9 @@ function globalSettings(sync, onChanged, libraryTitles = []) {
   overlay.querySelector('#reset-fanart')?.addEventListener('click', () => {
     const cacheMaxMb = Number(overlay.querySelector('[name="cacheMaxMb"]').value) || 100;
     save({ fanartApiKey: '', cacheMaxMb });
+  });
+  overlay.querySelector('#reset-tvdb')?.addEventListener('click', () => {
+    const cacheMaxMb = Number(overlay.querySelector('[name="cacheMaxMb"]').value) || 100;
+    save({ tvdbApiKey: '', tvdbPin: '', cacheMaxMb });
   });
 }
