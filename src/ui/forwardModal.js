@@ -32,17 +32,23 @@ export function isGenericSeriesName(str) {
   if (!str) return true;
   const s = String(str).trim();
   return /^(?:serie|series|video|videos|desconocida|unknown|sin secci[oó]n|\(sin secci[oó]n\)|\d+)$/i.test(s) ||
-    /^serie\s+desconocida/i.test(s);
+    /^serie\s+desconocida/i.test(s) ||
+    /^(?:19|20)\d{2}\s*[-–—]\s*(?:19|20)\d{2}$/.test(s) ||
+    /^(?:(?:19|20)\d{2}s?|a[ñn]os\s*\d{2,4})$/i.test(s) ||
+    /^(?:lote|lote\s+de\s+pel[ií]culas|lote\s+seleccionado)/i.test(s);
 }
 
 export function isGenericCategory(str) {
   if (!str) return true;
   const s = String(str).trim();
-  return /^(?:series?|pel[ií]culas?|video|videos|general|animaci[oó]n|anime|documentales?|infantil|cine|tgstorage)$/i.test(s) ||
+  return /^(?:series?|pel[ií]culas?|movies?|films?|video|videos|general|animaci[oó]n|anime|documentales?|infantil|cine|tgstorage|acci[oó]n|comedia|terror|horror|drama|suspense|thriller|aventuras?|ciencia\s*ficci[oó]n|sci-?fi|fantas[ií]a|crimen|familiar|misterio|b[eé]lica|b[eé]lico|western|romance|rom[aá]ntica|policial|hist[oó]rica|m[uú]sica|conciertos?|deportes?|varios|lote|lote\s+de\s+pel[ií]culas|lote\s+seleccionado)$/i.test(s) ||
     isGenericSeriesName(s);
 }
 
 export function detectSeriesName(file, allFiles = [], channel = null, pool = []) {
+  const chCat = String(channel?.category || file?.channel?.category || '').toLowerCase();
+  const isMovieCh = chCat.includes('película') || chCat.includes('cine') || chCat.includes('música');
+
   if (file?.seriesName && !isGenericSeriesName(file.seriesName)) {
     return file.seriesName.trim();
   }
@@ -64,19 +70,21 @@ export function detectSeriesName(file, allFiles = [], channel = null, pool = [])
     const fromCapFile = seriesNameFromFile(cap.fileName);
     if (fromCapFile && !isGenericSeriesName(fromCapFile)) return fromCapFile.trim();
   }
-  const chTitle = channel?.title || channel?.name || file?.channel?.title || file?.channel?.name || '';
-  if (chTitle && chTitle.includes('::')) {
-    const parts = chTitle.split('::').map(s => s.trim());
-    const candidate = parts[0];
-    if (candidate && !isGenericCategory(candidate)) {
-      return candidate.replace(/\s*\((?:19|20)\d{2}\)$/, '').trim();
+  if (!isMovieCh) {
+    const chTitle = channel?.title || channel?.name || file?.channel?.title || file?.channel?.name || '';
+    if (chTitle && chTitle.includes('::')) {
+      const parts = chTitle.split('::').map(s => s.trim());
+      const candidate = parts[0];
+      if (candidate && !isGenericCategory(candidate)) {
+        return candidate.replace(/\s*\((?:19|20)\d{2}\)$/, '').trim();
+      }
     }
   }
-  if (Array.isArray(pool) && pool.length > 0) {
+  if (Array.isArray(pool) && pool.length > 0 && !isMovieCh) {
     const match = pool.find(t =>
       t.archivos?.some(f => (f.key && f.key === file.key) || (f.messageId && f.messageId === file.messageId))
     );
-    if (match?.nombre && !isGenericSeriesName(match.nombre)) {
+    if (match?.tipo === 'serie' && match?.nombre && !isGenericSeriesName(match.nombre)) {
       return match.nombre.trim();
     }
   }
@@ -296,6 +304,9 @@ function formatSuggestedFileName(file, titleData) {
   const validCaptionCand = captionCandidate && !captionCandidate.includes(':') && captionCandidate.length >= 2 ? captionCandidate : null;
 
   let cleanFallback = titleData?.nombre;
+  if (cleanFallback && (isGenericCategory(cleanFallback) || isGenericSeriesName(cleanFallback))) {
+    cleanFallback = null;
+  }
   if (cleanFallback) {
     const pFb = extractTitleAndYear(cleanFallback);
     if (pFb.title) cleanFallback = pFb.title;
@@ -632,12 +643,17 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
     }
   }
 
-  const isSerieEffective = (effectiveTitle?.tipo === 'serie') ||
-    (file.season > 0 || file.episode > 0) ||
-    Boolean(detectedSeries) ||
-    (hasSelectedList && allFiles.some(f => (Number(f.season) > 0 || Number(f.episode) > 0 || Boolean(f.seriesName))));
+  const isMovieExplicit = (effectiveTitle?.tipo === 'pelicula' || effectiveTitle?.tipo === 'documental' || titleData?.tipo === 'pelicula' || titleData?.tipo === 'documental');
+  const hasRealEpisodes = allFiles.some(f => {
+    const ep = parseEpisode(f.captionFileName || f.fileName || f.filename || '');
+    return (ep.season > 0 || ep.episode > 0) || (Number(f.season) > 0 || Number(f.episode) > 0);
+  });
+  const isSerieEffective = !isMovieExplicit && (
+    (effectiveTitle?.tipo === 'serie' || titleData?.tipo === 'serie') ||
+    (hasRealEpisodes && (Boolean(detectedSeries) || (file.season > 0 || file.episode > 0)))
+  );
 
-  // Parsear season y episode (solo para series) antes de ordenar
+  // Parsear season y episode (solo para series reales) antes de ordenar
   for (const f of allFiles) {
     let s = Number(f.season);
     let ep = Number(f.episode);
@@ -651,12 +667,14 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
     }
   }
 
-  // Ordenar episodios cronológicamente (temporada, capítulo, nombre numérico, fecha)
+  // Ordenar archivos: si es serie por temporada/capítulo; si son películas, alfabéticamente
   allFiles.sort((a, b) => {
-    const sDiff = (Number(a.season) || 1) - (Number(b.season) || 1);
-    if (sDiff !== 0) return sDiff;
-    const epDiff = (Number(a.episode) || 1) - (Number(b.episode) || 1);
-    if (epDiff !== 0) return epDiff;
+    if (isSerieEffective) {
+      const sDiff = (Number(a.season) || 1) - (Number(b.season) || 1);
+      if (sDiff !== 0) return sDiff;
+      const epDiff = (Number(a.episode) || 1) - (Number(b.episode) || 1);
+      if (epDiff !== 0) return epDiff;
+    }
     const cmp = (a.fileName || a.filename || '').localeCompare(b.fileName || b.filename || '', 'es', { numeric: true, sensitivity: 'base' });
     if (cmp !== 0) return cmp;
     return (a.date || 0) - (b.date || 0);
@@ -675,13 +693,13 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
 
   if (deleteSourceAfter && !hasSelectedList) allFiles = [file];
   const isMultiFile = allFiles.length > 1;
-  const seriesBaseName = detectedSeries ||
+  const seriesBaseName = isSerieEffective ? (detectedSeries ||
     (effectiveTitle?.metadata?.name && !isGenericSeriesName(effectiveTitle.metadata.name) ? effectiveTitle.metadata.name : null) ||
     (effectiveTitle?.nombre && !isGenericSeriesName(effectiveTitle.nombre) ? effectiveTitle.nombre : null) ||
     (titleData?.metadata?.name && !isGenericSeriesName(titleData.metadata.name) ? titleData.metadata.name : null) ||
     (titleData?.nombre && !isGenericSeriesName(titleData.nombre) ? titleData.nombre : null) ||
     (file.seriesName && !isGenericSeriesName(file.seriesName) ? file.seriesName : null) ||
-    'Serie';
+    'Serie') : '';
   const defaultFilename = formatSuggestedFileName(file, effectiveTitle || titleData);
   const sizeStr = formatBytes(file.size);
   const totalSeriesSize = allFiles.reduce((acc, f) => acc + (Number(f.size) || 0), 0);
@@ -713,7 +731,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
     <div style="background: #181c24; border: 1px solid rgba(255,255,255,0.15); border-radius: 12px; max-width: 560px; width: 100%; box-shadow: 0 20px 40px rgba(0,0,0,0.8); color: #fff; padding: 1.5rem; font-family: inherit;">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.2rem; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 0.8rem;">
         <h3 style="margin: 0; font-size: 1.2rem; font-weight: 700; display: flex; align-items: center; gap: 0.5rem;">
-          <span>⚡</span> ${deleteSourceAfter ? 'Enviar/Subir &amp; <span style="color:#ef4444;">BORRAR</span> a canal tgstorage' : (isMultiFile ? 'Enviar serie / episodios a canal tgstorage' : 'Enviar archivo a canal tgstorage')}
+          <span>⚡</span> ${deleteSourceAfter ? (isSerieEffective ? 'Enviar/Subir &amp; <span style="color:#ef4444;">BORRAR</span> serie' : (isMultiFile ? `Enviar/Subir &amp; <span style="color:#ef4444;">BORRAR</span> ${allFiles.length} películas` : 'Enviar/Subir &amp; <span style="color:#ef4444;">BORRAR</span> archivo')) : (isSerieEffective ? 'Enviar serie / episodios a canal tgstorage' : (isMultiFile ? `Enviar ${allFiles.length} películas a canal tgstorage` : 'Enviar archivo a canal tgstorage'))}
         </h3>
         <button id="modal-close-btn" data-focusable tabindex="0" title="Cerrar diálogo" style="background: transparent; border: none; color: #94a3b8; font-size: 1.4rem; cursor: pointer; padding: 0.2rem 0.5rem; border-radius: 4px;">×</button>
       </div>
@@ -768,7 +786,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
         </div>
       ` : '')}
 
-      ${(isSerie || isMultiFile) ? `
+      ${isSerieEffective ? `
         <div id="series-name-container" style="background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 0.85rem 1rem; margin-bottom: 1.2rem; font-size: 0.88rem;">
           <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #cbd5e1; margin-bottom: 0.4rem;">
             Nombre base de la serie (editable):
@@ -781,7 +799,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
         </div>
       ` : ''}
 
-      <div id="single-name-container" style="${(isMultiFile || isSerie) ? 'display: none;' : ''} background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 0.85rem 1rem; margin-bottom: 1.2rem; font-size: 0.88rem;">
+      <div id="single-name-container" style="${(isMultiFile || isSerieEffective) ? 'display: none;' : ''} background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 0.85rem 1rem; margin-bottom: 1.2rem; font-size: 0.88rem;">
         <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #cbd5e1; margin-bottom: 0.4rem;">
           Nombre del archivo en Telegram (editable):
         </label>
@@ -862,7 +880,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
           Cancelar
         </button>
         <button type="button" id="modal-send-btn" data-focusable tabindex="0" style="background: var(--theme-accent, #e50914); border: none; border-radius: 6px; padding: 0.6rem 1.4rem; color: #fff; font-size: 0.9rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 0.4rem;">
-          <span>${deleteSourceAfter ? (allFiles.length > 1 ? `⚡ Enviar y BORRAR ${allFiles.length} reenvíos` : '⚡ Enviar y BORRAR reenvío') : (allFiles.length > 1 ? `⚡ Enviar ${allFiles.length} archivos` : '⚡ Enviar ahora')}</span>
+          <span>${deleteSourceAfter ? (allFiles.length > 1 ? `⚡ Enviar y BORRAR ${allFiles.length} ${isSerieEffective ? 'episodios' : 'películas'}` : '⚡ Enviar y BORRAR reenvío') : (allFiles.length > 1 ? `⚡ Enviar ${allFiles.length} ${isSerieEffective ? 'episodios' : 'películas'}` : '⚡ Enviar ahora')}</span>
         </button>
       </div>
     </div>
@@ -1068,15 +1086,16 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
     }
 
     if (isBatchMulti) {
-      // --- ENVÍO EN LOTE DE SERIE COMPLETA O TEMPORADA ---
+      // --- ENVÍO EN LOTE (SERIE O LOTE DE PELÍCULAS) ---
       const seriesInput = modalOverlay.querySelector('#target-seriesname-input');
-      const sBaseName = seriesInput?.value?.trim() || uploadJobTitle || seriesBaseName;
+      const sBaseName = isSerieEffective ? (seriesInput?.value?.trim() || uploadJobTitle || seriesBaseName) : '';
       const count = filesToSend.length;
-      const taskId = startUploadTask(`${isFastUpload ? '⚡ Subida rápida' : '🔄 Subiendo'}: ${sBaseName} (${count} eps)`, `Iniciando envío de ${count} episodios a "${targetChannelName}"…`, 5);
+      const batchLabel = isSerieEffective ? `serie: ${sBaseName}` : `lote de ${count} películas`;
+      const taskId = startUploadTask(`${isFastUpload ? '⚡ Subida rápida' : '🔄 Subiendo'}: ${batchLabel} (${count} archivos)`, `Iniciando envío de ${count} archivos a "${targetChannelName}"…`, 5);
       setProgressBar(bar, {
         id: taskId,
-        title: `${isFastUpload ? '⚡ Subida rápida' : '🔄 Subiendo'}: ${sBaseName} (${count} eps)`,
-        status: `Iniciando envío de ${count} episodios a "${targetChannelName}"…`,
+        title: `${isFastUpload ? '⚡ Subida rápida' : '🔄 Subiendo'}: ${batchLabel} (${count} archivos)`,
+        status: `Iniciando envío de ${count} archivos a "${targetChannelName}"…`,
         percent: 5,
       });
 
@@ -1101,7 +1120,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
           const pct = Math.round((i / count) * 90) + 5;
           setProgressBar(bar, {
             id: taskId,
-            title: `⚡ Enviando serie: ${sBaseName} (${i + 1}/${count})`,
+            title: `⚡ Enviando: ${isCurEpSeries ? sBaseName : curFilename} (${i + 1}/${count})`,
             status: `[${i + 1}/${count}] Enviando "${curFilename}"…`,
             percent: pct,
           });
@@ -1118,21 +1137,22 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
           if (!msg || !msg.media) continue;
 
           const cap = parseCaption(curFile.rawCaption || msg.message || '');
-          const isEpSeries = isCurEpSeries;
-          const targetSection = isEpSeries
+          const targetSection = isCurEpSeries
             ? (sBaseName || seriesBaseName || targetChannel?.group || '')
-            : (targetChannel?.section || targetChannel?.group || curFile.section || effectiveTitle?.origen?.seccion || '');
+            : (targetChannel?.section || targetChannel?.group || curFile.section || cap.section || 'Películas');
+
+          const fileMeta = isCurEpSeries ? meta : (curFile.metadata || null);
           const epCaption = buildStandardCaption({
             fileName: curFilename,
             section: targetSection,
-            tmdbId: meta?.id || effectiveTmdbId || cap.tmdbId || '',
-            imdbId: meta?.imdbId || meta?.imdb_id || effectiveTitle?.imdbId || cap.imdbId || '',
-            director: meta?.director || cap.director || '',
-            writer: meta?.writer || cap.writer || '',
-            cast: meta?.cast || cap.cast || '',
-            rating: meta?.rating || meta?.vote_average || cap.rating || '',
-            ageRating: meta?.ageRating || cap.ageRating || '',
-            synopsis: curFile.synopsis || meta?.overview || meta?.synopsis || cap.synopsis || '',
+            tmdbId: fileMeta?.id || (isCurEpSeries ? effectiveTmdbId : '') || curFile.tmdbId || cap.tmdbId || '',
+            imdbId: fileMeta?.imdbId || fileMeta?.imdb_id || curFile.imdbId || cap.imdbId || '',
+            director: fileMeta?.director || cap.director || '',
+            writer: fileMeta?.writer || cap.writer || '',
+            cast: fileMeta?.cast || cap.cast || '',
+            rating: fileMeta?.rating || fileMeta?.vote_average || cap.rating || '',
+            ageRating: fileMeta?.ageRating || cap.ageRating || '',
+            synopsis: curFile.synopsis || fileMeta?.overview || fileMeta?.synopsis || cap.synopsis || '',
           });
 
           let sentMsg = null;
@@ -1211,16 +1231,16 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
 
         setProgressBar(bar, {
           id: taskId,
-          title: `⚡ ${deleteSourceAfter ? 'Envío y borrado completado' : 'Envío completado'}: ${sBaseName}`,
+          title: `⚡ ${deleteSourceAfter ? 'Envío y borrado completado' : 'Envío completado'}: ${batchLabel}`,
           status: `Los ${count} archivos se han procesado en "${targetChannelName}"${deleteSourceAfter ? ' (reenvíos borrados)' : ''}`,
           percent: 100,
           done: true,
         });
       } catch (err) {
-        console.error('[contextMenu] Error en subida de serie completa', err);
+        console.error('[contextMenu] Error en subida de archivos', err);
         setProgressBar(bar, {
           id: taskId,
-          title: `Error al enviar serie: ${sBaseName}`,
+          title: `Error al enviar: ${batchLabel}`,
           status: err.message || String(err),
           percent: 0,
           error: true,

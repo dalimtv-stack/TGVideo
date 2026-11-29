@@ -3,7 +3,7 @@
 import { loadLibrary } from '../library/channels.js';
 import { Api } from 'telegram';
 import { startUploadTask, updateUploadTask, finishUploadTask, failUploadTask, isTaskCancelled } from './uploadTasks.js';
-import { showForwardModal } from './forwardModal.js';
+import { showForwardModal, isGenericCategory } from './forwardModal.js';
 import { parseEpisode, parseCaption } from '../library/parse.js';
 import { seriesNameFromFile } from '../library/titles.js';
 
@@ -78,19 +78,26 @@ export async function renderForwardedTab({ mainPanel, client, tg, titles = [], g
             if (!byChannel.has(name)) byChannel.set(name, []);
             const filename = getFilename(msg);
             const ep = parseEpisode(filename);
-            let seriesName = seriesNameFromFile(filename) || '';
-            if (!seriesName) {
-              const cap = parseCaption(msg.message || '');
-              if (cap.section && !/^(?:series?|pel[ií]culas?|video|videos|tgstorage)$/i.test(cap.section.trim())) {
-                seriesName = cap.section.trim();
-              } else if (cap.fileName) {
-                seriesName = seriesNameFromFile(cap.fileName) || '';
+            const chCat = String(channel.category || '').toLowerCase();
+            const isMovieCh = chCat.includes('película') || chCat.includes('cine') || chCat.includes('música');
+            const hasEpTag = ep.season > 0 || ep.episode > 0;
+
+            let seriesName = '';
+            if (!isMovieCh && hasEpTag) {
+              seriesName = seriesNameFromFile(filename) || '';
+              if (!seriesName) {
+                const cap = parseCaption(msg.message || '');
+                if (cap.section && !isGenericCategory(cap.section)) {
+                  seriesName = cap.section.trim();
+                } else if (cap.fileName) {
+                  seriesName = seriesNameFromFile(cap.fileName) || '';
+                }
               }
-            }
-            if (!seriesName && channel.title?.includes('::')) {
-              const cand = channel.title.split('::')[0].replace(/\s*\((?:19|20)\d{2}\)$/, '').trim();
-              if (cand && !/^(?:series?|pel[ií]culas?|video|videos|tgstorage)$/i.test(cand)) {
-                seriesName = cand;
+              if (!seriesName && channel.title?.includes('::')) {
+                const cand = channel.title.split('::')[0].replace(/\s*\((?:19|20)\d{2}\)$/, '').trim();
+                if (cand && !isGenericCategory(cand)) {
+                  seriesName = cand;
+                }
               }
             }
             byChannel.get(name).push({
@@ -199,11 +206,16 @@ export async function renderForwardedTab({ mainPanel, client, tg, titles = [], g
           alert('Por favor, selecciona al menos un archivo para enviar.');
           return;
         }
-        const candidateSeries = entries.find(e => e.seriesName)?.seriesName || '';
-        const isSerie = Boolean(candidateSeries) || entries.some(e => (Number(e.season) > 0 || Number(e.episode) > 0));
+        const entriesWithSeries = entries.filter(e => e.seriesName && !isGenericCategory(e.seriesName));
+        const entriesWithEp = entries.filter(e => Number(e.season) > 0 || Number(e.episode) > 0);
+        const hasCommonSeries = entriesWithSeries.length > 0 &&
+          entriesWithSeries.every(e => e.seriesName.toLowerCase() === entriesWithSeries[0].seriesName.toLowerCase());
+        const isSerie = hasCommonSeries && entriesWithEp.length > 0;
+        const candidateSeries = isSerie ? entriesWithSeries[0].seriesName : '';
+
         const syntheticTitle = {
           id: entries[0].channelId ? `forwarded-${entries[0].channelId}` : `forwarded-${Date.now()}`,
-          nombre: candidateSeries || entries[0].filename || 'Lote seleccionado',
+          nombre: candidateSeries || (entries.length > 1 ? 'Lote de películas' : (entries[0].filename || 'Película')),
           tipo: isSerie ? 'serie' : 'pelicula',
           archivos: entries,
         };
@@ -222,11 +234,16 @@ export async function renderForwardedTab({ mainPanel, client, tg, titles = [], g
           alert('Por favor, selecciona al menos un archivo para enviar y borrar.');
           return;
         }
-        const candidateSeries = entries.find(e => e.seriesName)?.seriesName || '';
-        const isSerie = Boolean(candidateSeries) || entries.some(e => (Number(e.season) > 0 || Number(e.episode) > 0));
+        const entriesWithSeries = entries.filter(e => e.seriesName && !isGenericCategory(e.seriesName));
+        const entriesWithEp = entries.filter(e => Number(e.season) > 0 || Number(e.episode) > 0);
+        const hasCommonSeries = entriesWithSeries.length > 0 &&
+          entriesWithSeries.every(e => e.seriesName.toLowerCase() === entriesWithSeries[0].seriesName.toLowerCase());
+        const isSerie = hasCommonSeries && entriesWithEp.length > 0;
+        const candidateSeries = isSerie ? entriesWithSeries[0].seriesName : '';
+
         const syntheticTitle = {
           id: entries[0].channelId ? `forwarded-${entries[0].channelId}` : `forwarded-${Date.now()}`,
-          nombre: candidateSeries || entries[0].filename || 'Lote seleccionado',
+          nombre: candidateSeries || (entries.length > 1 ? 'Lote de películas' : (entries[0].filename || 'Película')),
           tipo: isSerie ? 'serie' : 'pelicula',
           archivos: entries,
         };
