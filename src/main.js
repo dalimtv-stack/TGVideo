@@ -167,7 +167,7 @@ function formatPlayButtonLabel(t, st, progress) {
     const epNum = (nextFile.season || nextFile.episode)
       ? `T${nextFile.season || 1}·E${String(nextFile.episode || 1).padStart(2, '0')}`
       : '';
-    const epName = nextFile.metadata?.name || prettyEpisodeName(nextFile.fileName || nextFile.label, t.metadata?.name || t.nombre);
+    const epName = nextFile.metadata?.name || nextFile.episodeTitle || prettyEpisodeName(nextFile.fileName || nextFile.label, t.metadata?.name || t.nombre);
     return `${actionPrefix} ${epNum ? epNum + ' - ' : ''}${epName}`;
   }
   if (t.isSaga) {
