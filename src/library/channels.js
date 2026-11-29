@@ -133,7 +133,8 @@ export async function loadLibrary(client) {
   // Recorrer diálogos activos del usuario
   try {
     for await (const dialog of client.iterDialogs({})) {
-      add(dialog.entity, dialog.message?.id || 0);
+      const topMsgId = dialog.message?.id || dialog.dialog?.topMessage || 0;
+      add(dialog.entity, topMsgId);
     }
   } catch (e) {
     console.warn('[library] active dialogs scan failed', e);
@@ -142,7 +143,8 @@ export async function loadLibrary(client) {
   // Recorrer diálogos archivados para no ignorar canales organizados en carpetas archivadas
   try {
     for await (const dialog of client.iterDialogs({ archived: true })) {
-      add(dialog.entity, dialog.message?.id || 0);
+      const topMsgId = dialog.message?.id || dialog.dialog?.topMessage || 0;
+      add(dialog.entity, topMsgId);
     }
   } catch (e) {
     console.warn('[library] archived dialogs scan failed', e);

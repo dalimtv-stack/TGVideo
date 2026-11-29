@@ -541,7 +541,8 @@ export async function fetchTmdbFullDetails(type, id, signal) {
     };
 
   } catch (e) {
-    console.warn("[tmdb] Error fetching full details:", e);
+    if (signal?.aborted || e?.name === "AbortError") return {};
+    console.warn("[tmdb] Error fetching full details:", e?.message || e);
     return {};
   }
 }

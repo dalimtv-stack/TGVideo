@@ -31,12 +31,29 @@ export function hookConsole() {
   const originalWarn = console.warn;
   const originalError = console.error;
 
+  const formatLogArg = (a) => {
+    if (a === null) return "null";
+    if (a === undefined) return "undefined";
+    if (typeof a === "string") return a;
+    if (a instanceof Error) {
+      return `${a.name || "Error"}: ${a.message || ""}${a.stack ? `\n${a.stack}` : ""}`;
+    }
+    if (typeof a === "object") {
+      if (a.message || a.name) {
+        return `${a.name || "Error"}: ${a.message || ""}`;
+      }
+      try {
+        const json = JSON.stringify(a);
+        if (json && json !== "{}") return json;
+      } catch (_) {}
+      return String(a);
+    }
+    return String(a);
+  };
+
   const pushEntry = (level, args) => {
     try {
-      const msg = args.map(a => {
-        if (typeof a === 'string') return a;
-        try { return JSON.stringify(a); } catch (_) { return String(a); }
-      }).join(' ');
+      const msg = args.map(formatLogArg).join(" ");
       logBuffer.push(`[${timestamp()}] [${level}] ${msg}`);
       if (logBuffer.length > MAX_BUFFER_LINES) {
         logBuffer.splice(0, logBuffer.length - MAX_BUFFER_LINES);

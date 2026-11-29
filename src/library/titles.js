@@ -565,7 +565,14 @@ export async function buildTitles(client, channels, peerOf, onProgress, cache = 
   const titles = [];
   const newCache = {};
   let done = 0;
-  await Promise.all(channels.map(async (rawChannel) => {
+
+  // Concurrencia controlada para escanear canales en Telegram (máximo 2 a la vez)
+  // evitando saturar messages.GetHistory y previniendo bloqueos por FLOOD_WAIT
+  const CHANNEL_CONCURRENCY = 2;
+  let nextChannelIndex = 0;
+  const channelWorkers = Array.from({ length: Math.min(CHANNEL_CONCURRENCY, channels.length) }, async () => {
+    while (nextChannelIndex < channels.length) {
+      const rawChannel = channels[nextChannelIndex++];
     // Recupera las banderas derivadas también de la caché local creada antes de esta mejora.
     const ch = { ...rawChannel };
     const parsed = parseChannelTitle(ch.title);
@@ -579,7 +586,11 @@ export async function buildTitles(client, channels, peerOf, onProgress, cache = 
     if (prev && (!client || (prev.top === ch.top && prev.title === ch.title && ch.top))) {
       files = prev.files.map(f => ({ ...f, channel: f.channel || ch }));
     } else {
-      try { files = await scanFiles(client, peerOf(ch), ch); }
+      try {
+        files = await scanFiles(client, peerOf(ch), ch);
+        // Pequeño retardo entre canales no cacheados para respetar el limitador de peticiones de Telegram
+        await new Promise(r => setTimeout(r, 60));
+      }
       catch (e) { console.warn('[titles] no se pudo leer', ch.title, e); }
     }
     newCache[ch.id] = { top: ch.top, title: ch.title, files: files.map(f => ({ ...f })) };
@@ -872,7 +883,9 @@ export async function buildTitles(client, channels, peerOf, onProgress, cache = 
       titles.push(makeTitle({ id: ch.id, ch, name: ch.name, origen: 'dedicado', files }));
     }
     onProgress?.(++done, channels.length);
-  }));
+    }
+  });
+  await Promise.all(channelWorkers);
 
   // Consolidar películas con el mismo ID de TMDB detectado previamente
   const finalTitles = applySeriesMoves(attachAutoCollections(mergeMoviesByTmdb(titles.filter(t => t.archivos && t.archivos.length > 0))));
