@@ -148,10 +148,21 @@ export async function bulkEditMessageCaptions({
           if (parsed.section) file.section = parsed.section;
           if (parsed.tmdbId) file.tmdbId = parsed.tmdbId;
           if (parsed.imdbId) file.imdbId = parsed.imdbId;
-          if (parsed.synopsis) file.synopsis = parsed.synopsis;
+          if (parsed.synopsis) {
+            file.synopsis = parsed.synopsis;
+            file.metadata = { ...(file.metadata || {}), overview: parsed.synopsis };
+          } else {
+            file.synopsis = null;
+            if (file.metadata?.overview) {
+              const { overview, ...rest } = file.metadata;
+              file.metadata = rest;
+            }
+          }
           if (parsed.episodeTitle) {
             file.episodeTitle = parsed.episodeTitle;
             file.metadata = { ...(file.metadata || {}), name: parsed.episodeTitle };
+          } else {
+            file.episodeTitle = null;
           }
           if (parsed.season !== undefined) file.season = parsed.season;
           if (parsed.episode !== undefined) file.episode = parsed.episode;

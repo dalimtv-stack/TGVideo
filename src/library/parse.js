@@ -50,6 +50,27 @@ export function parseCaption(text = '') {
   return out;
 }
 
+
+export function isGenericEpisodeTitle(title) {
+  if (!title) return true;
+  const t = String(title).trim();
+  return /^(?:episodio|cap[ií]tulo|ep|episode|chapter)\s*\d*$/i.test(t);
+}
+
+export function isSeriesSynopsis(syn = "", seriesOverview = "") {
+  if (!syn) return false;
+  const s = String(syn).trim().toLowerCase().replace(/[….]+$/, "");
+  if (!s) return false;
+  if (/^serie de tv\b/i.test(s) || /^\d+\s*temporadas?\b/i.test(s) || /^temporada\s+\d+\s+de\s+/i.test(s)) return true;
+  if (seriesOverview) {
+    const o = String(seriesOverview).trim().toLowerCase();
+    if (o === s) return true;
+    if (s.length >= 20 && o.startsWith(s)) return true;
+    if (o.length >= 20 && s.startsWith(o.slice(0, Math.min(o.length, 50)))) return true;
+  }
+  return false;
+}
+
 export function buildStandardCaption({
   fileName,
   season,
@@ -69,7 +90,8 @@ export function buildStandardCaption({
   if (fileName) lines.push(`Nombre de archivo: ${fileName}`);
   if (Number.isInteger(Number(season)) && season !== null && season !== undefined) lines.push(`Temporada: ${Number(season)}`);
   if (Number.isInteger(Number(episode)) && episode !== null && episode !== undefined) lines.push(`Episodio: ${Number(episode)}`);
-  if (episodeTitle) lines.push(`Título de episodio: ${episodeTitle}`);
+  const cleanEpTitle = String(episodeTitle || "").trim();
+  if (cleanEpTitle && !isGenericEpisodeTitle(cleanEpTitle)) lines.push(`Título de episodio: ${cleanEpTitle}`);
   if (section) lines.push(`Sección: ${section}`);
   if (tmdbId) lines.push(`ID TMDB: ${tmdbId}`);
   if (imdbId) lines.push(`ID IMDB: ${imdbId}`);

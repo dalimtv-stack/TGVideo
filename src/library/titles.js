@@ -13,7 +13,7 @@ export function isExternalTitle(t) {
  * Capa de datos: convierte canales (dedicados, contenedores de año y macro) en "Títulos" unificados.
  * No toca el DOM.
  */
-import { isVideoMessage, getFileName, parseCaption, parseEpisode, prettyName, prettyEpisodeName, detectTrailingSeriesMap, getTrailingSeriesForFile, detectNumberedSeriesMap, getNumberedSeriesForFile } from './parse.js';
+import { isVideoMessage, getFileName, parseCaption, parseEpisode, prettyName, prettyEpisodeName, detectTrailingSeriesMap, getTrailingSeriesForFile, detectNumberedSeriesMap, getNumberedSeriesForFile, isSeriesSynopsis, isGenericEpisodeTitle } from './parse.js';
 import { applySeriesMoves } from '../ui/externalTitlesCache.js';
 import { splitBySection } from './macro.js';
 import { parseChannelTitle } from './channels.js';
@@ -47,15 +47,15 @@ async function scanFiles(client, peer, ch) {
       rawCaption,
       caption: rawCaption,
       label: prettyName(fileName), section: cap.section || null,
-      synopsis: cap.synopsis || null,
-      episodeTitle: cap.episodeTitle || null,
+      synopsis: (!isSeriesSynopsis(cap.synopsis) ? cap.synopsis : null),
+      episodeTitle: (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : null),
       tmdbId: cap.tmdbId ? String(cap.tmdbId).trim() : null, imdbId: cap.imdbId ? String(cap.imdbId).trim() : null, rating: cap.rating ? Number(cap.rating) : null,
       season: ep?.season, episode: ep?.episode, captionEpisodeOverride: captionHasEpisode,
       size: Number(doc?.size?.toString?.() || doc?.size || 0),
       duration: durAttr?.duration || 0, mimeType: doc?.mimeType || 'video/mp4', date: msg.date,
-      metadata: (cap.episodeTitle || cap.synopsis) ? {
-        name: cap.episodeTitle || undefined,
-        overview: cap.synopsis || undefined,
+      metadata: ((cap.episodeTitle && !isGenericEpisodeTitle(cap.episodeTitle)) || (cap.synopsis && !isSeriesSynopsis(cap.synopsis))) ? {
+        name: (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : undefined),
+        overview: (!isSeriesSynopsis(cap.synopsis) ? cap.synopsis : undefined),
       } : undefined,
     });
   }
