@@ -185,7 +185,7 @@ export function unbundleTitles(items = []) {
         id: `${t.channel?.id || t.id}:${f.messageId}`,
         nombre: epLabel,
         archivos: [f],
-        metadata: f.metadata || t.metadata,
+        metadata: (t.metadata ? { ...t.metadata, ...(f.metadata || {}) } : (f.metadata || null)),
         ultimoMensajeFecha: f.date || t.ultimoMensajeFecha || 0,
         parentTitle: t,
         isLooseFile: true,
@@ -279,6 +279,8 @@ export function groupTitles(items = []) {
             grp.archivos.push(f);
           }
         }
+        if (!grp.metadata && it.metadata) grp.metadata = it.metadata;
+        if (!grp.tmdbId && (rawTmdb || it.tmdbId)) grp.tmdbId = rawTmdb || it.tmdbId;
       }
     } else {
       others.push(it);
