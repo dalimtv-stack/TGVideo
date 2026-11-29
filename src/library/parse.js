@@ -25,6 +25,18 @@ export function parseCaption(text = '') {
     if (k === 'sección' || k === 'seccion') out.section = v;
     else if (k === 'temporada' || k === 'season') { const n = Number(v); if (Number.isInteger(n) && n >= 0) out.season = n; }
     else if (k === 'episodio' || k === 'episode' || k === 'número de episodio' || k === 'numero de episodio') { const n = Number(v); if (Number.isInteger(n) && n >= 0) out.episode = n; }
+    else if (
+      k === 'título de episodio' || k === 'titulo de episodio' ||
+      k === 'título del episodio' || k === 'titulo del episodio' ||
+      k === 'nombre del episodio' || k === 'nombre de episodio' ||
+      k === 'episodio título' || k === 'episodio titulo'
+    ) {
+      out.episodeTitle = v;
+    }
+    else if (k === 'título' || k === 'titulo') {
+      out.title = v;
+      if (!out.episodeTitle) out.episodeTitle = v;
+    }
     else if (k === 'nombre de archivo' || k === 'nombre del archivo' || k === 'nombre archivo' || k === 'filename') out.fileName = v;
     else if (k === 'id tmdb' || k === 'tmdb id' || k === 'tmdb') out.tmdbId = v;
     else if (k === 'id imdb' || k === 'imdb id' || k === 'imdb') out.imdbId = v;
@@ -42,6 +54,7 @@ export function buildStandardCaption({
   fileName,
   season,
   episode,
+  episodeTitle,
   section,
   tmdbId,
   imdbId,
@@ -56,6 +69,7 @@ export function buildStandardCaption({
   if (fileName) lines.push(`Nombre de archivo: ${fileName}`);
   if (Number.isInteger(Number(season)) && season !== null && season !== undefined) lines.push(`Temporada: ${Number(season)}`);
   if (Number.isInteger(Number(episode)) && episode !== null && episode !== undefined) lines.push(`Episodio: ${Number(episode)}`);
+  if (episodeTitle) lines.push(`Título de episodio: ${episodeTitle}`);
   if (section) lines.push(`Sección: ${section}`);
   if (tmdbId) lines.push(`ID TMDB: ${tmdbId}`);
   if (imdbId) lines.push(`ID IMDB: ${imdbId}`);

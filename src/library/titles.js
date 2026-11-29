@@ -47,10 +47,16 @@ async function scanFiles(client, peer, ch) {
       rawCaption,
       caption: rawCaption,
       label: prettyName(fileName), section: cap.section || null,
-      synopsis: cap.synopsis || null, tmdbId: cap.tmdbId ? String(cap.tmdbId).trim() : null, imdbId: cap.imdbId ? String(cap.imdbId).trim() : null, rating: cap.rating ? Number(cap.rating) : null,
+      synopsis: cap.synopsis || null,
+      episodeTitle: cap.episodeTitle || null,
+      tmdbId: cap.tmdbId ? String(cap.tmdbId).trim() : null, imdbId: cap.imdbId ? String(cap.imdbId).trim() : null, rating: cap.rating ? Number(cap.rating) : null,
       season: ep?.season, episode: ep?.episode, captionEpisodeOverride: captionHasEpisode,
       size: Number(doc?.size?.toString?.() || doc?.size || 0),
       duration: durAttr?.duration || 0, mimeType: doc?.mimeType || 'video/mp4', date: msg.date,
+      metadata: (cap.episodeTitle || cap.synopsis) ? {
+        name: cap.episodeTitle || undefined,
+        overview: cap.synopsis || undefined,
+      } : undefined,
     });
   }
   if (ch.category === 'Series') {
