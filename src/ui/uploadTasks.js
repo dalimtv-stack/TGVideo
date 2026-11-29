@@ -102,6 +102,7 @@ function ensureShowButton(side = 'right') {
     showBtn.id = 'btn-show-upload-bar';
     showBtn.type = 'button';
     showBtn.setAttribute('data-focusable', '');
+    showBtn.setAttribute('tabindex', '0');
     showBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -198,9 +199,9 @@ function render() {
                 ${Math.round(Number(t.percent) || 0)}%
               </span>
               ${t.done || t.error ? `
-                <button type="button" data-close-task="${esc(t.id)}" title="Quitar de la lista" aria-label="Cerrar tarea" data-focusable style="background: transparent; border: 0; color: #94a3b8; font-size: 1.15rem; cursor: pointer; padding: 0 5px; line-height: 1;">×</button>
+                <button type="button" data-close-task="${esc(t.id)}" title="Quitar de la lista" aria-label="Cerrar tarea" data-focusable tabindex="0" style="background: transparent; border: 0; color: #94a3b8; font-size: 1.15rem; cursor: pointer; padding: 0 5px; line-height: 1;">×</button>
               ` : `
-                <button type="button" data-cancel-task="${esc(t.id)}" title="Cancelar este proceso" aria-label="Cancelar proceso" data-focusable style="background: rgba(239,68,68,0.22); border: 1px solid rgba(239,68,68,0.45); color: #fca5a5; font-size: 0.75rem; font-weight: 600; border-radius: 4px; padding: 2px 7px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; line-height: 1.2;">
+                <button type="button" data-cancel-task="${esc(t.id)}" title="Cancelar este proceso" aria-label="Cancelar proceso" data-focusable tabindex="0" style="background: rgba(239,68,68,0.22); border: 1px solid rgba(239,68,68,0.45); color: #fca5a5; font-size: 0.75rem; font-weight: 600; border-radius: 4px; padding: 2px 7px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; line-height: 1.2;">
                   <span>⏹</span><span>Parar</span>
                 </button>
               `}
@@ -212,7 +213,7 @@ function render() {
       <!-- Barra inferior de control: Ocultar (izq/der), Parar todo y Limpiar -->
       <div style="display: flex; justify-content: space-between; align-items: center; color: #94a3b8; font-size: 0.78rem; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 0.4rem; margin-top: 0.1rem; gap: 0.5rem; flex-wrap: wrap;">
         <div style="display: flex; align-items: center; gap: 0.5rem;">
-          <button type="button" id="upload-bar-btn-hide-left" data-hide-side="left" data-focusable aria-label="Ocultar a la izquierda" style="background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); border-radius: 4px; color: #cbd5e1; padding: 0.25rem 0.65rem; font-size: 0.78rem; cursor: pointer; display: flex; align-items: center; gap: 0.3rem;">
+          <button type="button" id="upload-bar-btn-hide-left" data-hide-side="left" data-focusable tabindex="0" aria-label="Ocultar a la izquierda" style="background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); border-radius: 4px; color: #cbd5e1; padding: 0.25rem 0.65rem; font-size: 0.78rem; cursor: pointer; display: flex; align-items: center; gap: 0.3rem;">
             <span>◀ Ocultar</span>
           </button>
         </div>
@@ -220,16 +221,16 @@ function render() {
         <div style="display: flex; align-items: center; gap: 0.75rem; margin-left: auto;">
           <span class="admin-uploads-summary-count">${activeCount} activas · ${list.length} total</span>
           ${activeCount > 0 ? `
-            <button type="button" id="upload-bar-btn-stop-all" data-stop-all data-focusable title="Detener todos los procesos activos" style="background: #dc2626; color: #ffffff; border: 1px solid #ef4444; border-radius: 4px; padding: 0.25rem 0.75rem; font-size: 0.78rem; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 0.35rem; box-shadow: 0 2px 6px rgba(220,38,38,0.4);">
+            <button type="button" id="upload-bar-btn-stop-all" data-stop-all data-focusable tabindex="0" title="Detener todos los procesos activos" style="background: #dc2626; color: #ffffff; border: 1px solid #ef4444; border-radius: 4px; padding: 0.25rem 0.75rem; font-size: 0.78rem; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 0.35rem; box-shadow: 0 2px 6px rgba(220,38,38,0.4);">
               <span>⏹</span> Detener todo
             </button>
           ` : ''}
           ${list.some(t => t.done || t.error) ? `
-            <button type="button" data-clear-finished data-focusable style="background: transparent; border: 0; color: #38bdf8; cursor: pointer; text-decoration: underline; font-size: 0.78rem;">
+            <button type="button" data-clear-finished data-focusable tabindex="0" style="background: transparent; border: 0; color: #38bdf8; cursor: pointer; text-decoration: underline; font-size: 0.78rem;">
               Limpiar terminados
             </button>
           ` : ''}
-          <button type="button" id="upload-bar-btn-hide-right" data-hide-side="right" data-focusable aria-label="Ocultar a la derecha" style="background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); border-radius: 4px; color: #cbd5e1; padding: 0.25rem 0.65rem; font-size: 0.78rem; cursor: pointer; display: flex; align-items: center; gap: 0.3rem;">
+          <button type="button" id="upload-bar-btn-hide-right" data-hide-side="right" data-focusable tabindex="0" aria-label="Ocultar a la derecha" style="background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); border-radius: 4px; color: #cbd5e1; padding: 0.25rem 0.65rem; font-size: 0.78rem; cursor: pointer; display: flex; align-items: center; gap: 0.3rem;">
             <span>Ocultar ▶</span>
           </button>
         </div>

@@ -715,7 +715,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
         <h3 style="margin: 0; font-size: 1.2rem; font-weight: 700; display: flex; align-items: center; gap: 0.5rem;">
           <span>⚡</span> ${deleteSourceAfter ? 'Enviar/Subir &amp; <span style="color:#ef4444;">BORRAR</span> a canal tgstorage' : (isMultiFile ? 'Enviar serie / episodios a canal tgstorage' : 'Enviar archivo a canal tgstorage')}
         </h3>
-        <button id="modal-close-btn" style="background: transparent; border: none; color: #94a3b8; font-size: 1.4rem; cursor: pointer; padding: 0.2rem 0.5rem; border-radius: 4px;">×</button>
+        <button id="modal-close-btn" data-focusable tabindex="0" title="Cerrar diálogo" style="background: transparent; border: none; color: #94a3b8; font-size: 1.4rem; cursor: pointer; padding: 0.2rem 0.5rem; border-radius: 4px;">×</button>
       </div>
 
       ${hasSelectedList ? `
@@ -739,28 +739,28 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
           </label>
           <div style="display: flex; flex-direction: column; gap: 0.65rem;">
             <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.88rem; color: #fff;">
-              <input type="radio" name="send-scope" id="scope-all" value="all" checked style="cursor: pointer; accent-color: var(--theme-accent, #e50914);" />
+              <input type="radio" name="send-scope" id="scope-all" value="all" checked data-focusable tabindex="0" style="cursor: pointer; accent-color: var(--theme-accent, #e50914);" />
               <strong>Enviar serie entera (${allFiles.length} episodios · ${esc(formatBytes(totalSeriesSize))})</strong>
             </label>
 
             ${seasonNumbers.length > 0 ? `
               <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.88rem; color: #cbd5e1;">
-                <input type="radio" name="send-scope" id="scope-season" value="season" style="cursor: pointer; accent-color: var(--theme-accent, #e50914);" />
+                <input type="radio" name="send-scope" id="scope-season" value="season" data-focusable tabindex="0" style="cursor: pointer; accent-color: var(--theme-accent, #e50914);" />
                 <span>Enviar una temporada en concreto</span>
               </label>
               <div id="season-selector-container" style="display: none; margin-left: 1.6rem; margin-top: 0.2rem;">
-                <select id="target-season-select" style="width: 100%; background: #0f172a; border: 1px solid rgba(255,255,255,0.22); border-radius: 6px; padding: 0.5rem 0.75rem; color: #fff; font-size: 0.88rem; outline: none; box-sizing: border-box;">
+                <select id="target-season-select" data-focusable tabindex="0" style="width: 100%; background: #0f172a; border: 1px solid rgba(255,255,255,0.22); border-radius: 6px; padding: 0.5rem 0.75rem; color: #fff; font-size: 0.88rem; outline: none; box-sizing: border-box;">
                   ${seasonOptionsHtml}
                 </select>
               </div>
             ` : ''}
 
             <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.88rem; color: #cbd5e1;">
-              <input type="radio" name="send-scope" id="scope-single" value="single" style="cursor: pointer; accent-color: var(--theme-accent, #e50914);" />
+              <input type="radio" name="send-scope" id="scope-single" value="single" data-focusable tabindex="0" style="cursor: pointer; accent-color: var(--theme-accent, #e50914);" />
               <span>Enviar solo un episodio</span>
             </label>
             <div id="episode-selector-container" style="display: none; margin-left: 1.6rem; margin-top: 0.2rem;">
-              <select id="target-episode-select" style="width: 100%; background: #0f172a; border: 1px solid rgba(255,255,255,0.22); border-radius: 6px; padding: 0.5rem 0.75rem; color: #fff; font-size: 0.88rem; outline: none; box-sizing: border-box;">
+              <select id="target-episode-select" data-focusable tabindex="0" style="width: 100%; background: #0f172a; border: 1px solid rgba(255,255,255,0.22); border-radius: 6px; padding: 0.5rem 0.75rem; color: #fff; font-size: 0.88rem; outline: none; box-sizing: border-box;">
                 ${episodeOptionsHtml}
               </select>
             </div>
@@ -773,7 +773,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
           <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #cbd5e1; margin-bottom: 0.4rem;">
             Nombre base de la serie (editable):
           </label>
-          <input type="text" id="target-seriesname-input" value="${esc(seriesBaseName)}" style="width: 100%; background: #0f172a; border: 1px solid rgba(255,255,255,0.22); border-radius: 6px; padding: 0.6rem 0.75rem; color: #fff; font-size: 0.92rem; outline: none; box-sizing: border-box;" />
+          <input type="text" id="target-seriesname-input" value="${esc(seriesBaseName)}" data-focusable tabindex="0" style="width: 100%; background: #0f172a; border: 1px solid rgba(255,255,255,0.22); border-radius: 6px; padding: 0.6rem 0.75rem; color: #fff; font-size: 0.92rem; outline: none; box-sizing: border-box;" />
           <div style="display: flex; justify-content: space-between; align-items: center; color: #94a3b8; font-size: 0.78rem; margin-top: 0.45rem;">
             <span id="series-stats-label">Total: <strong>${allFiles.length} episodios (${esc(formatBytes(totalSeriesSize))})</strong></span>
             <span style="color: #38bdf8;">Formato: "[Serie] - 1x01.mp4", "1x02.mp4"...</span>
@@ -785,7 +785,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
         <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #cbd5e1; margin-bottom: 0.4rem;">
           Nombre del archivo en Telegram (editable):
         </label>
-        <input type="text" id="target-filename-input" value="${esc(defaultFilename)}" style="width: 100%; background: #0f172a; border: 1px solid rgba(255,255,255,0.22); border-radius: 6px; padding: 0.6rem 0.75rem; color: #fff; font-size: 0.92rem; outline: none; box-sizing: border-box;" />
+        <input type="text" id="target-filename-input" value="${esc(defaultFilename)}" data-focusable tabindex="0" style="width: 100%; background: #0f172a; border: 1px solid rgba(255,255,255,0.22); border-radius: 6px; padding: 0.6rem 0.75rem; color: #fff; font-size: 0.92rem; outline: none; box-sizing: border-box;" />
         <div style="display: flex; justify-content: space-between; align-items: center; color: #94a3b8; font-size: 0.78rem; margin-top: 0.45rem;">
           <span>Tamaño: <strong>${esc(sizeStr)}</strong></span>
           <span style="color: #38bdf8;">Se incluirá en el caption oficial de tgstorage</span>
@@ -796,12 +796,12 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
         <label style="display: block; font-size: 0.85rem; font-weight: 600; color: #cbd5e1; margin-bottom: 0.4rem;">
           Filtrar canal destino:
         </label>
-        <input type="text" id="channel-search-input" placeholder="Buscar por nombre o categoría…" style="width: 100%; background: #0f172a; border: 1px solid rgba(255,255,255,0.16); border-radius: 6px; padding: 0.55rem 0.75rem; color: #fff; font-size: 0.9rem; margin-bottom: 0.6rem; outline: none; box-sizing: border-box;" />
+        <input type="text" id="channel-search-input" placeholder="Buscar por nombre o categoría…" data-focusable tabindex="0" style="width: 100%; background: #0f172a; border: 1px solid rgba(255,255,255,0.16); border-radius: 6px; padding: 0.55rem 0.75rem; color: #fff; font-size: 0.9rem; margin-bottom: 0.6rem; outline: none; box-sizing: border-box;" />
 
         <label style="display: block; font-size: 0.85rem; font-weight: 600; color: #cbd5e1; margin-bottom: 0.4rem;">
           Canal destino (tgstorage):
         </label>
-        <select id="channel-target-select" style="width: 100%; background: #0f172a; border: 1px solid rgba(255,255,255,0.16); border-radius: 6px; padding: 0.6rem 0.75rem; color: #fff; font-size: 0.9rem; outline: none; box-sizing: border-box;">
+        <select id="channel-target-select" data-focusable tabindex="0" style="width: 100%; background: #0f172a; border: 1px solid rgba(255,255,255,0.16); border-radius: 6px; padding: 0.6rem 0.75rem; color: #fff; font-size: 0.9rem; outline: none; box-sizing: border-box;">
           ${(() => {
             const rawSourceId = String(titleData?.channel?.id || file?.channelId || file?.channel?.id || titleData?.origen?.channelId || '').replace(/^ext-/, '').replace(/^-?100/, '').trim();
             const rawSourceTitle = String(titleData?.channel?.title || file?.channel?.title || '').toLowerCase().trim();
@@ -841,7 +841,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
 
       <div style="background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.22); border-radius: 8px; padding: 0.85rem 1rem; margin-bottom: 1.5rem;">
         <label style="display: flex; align-items: flex-start; gap: 0.6rem; cursor: pointer; font-size: 0.88rem; color: #e0f2fe;">
-          <input type="checkbox" id="fast-upload-check" checked style="margin-top: 0.25rem; cursor: pointer;" />
+          <input type="checkbox" id="fast-upload-check" checked data-focusable tabindex="0" style="margin-top: 0.25rem; cursor: pointer;" />
           <div>
             <strong>⚡ Subida rápida en la nube (Recomendada)</strong>
             <div style="color: #94a3b8; font-size: 0.78rem; margin-top: 0.25rem; line-height: 1.4;">
@@ -1160,7 +1160,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
                   const blob = new Blob([bytes], { type: mimeType });
                   const upload = await client.uploadFile({
                     file: new File([blob], curFilename, { type: blob.type }),
-                    workers: 1,
+                    workers: Math.max(1, Math.min(4, Math.ceil(blob.size / (512 * 1024)))),
                   });
                   sentMsg = await client.sendFile(targetPeer, {
                     file: upload,
@@ -1179,7 +1179,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
             const blob = new Blob([bytes], { type: mimeType });
             const upload = await client.uploadFile({
               file: new File([blob], curFilename, { type: blob.type }),
-              workers: 1,
+              workers: Math.max(1, Math.min(4, Math.ceil(blob.size / (512 * 1024)))),
             });
             sentMsg = await client.sendFile(targetPeer, {
               file: upload,
@@ -1326,7 +1326,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
               const blob = new Blob([bytes], { type: mimeType });
               const upload = await client.uploadFile({
                 file: new File([blob], filename, { type: blob.type }),
-                workers: 1,
+                workers: Math.max(1, Math.min(4, Math.ceil(blob.size / (512 * 1024)))),
                 onProgress: (progress) => {
                   const pct = 55 + Math.round(progress * 40);
                   setProgressBar(bar, {
@@ -1372,7 +1372,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
           const blob = new Blob([bytes], { type: mimeType });
           const upload = await client.uploadFile({
             file: new File([blob], filename, { type: blob.type }),
-            workers: 1,
+            workers: Math.max(1, Math.min(4, Math.ceil(blob.size / (512 * 1024)))),
             onProgress: (progress) => {
               const pct = 45 + Math.round(progress * 50);
               setProgressBar(bar, {

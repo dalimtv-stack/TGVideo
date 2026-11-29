@@ -704,12 +704,12 @@ async function startConcurrentUploads({ files, seriesName, defaultSeason, tmdbId
  * provocado por GramJS al intentar leer archivos grandes (> 2 GB) con Response.arrayBuffer().
  * Soporta archivos de hasta 4 GB para usuarios con Telegram Premium.
  */
-async function uploadFileChunked(client, { file, name, onProgress }) {
+async function uploadFileChunked(client, { file, name, onProgress, isCancelled, workers }) {
   const size = file.size;
   const fileName = name || file.name || 'video.mp4';
   const LARGE_FILE_THRESHOLD = 10 * 1024 * 1024;
   const isLarge = size > LARGE_FILE_THRESHOLD;
-  const partSize = 512 * 1024; // 512 KB por bloque (estándar Telegram para vídeos/archivos grandes)
+  const partSize = 512 * 1024; // 512 KB por bloque (estándar máximo Telegram para archivos y vídeos)
   const partCount = Math.ceil(size / partSize);
 
   let fileId;
@@ -727,57 +727,107 @@ async function uploadFileChunked(client, { file, name, onProgress }) {
 
   await client.getSender(client.session.dcId).catch(() => {});
 
-  let uploadedBytes = 0;
-  for (let j = 0; j < partCount; j++) {
-    if (typeof isCancelled === 'function' && isCancelled()) {
-      throw new Error('Subida cancelada por el usuario');
-    }
-    const start = j * partSize;
-    const end = Math.min(size, (j + 1) * partSize);
-    const chunkBlob = file.slice(start, end);
-    const arrayBuffer = await chunkBlob.arrayBuffer();
-    const bytes = Buffer.from(arrayBuffer);
+  // Subida concurrente en paralelo: entre 4 y 6 workers saturan la conexión y aceleran la transferencia hasta 5x
+  const workerCount = Math.max(1, Math.min(workers || (size > 500 * 1024 * 1024 ? 5 : 4), 6, partCount));
 
-    let sent = false;
-    let retries = 0;
-    while (!sent) {
-      let sender = null;
-      try {
-        sender = await client.getSender(client.session.dcId);
-        if (isLarge) {
-          await sender.send(new Api.upload.SaveBigFilePart({
-            fileId,
-            filePart: j,
-            fileTotalParts: partCount,
-            bytes,
-          }));
-        } else {
-          await sender.send(new Api.upload.SaveFilePart({
-            fileId,
-            filePart: j,
-            bytes,
-          }));
-        }
-        sent = true;
-      } catch (err) {
-        retries++;
-        if (sender && !sender.isConnected?.()) {
-          await new Promise(r => setTimeout(r, 1000));
-        } else if (err?.className === 'FloodWaitError' || err?.errorMessage === 'FLOOD_WAIT') {
-          await new Promise(r => setTimeout(r, (err.seconds || 2) * 1000));
-        } else if (retries < 8) {
-          await new Promise(r => setTimeout(r, 1000 * retries));
-        } else {
-          throw err;
-        }
+  let nextPartIndex = 0;
+  let uploadedBytes = 0;
+  let activeError = null;
+
+  // Medición de velocidad y tiempo restante
+  const startTime = Date.now();
+  let lastSpeedCalcTime = startTime;
+  let lastCalcBytes = 0;
+  let currentSpeedStr = '';
+  let currentEtaStr = '';
+
+  const updateSpeedAndEta = () => {
+    const now = Date.now();
+    const elapsedSec = (now - lastSpeedCalcTime) / 1000;
+    if (elapsedSec >= 0.75) {
+      const bytesDiff = uploadedBytes - lastCalcBytes;
+      const speed = bytesDiff / elapsedSec;
+      lastSpeedCalcTime = now;
+      lastCalcBytes = uploadedBytes;
+      currentSpeedStr = `${formatBytes(speed)}/s`;
+      const remainingBytes = Math.max(0, size - uploadedBytes);
+      const remainingSec = speed > 0 ? Math.ceil(remainingBytes / speed) : 0;
+      if (remainingSec >= 60) {
+        const m = Math.floor(remainingSec / 60);
+        const s = remainingSec % 60;
+        currentEtaStr = `${m}m ${s}s`;
+      } else {
+        currentEtaStr = `${remainingSec}s`;
       }
     }
+  };
 
-    uploadedBytes += (end - start);
-    if (typeof onProgress === 'function') {
-      onProgress(uploadedBytes / size);
+  async function uploadWorker() {
+    while (nextPartIndex < partCount && !activeError) {
+      if (typeof isCancelled === 'function' && isCancelled()) {
+        throw new Error('Subida cancelada por el usuario');
+      }
+
+      const j = nextPartIndex++;
+      if (j >= partCount) break;
+
+      const start = j * partSize;
+      const end = Math.min(size, (j + 1) * partSize);
+      const chunkBlob = file.slice(start, end);
+      const arrayBuffer = await chunkBlob.arrayBuffer();
+      const bytes = Buffer.from(arrayBuffer);
+
+      let sent = false;
+      let retries = 0;
+      while (!sent) {
+        if (typeof isCancelled === 'function' && isCancelled()) {
+          throw new Error('Subida cancelada por el usuario');
+        }
+        if (activeError) throw activeError;
+
+        let sender = null;
+        try {
+          sender = await client.getSender(client.session.dcId);
+          if (isLarge) {
+            await sender.send(new Api.upload.SaveBigFilePart({
+              fileId,
+              filePart: j,
+              fileTotalParts: partCount,
+              bytes,
+            }));
+          } else {
+            await sender.send(new Api.upload.SaveFilePart({
+              fileId,
+              filePart: j,
+              bytes,
+            }));
+          }
+          sent = true;
+        } catch (err) {
+          retries++;
+          if (sender && !sender.isConnected?.()) {
+            await new Promise(r => setTimeout(r, 1000));
+          } else if (err?.className === 'FloodWaitError' || err?.errorMessage === 'FLOOD_WAIT') {
+            await new Promise(r => setTimeout(r, (err.seconds || 2) * 1000));
+          } else if (retries < 8) {
+            await new Promise(r => setTimeout(r, 1000 * retries));
+          } else {
+            activeError = err;
+            throw err;
+          }
+        }
+      }
+
+      uploadedBytes += (end - start);
+      updateSpeedAndEta();
+      if (typeof onProgress === 'function') {
+        onProgress(uploadedBytes / size, currentSpeedStr, currentEtaStr);
+      }
     }
   }
+
+  const workerPromises = Array.from({ length: workerCount }, () => uploadWorker());
+  await Promise.all(workerPromises);
 
   return isLarge
     ? new Api.InputFileBig({
@@ -849,11 +899,12 @@ export async function startBackgroundUpload({
       file,
       name: finalFilename,
       isCancelled: () => isTaskCancelled(taskId),
-      onProgress: (progress) => {
+      onProgress: (progress, speedStr, etaStr) => {
         if (isTaskCancelled(taskId)) throw new Error('Subida cancelada por el usuario');
         const pct = Math.min(100, Math.round(progress * 100));
         const uploadedBytes = Math.round(progress * file.size);
-        setTaskStatus(`Subiendo partes: ${formatBytes(uploadedBytes)} / ${formatBytes(file.size)} (${pct}%)`, pct);
+        const detailStr = speedStr ? ` · ${speedStr}${etaStr ? ` · Restante: ${etaStr}` : ''}` : '';
+        setTaskStatus(`Subiendo: ${formatBytes(uploadedBytes)} / ${formatBytes(file.size)} (${pct}%)${detailStr}`, pct);
       }
     });
 

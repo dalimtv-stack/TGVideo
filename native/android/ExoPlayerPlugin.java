@@ -112,7 +112,7 @@ public class ExoPlayerPlugin extends Plugin {
                     if (resumeAtMs > 0) {
                         player.setSeekParameters(SeekParameters.CLOSEST_SYNC);
                         player.seekTo(resumeAtMs);
-                        player.setSeekParameters(SeekParameters.EXACT);
+                        player.setSeekParameters(SeekParameters.DEFAULT);
                     }
                     player.prepare();
                     player.play();
@@ -136,12 +136,13 @@ public class ExoPlayerPlugin extends Plugin {
         // Reducimos tiempos de inicio y retenemos 30s de búfer posterior para rebobinados instantáneos
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                        15000, // minBufferMs: 15s en vez de 50s
-                        30000, // maxBufferMs: 30s
-                        500,   // bufferForPlaybackMs: 500ms para arranque ultrarrápido
-                        1000   // bufferForPlaybackAfterRebufferMs: 1000ms
+                        25000, // minBufferMs: 25s
+                        50000, // maxBufferMs: 50s
+                        2500,  // bufferForPlaybackMs: 2.5s para evitar saltos y arranques prematuros
+                        5000   // bufferForPlaybackAfterRebufferMs: 5s para reanudar con búfer fluido
                 )
                 .setBackBuffer(30000, true) // Retener 30s de historial de fotogramas clave
+                .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
 
         // 2. RenderersFactory enfocado a decodificación por hardware con MediaCodec
@@ -160,7 +161,7 @@ public class ExoPlayerPlugin extends Plugin {
                 .build();
 
         // Parámetro de búsqueda por defecto
-        player.setSeekParameters(SeekParameters.EXACT);
+        player.setSeekParameters(SeekParameters.DEFAULT);
 
         // 5. AnalyticsListener para métricas de tiempo a primer fotograma y decodificadores
         player.addAnalyticsListener(new AnalyticsListener() {
@@ -263,7 +264,7 @@ public class ExoPlayerPlugin extends Plugin {
                 if (enabled) {
                     player.setSeekParameters(SeekParameters.CLOSEST_SYNC);
                 } else {
-                    player.setSeekParameters(SeekParameters.EXACT);
+                    player.setSeekParameters(SeekParameters.DEFAULT);
                 }
             }
             call.resolve();
@@ -286,7 +287,7 @@ public class ExoPlayerPlugin extends Plugin {
                 if (fast || isScrubbing) {
                     player.setSeekParameters(SeekParameters.CLOSEST_SYNC);
                 } else if (exact) {
-                    player.setSeekParameters(SeekParameters.EXACT);
+                    player.setSeekParameters(SeekParameters.DEFAULT);
                 }
                 player.seekTo(targetMs);
             }

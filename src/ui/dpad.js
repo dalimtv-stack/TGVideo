@@ -38,6 +38,16 @@ export function handleBack() {
     return true;
   }
 
+  // 0.05 Si la barra de subidas global está enfocada o abierta, minimizarla con Atrás
+  const uploadBar = document.getElementById('admin-global-upload-bar');
+  if (uploadBar && uploadBar.offsetParent && (uploadBar.contains(document.activeElement) || document.activeElement?.id === 'btn-show-upload-bar')) {
+    const hideBtn = document.getElementById('upload-bar-btn-hide-right') || document.getElementById('upload-bar-btn-hide-left');
+    if (hideBtn) {
+      hideBtn.click();
+      return true;
+    }
+  }
+
   // 0.1 Modales de administración o diálogos
   const adminModal = document.querySelector('.admin-modal-overlay, .modal-overlay');
   if (adminModal) {
@@ -153,6 +163,17 @@ function focusAndReveal(el) {
   if (el.closest?.('.row-track')) { focusInRow(el); return; }
   el.focus({ preventScroll: true });
   el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+}
+
+function getBottomUploadBarTarget() {
+  const uploadBar = document.getElementById('admin-global-upload-bar');
+  if (uploadBar && uploadBar.offsetParent) {
+    const focusable = [...uploadBar.querySelectorAll('[data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+    if (focusable.length) return focusable[0];
+  }
+  const showBtn = document.getElementById('btn-show-upload-bar');
+  if (showBtn && showBtn.offsetParent && !showBtn.disabled) return showBtn;
+  return null;
 }
 
 function move(dir) {
@@ -285,6 +306,12 @@ function move(dir) {
           focusInRow(target);
           return;
         }
+      }
+      const bottomBar = getBottomUploadBarTarget();
+      if (bottomBar) {
+        bottomBar.focus({ preventScroll: true });
+        bottomBar.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+        return;
       }
       return;
     }
@@ -685,6 +712,12 @@ function move(dir) {
             return;
           }
         }
+        const bottomBar = getBottomUploadBarTarget();
+        if (bottomBar) {
+          bottomBar.focus({ preventScroll: true });
+          bottomBar.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+          return;
+        }
       }
       return;
     }
@@ -709,19 +742,11 @@ function move(dir) {
     if (cur === backBtn) {
       if (dir === 'right') {
         const target = fixMetaBtn || imagesBtn;
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       if (dir === 'down') {
         const target = synToggle || playBtn || favBtn || watchedBtn || seasonActive || detailScreen.querySelector('#ep-list .ep[data-focusable]');
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       return;
     }
@@ -729,26 +754,14 @@ function move(dir) {
     // 3.2 Botón Identificación TMDB (#d-fix-meta)
     if (cur === fixMetaBtn) {
       if (dir === 'left') {
-        if (backBtn) {
-          backBtn.focus();
-          backBtn.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(backBtn); return;
       }
       if (dir === 'right') {
-        if (imagesBtn) {
-          imagesBtn.focus();
-          imagesBtn.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(imagesBtn); return;
       }
       if (dir === 'down') {
         const target = playBtn || favBtn || watchedBtn || synToggle || seasonActive || detailScreen.querySelector('#ep-list .ep[data-focusable]');
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       return;
     }
@@ -757,19 +770,11 @@ function move(dir) {
     if (cur === imagesBtn) {
       if (dir === 'left') {
         const target = fixMetaBtn || backBtn;
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       if (dir === 'down') {
         const target = playBtn || favBtn || watchedBtn || synToggle || seasonActive || detailScreen.querySelector('#ep-list .ep[data-focusable]');
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       return;
     }
@@ -778,34 +783,18 @@ function move(dir) {
     if (cur === synToggle) {
       if (dir === 'up') {
         const target = backBtn || fixMetaBtn || imagesBtn;
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       if (dir === 'down') {
         const target = playBtn || favBtn || watchedBtn || seasonActive || detailScreen.querySelector('#ep-list .ep[data-focusable]');
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       if (dir === 'left') {
-        if (backBtn) {
-          backBtn.focus();
-          backBtn.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(backBtn); return;
       }
       if (dir === 'right') {
         const target = fixMetaBtn || imagesBtn;
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       return;
     }
@@ -814,34 +803,18 @@ function move(dir) {
     if (cur === playBtn) {
       if (dir === 'up') {
         const target = synToggle || backBtn;
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       if (dir === 'right') {
         const target = favBtn || watchedBtn || fixMetaBtn || imagesBtn;
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       if (dir === 'left') {
-        if (backBtn) {
-          backBtn.focus();
-          backBtn.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(backBtn); return;
       }
       if (dir === 'down') {
         const target = seasonActive || detailScreen.querySelector('#ep-list .ep[data-focusable]');
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       return;
     }
@@ -850,35 +823,19 @@ function move(dir) {
     if (cur === favBtn) {
       if (dir === 'left') {
         const target = playBtn || backBtn;
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       if (dir === 'right') {
         const target = watchedBtn || fixMetaBtn || imagesBtn;
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       if (dir === 'up') {
         const target = synToggle || backBtn;
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       if (dir === 'down') {
         const target = seasonActive || detailScreen.querySelector('#ep-list .ep[data-focusable]');
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       return;
     }
@@ -887,35 +844,19 @@ function move(dir) {
     if (cur === watchedBtn) {
       if (dir === 'left') {
         const target = favBtn || playBtn || backBtn;
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       if (dir === 'right') {
         const target = trailerBtn || imagesBtn || fixMetaBtn;
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       if (dir === 'up') {
         const target = imagesBtn || fixMetaBtn || synToggle || backBtn;
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       if (dir === 'down') {
         const target = seasonActive || detailScreen.querySelector('#ep-list .ep[data-focusable]');
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       return;
     }
@@ -924,35 +865,19 @@ function move(dir) {
     if (cur === trailerBtn) {
       if (dir === 'left') {
         const target = watchedBtn || favBtn || playBtn || backBtn;
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       if (dir === 'right') {
         const target = imagesBtn || fixMetaBtn;
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       if (dir === 'up') {
         const target = imagesBtn || fixMetaBtn || synToggle || backBtn;
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       if (dir === 'down') {
         const target = seasonActive || detailScreen.querySelector('#ep-list .ep[data-focusable]');
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       return;
     }
@@ -973,19 +898,11 @@ function move(dir) {
       }
       if (dir === 'up') {
         const target = playBtn || favBtn || watchedBtn || trailerBtn || synToggle || backBtn;
-        if (target) {
-          target.focus();
-          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(target); return;
       }
       if (dir === 'down') {
         const firstEp = detailScreen.querySelector('#ep-list .ep[data-focusable]');
-        if (firstEp) {
-          firstEp.focus();
-          firstEp.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-        }
-        return;
+        focusCenter(firstEp); return;
       }
       return;
     }
@@ -1008,11 +925,7 @@ function move(dir) {
             const prevAction = curActions[actionIdx - 1];
             prevAction.focus();
             prevAction.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-          } else if (curEp) {
-            curEp.focus();
-            curEp.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-          }
-          return;
+          } else focusCenter(curEp); return;
         }
 
         if (dir === 'right') {
@@ -1033,10 +946,7 @@ function move(dir) {
             target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
           } else {
             const target = seasonActive || playBtn || favBtn || watchedBtn || trailerBtn || synToggle || backBtn;
-            if (target) {
-              target.focus();
-              target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-            }
+            focusCenter(target);
           }
           return;
         }
@@ -1095,10 +1005,7 @@ function move(dir) {
           epItems[epIdx - 1].scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
         } else {
           const target = seasonActive || playBtn || favBtn || watchedBtn || trailerBtn || synToggle || backBtn;
-          if (target) {
-            target.focus();
-            target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-          }
+          focusCenter(target);
         }
         return;
       }
@@ -1107,6 +1014,12 @@ function move(dir) {
         if (epIdx !== -1 && epIdx < epItems.length - 1) {
           epItems[epIdx + 1].focus();
           epItems[epIdx + 1].scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+          return;
+        }
+        const bottomBar = getBottomUploadBarTarget();
+        if (bottomBar) {
+          bottomBar.focus({ preventScroll: true });
+          return;
         }
         return;
       }
@@ -1207,6 +1120,51 @@ function move(dir) {
     }
   }
 
+  // 3.5 Navegación dedicada en la barra de tareas / subidas global
+  const curUploadBar = cur.closest('.admin-global-upload-bar');
+  if (curUploadBar) {
+    const barItems = [...curUploadBar.querySelectorAll('[data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+    const idx = barItems.indexOf(cur);
+    if (dir === 'left') {
+      const target = idx > 0 ? barItems[idx - 1] : barItems[barItems.length - 1];
+      target?.focus({ preventScroll: true });
+      return;
+    }
+    if (dir === 'right') {
+      const target = idx < barItems.length - 1 ? barItems[idx + 1] : barItems[0];
+      target?.focus({ preventScroll: true });
+      return;
+    }
+    if (dir === 'up') {
+      const returnTarget = document.querySelector('.category-grid .lib-card.dpad-focused, .category-grid .lib-card[data-focusable], .row-track .lib-card.dpad-focused, .row-track .lib-card[data-focusable], .admin-main [data-focusable], .detail [data-focusable], .home-nav-item.active, [data-focusable]');
+      if (returnTarget && !curUploadBar.contains(returnTarget)) {
+        returnTarget.focus({ preventScroll: true });
+        returnTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+      }
+      return;
+    }
+    if (dir === 'down') {
+      const bottomBtns = [...curUploadBar.querySelectorAll('#upload-bar-btn-hide-left, #upload-bar-btn-stop-all, [data-clear-finished], #upload-bar-btn-hide-right')].filter(e => e.offsetParent && !e.disabled);
+      if (bottomBtns.length && !bottomBtns.includes(cur)) {
+        bottomBtns[0].focus({ preventScroll: true });
+      }
+      return;
+    }
+    return;
+  }
+
+  if (cur.id === 'btn-show-upload-bar') {
+    if (dir === 'up') {
+      const returnTarget = document.querySelector('.category-grid .lib-card[data-focusable], .row-track .lib-card[data-focusable], .admin-main [data-focusable], .detail [data-focusable], .home-nav-item.active, [data-focusable]');
+      if (returnTarget && returnTarget !== cur) {
+        returnTarget.focus({ preventScroll: true });
+        returnTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+      }
+      return;
+    }
+    return;
+  }
+
   // 4. Navegación espacial general para modales y formularios
   const curRect = cur.getBoundingClientRect();
   const c = { x: curRect.left + curRect.width / 2, y: curRect.top + curRect.height / 2 };
@@ -1247,10 +1205,7 @@ function move(dir) {
     }
   }
 
-  if (best) {
-    best.focus();
-    best.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-  }
+  focusCenter(best);
 }
 
 export function initDpad() {
@@ -1432,21 +1387,25 @@ export function initDpad() {
       return;
     }
 
-    const isInput = ['INPUT', 'TEXTAREA'].includes(e.target.tagName);
+    const isTextInput = e.target.tagName === 'TEXTAREA' || (e.target.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'range'].includes(e.target.type));
     const isRange = e.target.tagName === 'INPUT' && e.target.type === 'range';
+    const isCheckOrRadio = e.target.tagName === 'INPUT' && (e.target.type === 'checkbox' || e.target.type === 'radio');
     const map = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
 
     if (map[e.key]) {
       if (document.activeElement?.tagName === 'VIDEO') return;
 
       // Si está en un input de texto o en un slider de tamaño, izquierda y derecha controlan el input
-      if ((isInput && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) || (isRange && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))) return;
+      if ((isTextInput && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) || (isRange && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))) return;
 
       e.preventDefault();
       move(map[e.key]);
     } else if (e.key === 'Enter' || e.key === 'Select' || e.keyCode === 13 || e.keyCode === 23) {
-      if (isInput) {
-        // En inputs, Enter activa el submit del formulario si existe
+      if (isCheckOrRadio) {
+        e.preventDefault();
+        e.target.click();
+      } else if (isTextInput) {
+        // En inputs de texto, Enter activa el submit del formulario si existe
         const form = e.target.closest('form');
         if (form) {
           e.preventDefault();
