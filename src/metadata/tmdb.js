@@ -1,6 +1,7 @@
 // src/metadata/tmdb.js
 import { createKV } from "../core/kv.js";
-import { getTmdbKey } from "../settings/global.js";
+import { getTmdbKey, isTvdbConfigured } from "../settings/global.js";
+import { fetchTvdbSeasonEpisodes } from "./tvdb.js";
 import { getOverride, getOverrideByTmdbId, setOverride, removeOverride } from "./overrides.js";
 import { isSeriesSynopsis, isGenericEpisodeTitle } from "../library/parse.js";
 const kv = createKV();
@@ -1130,8 +1131,42 @@ export async function fetchSeasonEpisodes(tvId, seasonNumber = 1, signal) {
       return /^(?:episodio|cap[ií]tulo|ep|episode|chapter)\s*\d*$/i.test(t) || t === `Episode ${epNum}`;
     };
 
-    const hasMissingData = list.length === 0 || list.some(ep => isGen(ep.name, ep.episode_number) || !ep.overview);
+    let hasMissingData = list.length === 0 || list.some(ep => isGen(ep.name, ep.episode_number) || !ep.overview);
 
+    // 1. Si faltan datos en español en TMDB, intentar obtenerlos de TheTVDB en castellano ('spa')
+    if (hasMissingData && isTvdbConfigured()) {
+      try {
+        const ext = await fetchTvExternalIds(tvId, signal);
+        const tvdbId = ext?.tvdb_id;
+        if (tvdbId) {
+          const tvdbEps = await fetchTvdbSeasonEpisodes(tvdbId, sNum, 'spa', signal);
+          if (Array.isArray(tvdbEps) && tvdbEps.length > 0) {
+            if (list.length === 0) {
+              list = tvdbEps;
+            } else {
+              list = list.map(ep => {
+                const tvdbEp = tvdbEps.find(e => e.episode_number === ep.episode_number);
+                if (!tvdbEp) return ep;
+                const useTvdbName = isGen(ep.name, ep.episode_number) && tvdbEp.name && !isGen(tvdbEp.name, tvdbEp.episode_number);
+                const useTvdbOverview = !ep.overview && !!tvdbEp.overview;
+                const useTvdbStill = !ep.still_path && !!tvdbEp.still_path;
+                return {
+                  ...ep,
+                  name: useTvdbName ? tvdbEp.name : (ep.name || tvdbEp.name || ""),
+                  overview: useTvdbOverview ? tvdbEp.overview : (ep.overview || ""),
+                  still_path: useTvdbStill ? tvdbEp.still_path : (ep.still_path || null),
+                };
+              });
+            }
+            hasMissingData = list.some(ep => isGen(ep.name, ep.episode_number) || !ep.overview);
+          }
+        }
+      } catch (err) {
+        if (err.name !== "AbortError") console.warn("[TheTVDB fallback]", err.message || err);
+      }
+    }
+
+    // 2. Si todavía falta algún dato tras TMDB y TheTVDB en español, recurrir al inglés
     if (hasMissingData) {
       try {
         const dataEn = await request(`/tv/${tvId}/season/${sNum}`, { language: "en-US" }, signal);
