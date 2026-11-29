@@ -201,16 +201,36 @@ export async function renderUploadTab({ mainPanel, client, tg }) {
   const fileInput = document.getElementById('upload-file-input');
   const workspace = document.getElementById('admin-upload-workspace');
 
-  selectFileBtn?.addEventListener('click', () => fileInput?.click());
+  selectFileBtn?.addEventListener('click', () => {
+    if (fileInput) fileInput.value = '';
+    fileInput?.click();
+  });
 
   fileInput?.addEventListener('change', async (e) => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
 
-    if (files.length === 1) {
-      renderSingleFileUploadForm({ workspace, file: files[0], client, tg });
-    } else {
-      renderMultiFileUploadForm({ workspace, files, client, tg });
+    try {
+      if (files.length === 1) {
+        await renderSingleFileUploadForm({ workspace, file: files[0], client, tg });
+      } else {
+        await renderMultiFileUploadForm({ workspace, files, client, tg });
+      }
+    } catch (err) {
+      console.error('[adminUpload] Error preparando formulario de subida:', err);
+      if (workspace) {
+        workspace.innerHTML = `
+          <div style="background:rgba(239,68,68,0.12);padding:1rem 1.25rem;border-radius:8px;border:1px solid rgba(239,68,68,0.3);color:#fca5a5;">
+            <strong style="font-size:1rem;">Error al preparar la selección de archivos:</strong>
+            <p style="margin:0.5rem 0 0.8rem 0;font-size:0.88rem;color:#fecaca;">${esc(err?.message || String(err))}</p>
+            <button class="btn-secondary admin-btn-sm" id="btn-retry-file" data-focusable>Seleccionar de nuevo</button>
+          </div>
+        `;
+        document.getElementById('btn-retry-file')?.addEventListener('click', () => {
+          if (fileInput) fileInput.value = '';
+          fileInput?.click();
+        });
+      }
     }
   });
 }
@@ -303,7 +323,9 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
   `;
 
   document.getElementById('btn-change-file')?.addEventListener('click', () => {
-    document.getElementById('upload-file-input')?.click();
+    const input = document.getElementById('upload-file-input');
+    if (input) input.value = '';
+    input?.click();
   });
 
   setupTmdbSearch(cleanName, file);
@@ -356,6 +378,10 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
 
   // Ordenar archivos por nombre / número de episodio natural
   files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+
+  // Temporada común detectada en los archivos (por defecto 1)
+  const detectedSeason = files.map(f => parseEpisodeHelper(f.name, 1).season).find(s => s > 0) || 1;
+  const commonSeason = detectedSeason;
 
   workspace.innerHTML = `
     <div class="admin-upload-form">
@@ -450,7 +476,9 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
   `;
 
   document.getElementById('btn-change-file')?.addEventListener('click', () => {
-    document.getElementById('upload-file-input')?.click();
+    const input = document.getElementById('upload-file-input');
+    if (input) input.value = '';
+    input?.click();
   });
 
   setupTmdbSearch(cleanName);
