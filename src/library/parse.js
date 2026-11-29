@@ -103,7 +103,7 @@ export function formatEpisodeFileName(fileName = '', season = 1, episode = 1) {
  * Lupin T1 C01, "Episodio 3", "Cap 3", etc.
  */
 export function parseEpisode(name = '') {
-  const clean = String(name || '').replace(/[._]+/g, ' ');
+  const clean = String(name || '').replace(/[._\u00b7·]+/g, ' ');
 
   // 1. Temporada con Episodio explícito:
   // S01E02, T01E02, T01, E04, T1, C01, Temp 1, Cap 4, Temporada 3, capítulo 2,

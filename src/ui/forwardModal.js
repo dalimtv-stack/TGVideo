@@ -1142,8 +1142,13 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
             : (targetChannel?.section || targetChannel?.group || curFile.section || cap.section || 'Películas');
 
           const fileMeta = isCurEpSeries ? meta : (curFile.metadata || null);
+          const epInfo = isCurEpSeries ? (curEp || parseEpisode(curFilename) || parseEpisode(curFile.fileName || '')) : null;
+          const sNum = epInfo?.season > 0 ? epInfo.season : (curFile.season > 0 ? curFile.season : (cap.season > 0 ? cap.season : null));
+          const eNum = epInfo?.episode > 0 ? epInfo.episode : (curFile.episode > 0 ? curFile.episode : (cap.episode > 0 ? cap.episode : null));
           const epCaption = buildStandardCaption({
             fileName: curFilename,
+            season: isCurEpSeries ? sNum : null,
+            episode: isCurEpSeries ? eNum : null,
             section: targetSection,
             tmdbId: fileMeta?.id || (isCurEpSeries ? effectiveTmdbId : '') || curFile.tmdbId || cap.tmdbId || '',
             imdbId: fileMeta?.imdbId || fileMeta?.imdb_id || curFile.imdbId || cap.imdbId || '',
@@ -1283,8 +1288,13 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
         const singleSection = isSingleSeries
           ? (seriesBaseName || targetChannel?.group || '')
           : (targetChannel?.section || targetChannel?.group || file.section || effectiveTitle?.origen?.seccion || '');
+        const epSingle = isSingleSeries ? (parseEpisode(filename) || parseEpisode(curTargetFile.fileName || '')) : null;
+        const sSingle = epSingle?.season > 0 ? epSingle.season : (curTargetFile.season > 0 ? curTargetFile.season : (cap.season > 0 ? cap.season : null));
+        const eSingle = epSingle?.episode > 0 ? epSingle.episode : (curTargetFile.episode > 0 ? curTargetFile.episode : (cap.episode > 0 ? cap.episode : null));
         const standardCaption = buildStandardCaption({
           fileName: filename,
+          season: isSingleSeries ? sSingle : null,
+          episode: isSingleSeries ? eSingle : null,
           section: singleSection,
           tmdbId: meta?.id || effectiveTmdbId || cap.tmdbId || '',
           imdbId: meta?.imdbId || meta?.imdb_id || effectiveTitle?.imdbId || cap.imdbId || '',

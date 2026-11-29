@@ -383,8 +383,11 @@ export function showEditCaptionModal({
         ? '<se conserva nombre individual de cada archivo>'
         : (inputFilename?.value?.trim() || '');
 
+      const curCapPreview = parseCaption(currentSelectedFile?.rawCaption || currentSelectedFile?.caption || '');
       finalStr = buildStandardCaption({
         fileName: fName,
+        season: isCommonMode ? null : (currentSelectedFile?.season || curCapPreview.season || null),
+        episode: isCommonMode ? null : (currentSelectedFile?.episode || curCapPreview.episode || null),
         section: inputSection?.value?.trim() || '',
         tmdbId: inputTmdb?.value?.trim() || '',
         imdbId: inputImdb?.value?.trim() || '',
@@ -706,13 +709,18 @@ export function showEditCaptionModal({
           const preservedFileName = existingCap.fileName || file.captionFileName || file.fileName || file.label;
           finalCaption = buildStandardCaption({
             fileName: preservedFileName,
+            season: file.season || existingCap.season || null,
+            episode: file.episode || existingCap.episode || null,
             ...commonData,
           });
         } else {
+          const curCap = parseCaption(file.rawCaption || file.caption || '');
           finalCaption = rawCustomText !== null
             ? rawCustomText
             : buildStandardCaption({
               fileName: singleFileName || file.captionFileName || file.fileName || file.label,
+              season: file.season || curCap.season || null,
+              episode: file.episode || curCap.episode || null,
               ...commonData,
             });
         }

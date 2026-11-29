@@ -3,6 +3,8 @@
 import { Api, helpers } from 'telegram';
 import { loadLibrary } from '../library/channels.js';
 import { buildStandardCaption, prettyName, parseEpisode } from '../library/parse.js';
+import { seriesNameFromFile } from '../library/titles.js';
+import { fetchTmdbFullDetails } from '../metadata/tmdb.js';
 import { searchTmdbManual, cleanSearchName, extractTitleAndYear, parseTmdbId } from '../metadata/tmdb.js';
 import { createKV } from '../core/kv.js';
 import {
@@ -37,6 +39,19 @@ function formatBytes(bytes) {
 }
 
 /** ¿Es un MP4 que Telegram puede tratar como vídeo nativo? */
+function extractMovieTags(name = '') {
+  const tags = [];
+  const resMatch = String(name).match(/\b(2160p|4k|1080p|720p|480p|576p|uhd)\b/i);
+  if (resMatch) {
+    const r = resMatch[1].toLowerCase() === 'uhd' || resMatch[1].toLowerCase() === '4k' ? '4K' : resMatch[1].toLowerCase();
+    tags.push(`[${r}]`);
+  }
+  if (/\b(dual|multi)\b/i.test(String(name))) {
+    tags.push('[Dual]');
+  }
+  return tags.length > 0 ? ` ${tags.join('')}` : '';
+}
+
 export function isMp4File(file, fileName = '') {
   const name = String(fileName || file?.name || '').toLowerCase();
   const type = String(file?.type || '').toLowerCase();
@@ -252,8 +267,10 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
   const isEp = epDetected && (epDetected.episode > 0 || epDetected.season > 0);
   const parsedInfo = extractTitleAndYear(rawName);
   const cleanName = parsedInfo.title || cleanSearchName(rawName);
+  const detectedSeriesName = isEp ? (seriesNameFromFile(rawName) || cleanName) : '';
   const detectedYear = parsedInfo.year || '';
   const fileExt = file.name.match(/\.([a-zA-Z0-9]{2,5})$/)?.[0] || '.mp4';
+  const currentTmdbExtra = { director: '', writer: '', cast: '', imdbId: '', id: '' };
 
   workspace.innerHTML = `
     <div class="admin-upload-form">
@@ -293,6 +310,17 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
 
       <div class="admin-grid-2col">
         <div class="admin-field-group">
+          <label>Temporada / Episodio (si es serie):</label>
+          <input type="text" class="admin-input" data-focusable id="meta-episode" value="${isEp ? `T${epDetected.season}·E${String(epDetected.episode).padStart(2, '0')}` : ''}" placeholder="Ej. T1·E01 o 1x01" />
+        </div>
+        <div class="admin-field-group">
+          <label>Sección / Serie (en canales macro):</label>
+          <input type="text" class="admin-input" data-focusable id="meta-section" value="${esc(detectedSeriesName)}" placeholder="${isEp ? 'Nombre de la serie (ej. El mentalista)' : 'Nombre de saga o sección (opcional)'}" />
+        </div>
+      </div>
+
+      <div class="admin-grid-2col">
+        <div class="admin-field-group">
           <label>Clasificación por edad:</label>
           <select class="admin-select" data-focusable id="meta-age-rating">
             <option value="APTA">APTA (Todos los públicos)</option>
@@ -303,15 +331,11 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
           </select>
         </div>
         <div class="admin-field-group">
-          <label>Temporada / Episodio (si es serie):</label>
-          <input type="text" class="admin-input" data-focusable id="meta-episode" value="${isEp ? `T${epDetected.season}·E${String(epDetected.episode).padStart(2, '0')}` : ''}" placeholder="Ej. T1·E01 o 1x01" />
+          <label>Nombre final del archivo que verá Telegram:</label>
+          <input type="text" class="admin-input" data-focusable id="meta-final-filename" value="${esc(isEp ? file.name : (detectedYear ? `${cleanName} (${detectedYear})${fileExt}` : file.name))}" />
         </div>
       </div>
 
-      <div class="admin-field-group">
-        <label>Nombre final del archivo que verá Telegram:</label>
-        <input type="text" class="admin-input" data-focusable id="meta-final-filename" value="${esc(isEp ? file.name : (detectedYear ? `${cleanName} (${detectedYear})${fileExt}` : file.name))}" />
-      </div>
       <div class="admin-field-group">
         <label>Sinopsis:</label>
         <textarea class="admin-textarea" data-focusable id="meta-synopsis" rows="3" placeholder="Sinopsis del título…"></textarea>
@@ -338,11 +362,27 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
     input?.click();
   });
 
-  setupTmdbSearch(cleanName, file);
+  setupTmdbSearch(cleanName, file, (details) => {
+    Object.assign(currentTmdbExtra, details);
+  });
+
   await populateChannelSelect('upload-target-channel', client, isEp ? 'Series' : 'Películas');
   document.getElementById('upload-tmdb-type')?.addEventListener('change', (e) => {
     const isTv = e.target?.value === 'tv';
     populateChannelSelect('upload-target-channel', client, isTv ? 'Series' : 'Películas');
+  });
+
+  document.getElementById('upload-target-channel')?.addEventListener('change', () => {
+    const targetSelect = document.getElementById('upload-target-channel');
+    const selectedOpt = targetSelect?.selectedOptions?.[0];
+    const cat = selectedOpt?.dataset?.category;
+    const secInput = document.getElementById('meta-section');
+    if (!secInput) return;
+    if (!secInput.value) {
+      if (cat === 'Series' || isEp) {
+        secInput.value = document.getElementById('upload-tmdb-query')?.value?.trim() || detectedSeriesName || cleanName;
+      }
+    }
   });
 
   document.getElementById('btn-start-upload')?.addEventListener('click', () => {
@@ -356,13 +396,36 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
       return;
     }
 
+    const typeSelect = document.getElementById('upload-tmdb-type');
+    const isTv = typeSelect?.value === 'tv';
+
+    const epVal = document.getElementById('meta-episode')?.value?.trim() || '';
+    const epParsed = parseEpisode(epVal) || parseEpisode(finalFilename) || parseEpisode(file.name);
+    const hasEpisodeInfo = epParsed && (
+      (Number.isInteger(epParsed.season) && epParsed.season > 0) ||
+      (Number.isInteger(epParsed.episode) && epParsed.episode > 0)
+    );
+    const season = hasEpisodeInfo && Number.isInteger(epParsed.season) && epParsed.season > 0 ? epParsed.season : (isTv ? 1 : null);
+    const episode = hasEpisodeInfo && Number.isInteger(epParsed.episode) && epParsed.episode > 0 ? epParsed.episode : null;
+
+    let section = document.getElementById('meta-section')?.value?.trim() || '';
+    if (!section && (isTv || isEp || season !== null)) {
+      section = document.getElementById('upload-tmdb-query')?.value?.trim() || seriesNameFromFile(finalFilename) || seriesNameFromFile(file.name) || cleanName;
+    }
+
     const caption = buildStandardCaption({
       fileName: finalFilename,
-      tmdbId: document.getElementById('meta-tmdb-id')?.value?.trim() || '',
-      rating: document.getElementById('meta-rating')?.value?.trim() || '',
-      ageRating: document.getElementById('meta-age-rating')?.value || '',
-      synopsis: document.getElementById('meta-synopsis')?.value?.trim() || '',
-      section: document.getElementById('meta-episode')?.value?.trim() || '',
+      season,
+      episode,
+      section: section || '',
+      tmdbId: document.getElementById('meta-tmdb-id')?.value?.trim() || currentTmdbExtra.id || '',
+      imdbId: currentTmdbExtra.imdbId || '',
+      director: currentTmdbExtra.director || '',
+      writer: currentTmdbExtra.writer || '',
+      cast: currentTmdbExtra.cast || '',
+      rating: document.getElementById('meta-rating')?.value?.trim() || (currentTmdbExtra.rating ? String(currentTmdbExtra.rating) : ''),
+      ageRating: document.getElementById('meta-age-rating')?.value || currentTmdbExtra.ageRating || '',
+      synopsis: document.getElementById('meta-synopsis')?.value?.trim() || currentTmdbExtra.overview || '',
     });
 
     const isMp4 = isMp4File(file, finalFilename);
@@ -385,6 +448,7 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
   const totalSize = files.reduce((acc, f) => acc + (f.size || 0), 0);
   const firstParsed = extractTitleAndYear(files[0].name);
   const cleanName = firstParsed.title || cleanSearchName(files[0].name);
+  const currentTmdbExtra = { director: '', writer: '', cast: '', imdbId: '', id: '' };
 
   // Ordenar archivos por nombre / número de episodio natural
   files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
@@ -431,6 +495,17 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
 
       <div class="admin-grid-2col">
         <div class="admin-field-group">
+          <label>Sección / Serie (en canales macro):</label>
+          <input type="text" class="admin-input" data-focusable id="meta-series-section" value="${esc(cleanName)}" placeholder="Nombre de la serie (ej. El mentalista)" />
+        </div>
+        <div class="admin-field-group">
+          <label>Temporada común (si aplica):</label>
+          <input type="number" class="admin-input" data-focusable id="meta-default-season" value="${commonSeason}" min="1" />
+        </div>
+      </div>
+
+      <div class="admin-grid-2col">
+        <div class="admin-field-group">
           <label>Clasificación por edad:</label>
           <select class="admin-select" data-focusable id="meta-age-rating">
             <option value="APTA">APTA (Todos los públicos)</option>
@@ -441,21 +516,16 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
           </select>
         </div>
         <div class="admin-field-group">
-          <label>Temporada común (si aplica):</label>
-          <input type="number" class="admin-input" data-focusable id="meta-default-season" value="${commonSeason}" min="1" />
+          <label>Canal tgstorage de destino:</label>
+          <select class="admin-select" data-focusable id="upload-target-channel">
+            <option value="">Cargando canales tgstorage…</option>
+          </select>
         </div>
       </div>
 
       <div class="admin-field-group">
         <label>Sinopsis común:</label>
         <textarea class="admin-textarea" data-focusable id="meta-synopsis" rows="2" placeholder="Sinopsis general de la serie…"></textarea>
-      </div>
-
-      <div class="admin-field-group">
-        <label>Canal tgstorage de destino:</label>
-        <select class="admin-select" data-focusable id="upload-target-channel">
-          <option value="">Cargando canales tgstorage…</option>
-        </select>
       </div>
 
       <div class="admin-field-group" style="margin-top:1.2rem;">
@@ -491,7 +561,14 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
     input?.click();
   });
 
-  setupTmdbSearch(cleanName);
+  setupTmdbSearch(cleanName, null, (details) => {
+    Object.assign(currentTmdbExtra, details);
+    const secInput = document.getElementById('meta-series-section');
+    if (secInput && details?.name) {
+      secInput.value = details.name;
+    }
+  });
+
   await populateChannelSelect('upload-target-channel', client, 'Series');
 
   document.getElementById('btn-start-multi-upload')?.addEventListener('click', () => {
@@ -504,11 +581,11 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
       return;
     }
 
-    const seriesName = document.getElementById('upload-tmdb-query')?.value?.trim() || cleanName;
-    const tmdbId = document.getElementById('meta-tmdb-id')?.value?.trim() || '';
-    const rating = document.getElementById('meta-rating')?.value?.trim() || '';
-    const ageRating = document.getElementById('meta-age-rating')?.value || '';
-    const synopsis = document.getElementById('meta-synopsis')?.value?.trim() || '';
+    const seriesName = document.getElementById('meta-series-section')?.value?.trim() || document.getElementById('upload-tmdb-query')?.value?.trim() || cleanName;
+    const tmdbId = document.getElementById('meta-tmdb-id')?.value?.trim() || currentTmdbExtra.id || '';
+    const rating = document.getElementById('meta-rating')?.value?.trim() || (currentTmdbExtra.rating ? String(currentTmdbExtra.rating) : '');
+    const ageRating = document.getElementById('meta-age-rating')?.value || currentTmdbExtra.ageRating || '';
+    const synopsis = document.getElementById('meta-synopsis')?.value?.trim() || currentTmdbExtra.overview || '';
     const defaultSeason = parseInt(document.getElementById('meta-default-season')?.value || '1', 10);
 
     alert(`Se ha iniciado la subida de ${files.length} archivos en segundo plano con control de concurrencia.\nPuedes seguir navegando mientras se procesan.`);
@@ -522,6 +599,10 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
       rating,
       ageRating,
       synopsis,
+      director: currentTmdbExtra.director || '',
+      writer: currentTmdbExtra.writer || '',
+      cast: currentTmdbExtra.cast || '',
+      imdbId: currentTmdbExtra.imdbId || '',
       targetChannelId,
       targetTitle,
       client,
@@ -530,7 +611,7 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
   });
 }
 
-function setupTmdbSearch(initialQuery, file = null) {
+function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null) {
   const queryInput = document.getElementById('upload-tmdb-query');
   const typeSelect = document.getElementById('upload-tmdb-type');
   const resultsDiv = document.getElementById('upload-tmdb-results');
@@ -603,28 +684,64 @@ function setupTmdbSearch(initialQuery, file = null) {
           if (synopsisInput) synopsisInput.value = overview;
 
           const filenameInput = document.getElementById('meta-final-filename');
+          const isTv = typeSelect?.value === 'tv';
+          const epDetectedInInput = parseEpisode(filenameInput?.value || '');
+          const epDetectedInOrig = parseEpisode(file?.name || '');
+          const isSeriesMode = isTv || (epDetectedInInput.episode > 0 || epDetectedInInput.season > 0) ||
+                               (epDetectedInOrig.episode > 0 || epDetectedInOrig.season > 0);
+
+          // Si es serie, actualizar Sección / Serie con el nombre canónico de la serie
+          const sectionInput = document.getElementById('meta-section');
+          if (sectionInput && isSeriesMode) {
+            sectionInput.value = title;
+          }
+          const seriesSectionInput = document.getElementById('meta-series-section');
+          if (seriesSectionInput) {
+            seriesSectionInput.value = title;
+          }
+
           if (filenameInput) {
             const ext = filenameInput.value.match(/\.([a-zA-Z0-9]{2,5})$/)?.[0] || '.mp4';
-            const isTv = typeSelect?.value === 'tv';
-            const epDetectedInInput = parseEpisode(filenameInput.value);
-            const epDetectedInOrig = parseEpisode(file?.name || '');
             const hasEpTag = (epDetectedInInput.episode > 0 || epDetectedInInput.season > 0) ||
                              (epDetectedInOrig.episode > 0 || epDetectedInOrig.season > 0);
 
-            if (isTv || hasEpTag) {
+            if (isSeriesMode) {
               // Es una serie o episodio: NO destruir temporada/episodio con formato de película
-              // Si ya tiene el episodio en el nombre (ej. 'Legión - 1x02 [720p].mkv'), no tocarlo
               if (!epDetectedInInput.episode && hasEpTag) {
                 const ep = epDetectedInInput.episode ? epDetectedInInput : epDetectedInOrig;
                 const epCode = `${ep.season || 1}x${String(ep.episode).padStart(2, '0')}`;
                 filenameInput.value = `${title} - ${epCode}${ext}`;
               }
             } else {
-              filenameInput.value = year ? `${title} (${year})${ext}` : `${title}${ext}`;
+              // Película: proponer [Título TMDB] ([Año]) [resolución][Dual].ext
+              const originalName = file?.name || filenameInput.value || '';
+              const tagsStr = extractMovieTags(originalName);
+              filenameInput.value = year ? `${title} (${year})${tagsStr}${ext}` : `${title}${tagsStr}${ext}`;
             }
           }
 
           if (queryInput) queryInput.value = title;
+
+          // Recuperar detalles completos de TMDB en segundo plano para reparto, director, etc.
+          const itemType = isTv ? 'tv' : (typeSelect?.value === 'collection' ? 'collection' : 'movie');
+          fetchTmdbFullDetails(itemType, id).then(details => {
+            if (!details) return;
+            if (typeof onDetailsFetched === 'function') {
+              onDetailsFetched(details);
+            }
+            if (details.ageRating) {
+              const ageSelect = document.getElementById('meta-age-rating');
+              if (ageSelect) ageSelect.value = details.ageRating;
+            }
+            if (details.collection?.name) {
+              const secInput = document.getElementById('meta-section');
+              if (secInput && !isSeriesMode && !secInput.value) {
+                secInput.value = details.collection.name;
+              }
+            }
+          }).catch(err => {
+            console.warn('[adminUpload] No se pudieron cargar detalles completos TMDB:', err);
+          });
 
           resultsDiv.style.display = 'none';
         };
@@ -667,7 +784,7 @@ async function populateChannelSelect(selectId, client, preferredCat = 'Película
     }
 
     select.innerHTML = tgChannels.map(c => `
-      <option value="${c.id}" ${c.category === preferredCat ? 'selected' : ''}>${esc(c.title)} (${c.category})</option>
+      <option value="${c.id}" data-macro="${c.macro ? 'true' : 'false'}" data-category="${esc(c.category || '')}" data-group="${esc(c.group || '')}" data-name="${esc(c.name || '')}" ${c.category === preferredCat ? 'selected' : ''}>${esc(c.title)} (${c.category}${c.macro ? ' · Macro' : ''})</option>
     `).join('');
   } catch (err) {
     console.warn('[adminUpload] Error cargando canales', err);
@@ -676,7 +793,23 @@ async function populateChannelSelect(selectId, client, preferredCat = 'Película
 }
 
 /** Ejecuta subidas concurrentes en paralelo */
-async function startConcurrentUploads({ files, seriesName, defaultSeason, tmdbId, rating, ageRating, synopsis, targetChannelId, targetTitle, client, tg }) {
+async function startConcurrentUploads({
+  files,
+  seriesName,
+  defaultSeason,
+  tmdbId,
+  rating,
+  ageRating,
+  synopsis,
+  director = '',
+  writer = '',
+  cast = '',
+  imdbId = '',
+  targetChannelId,
+  targetTitle,
+  client,
+  tg
+}) {
   const concurrency = 2; // 2 subidas simultáneas
   let nextIdx = 0;
 
@@ -685,7 +818,6 @@ async function startConcurrentUploads({ files, seriesName, defaultSeason, tmdbId
     const epInfo = parseEpisodeHelper(file.name, idx + 1);
     const s = epInfo.season || defaultSeason;
     const e = epInfo.episode;
-    const epCode = `T${s}·E${String(e).padStart(2, '0')}`;
     const extMatch = file.name.match(/\.([a-zA-Z0-9]{2,5})$/);
     const ext = extMatch ? `.${extMatch[1]}` : '.mp4';
     const finalFilename = `${seriesName} - ${s}x${String(e).padStart(2, '0')}${ext}`;
@@ -693,11 +825,17 @@ async function startConcurrentUploads({ files, seriesName, defaultSeason, tmdbId
 
     const caption = buildStandardCaption({
       fileName: finalFilename,
+      season: s,
+      episode: e,
+      section: seriesName,
       tmdbId,
+      imdbId,
+      director,
+      writer,
+      cast,
       rating,
       ageRating,
       synopsis,
-      section: epCode,
     });
 
     const taskId = startUploadTask(`Subiendo: ${finalFilename}`, 'En cola (esperando turno)…', 0);
@@ -732,10 +870,6 @@ async function startConcurrentUploads({ files, seriesName, defaultSeason, tmdbId
   await Promise.allSettled(workers);
 }
 
-/**
- * Inicia la subida de un vídeo a Telegram en segundo plano.
- * Usa workers: 1 (como en TGComic) para máxima velocidad de arranque y evitar que se quede en 'Preparando subida'.
- */
 /**
  * Sube archivos a Telegram en bloques de 512 KB directamente desde el objeto File/Blob.
  * Evita el desbordamiento de memoria y el error "TypeError: Failed to fetch"
