@@ -97,6 +97,7 @@ export function showEpisodeIdentificationModal({
       fileName: updatedFileName,
       season,
       episode,
+      episodeTitle: customTitle || existingCaption.episodeTitle || file.episodeTitle || '',
       section: existingCaption.section || file.section || title?.origen?.seccion || null,
       tmdbId: existingCaption.tmdbId || file.tmdbId || null,
       imdbId: existingCaption.imdbId || file.imdbId || null,
@@ -155,11 +156,13 @@ export function showEpisodeIdentificationModal({
     file.fileName = updatedFileName;
     file.episodeOverride = { season, episode, name: customTitle || null, updated_at: Date.now() };
     if (customTitle) {
+      file.episodeTitle = customTitle;
       file.metadata = { ...(file.metadata || {}), name: customTitle };
     } else if (changed && file.metadata?.name) {
       delete file.metadata.name;
       delete file.metadata.overview;
       delete file.metadata.air_date;
+      file.episodeTitle = null;
     }
 
     // 2. Persistir también el override/cache local.

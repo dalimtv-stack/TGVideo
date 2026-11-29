@@ -1,7 +1,8 @@
 // src/ui/metadataModal.js
 import { Api } from 'telegram';
 import { modal } from './settings.js';
-import { extractTitleAndYear, searchTmdbManual, setManualMetadata, clearManualMetadata, enrichTitle, fetchTmdbFullDetails } from '../metadata/tmdb.js';
+import { extractTitleAndYear, searchTmdbManual, setManualMetadata, clearManualMetadata, enrichTitle, fetchTmdbFullDetails, fetchSeasonEpisodes } from '../metadata/tmdb.js';
+import { bulkEditMessageCaptions } from '../library/telegramCaptions.js';
 import { buildStandardCaption, parseCaption } from '../library/parse.js';
 import { loadPoster } from '../metadata/posterCache.js';
 import { fetchFanartBest, parseFanartMovieId, isFanartCollectionUrl } from '../metadata/fanart.js';
@@ -255,8 +256,36 @@ export function showMetadataModal(title, onUpdated, { client, peerOf, profile, s
           title.nombre = chosenName;
           title._origImages = {};
 
-          // Solo si NO es una saga/colección asignamos los metadatos y el tmdbId a cada archivo
-          if (title.archivos && !isCollection) {
+          const isTv = selected.type === "tv" || title.tipo === "serie";
+          let episodesBySeason = new Map();
+          if (isTv && selected.id && Array.isArray(title.archivos)) {
+            const seasons = [...new Set(title.archivos.map(f => Number(f.season) || 1))];
+            await Promise.all(seasons.map(async (sNum) => {
+              try {
+                const eps = await fetchSeasonEpisodes(selected.id, sNum);
+                episodesBySeason.set(sNum, eps || []);
+              } catch (_) {
+                episodesBySeason.set(sNum, []);
+              }
+            }));
+            for (const f of title.archivos) {
+              const s = Number(f.season) || 1;
+              const epList = episodesBySeason.get(s) || [];
+              const epMeta = epList.find(x => x.episode_number === f.episode);
+              const epTitle = epMeta?.name || f.episodeTitle;
+              const epSynopsis = epMeta?.overview || (f.synopsis && f.synopsis !== selected.overview ? f.synopsis : "");
+              f.metadata = {
+                ...(f.metadata || {}),
+                name: epTitle || f.metadata?.name,
+                overview: epSynopsis || "",
+                air_date: epMeta?.air_date || f.metadata?.air_date,
+                still_path: epMeta?.still_path || f.metadata?.still_path,
+              };
+              if (epTitle) f.episodeTitle = epTitle;
+              if (epSynopsis) f.synopsis = epSynopsis;
+              f.tmdbId = selected.id;
+            }
+          } else if (title.archivos && !isCollection) {
             for (const f of title.archivos) {
               f.metadata = selected;
               f.tmdbId = selected.id;
@@ -279,7 +308,7 @@ export function showMetadataModal(title, onUpdated, { client, peerOf, profile, s
             const titleIdExt = titleIdRaw ? `ext-${titleIdRaw}` : "";
             const keysToOverride = new Set([titleIdStr, titleIdRaw, titleIdExt].filter(Boolean));
 
-            if (!isCollection) {
+            if (!isCollection && !isTv) {
               (title.archivos || []).forEach(f => {
                 if (f.key) keysToOverride.add(String(f.key));
                 if (f.messageId) {
@@ -405,61 +434,75 @@ export function showMetadataModal(title, onUpdated, { client, peerOf, profile, s
           try { onUpdated?.(selected); } catch (e) { console.warn('[metadataModal] onUpdated error', e); }
           close();
 
-          // Edición del caption en Telegram en segundo plano
+          // Edición del caption en Telegram en segundo plano con control de floodwait y episodios
           (async () => {
+            if (!client) return;
+            try {
+              const files = title.archivos || [];
+              const items = [];
 
-            if (client && peerOf) {
-              try {
-                const ch = title.channel || title.archivos?.[0]?.channel;
-                if (ch?.id && ch?.hash) {
-                  const peer = peerOf(ch);
-                  const files = title.archivos || [];
-                  for (const file of files) {
-                    if (!file.messageId) continue;
-                    try {
-                      // Si el caption original contenía "Nombre de archivo: ", respetarlo estrictamente ya que Telegram trunca nombres largos
-                      const existingCap = parseCaption(file.rawCaption || file.caption || '');
-                      const preservedFileName = existingCap.fileName || file.captionFileName || file.fileName || file.label;
+              for (const file of files) {
+                if (!file.messageId) continue;
+                const existingCap = parseCaption(file.rawCaption || file.caption || '');
+                const preservedFileName = existingCap.fileName || file.captionFileName || file.fileName || file.label;
 
-                      const fileTmdbId = isCollection
-                        ? (file.tmdbId || existingCap.tmdbId || null)
-                        : selected.id;
+                if (isTv) {
+                  const s = Number(file.season) || Number(existingCap.season) || 1;
+                  const e = Number.isInteger(file.episode) ? file.episode : (Number.isInteger(existingCap.episode) ? existingCap.episode : null);
+                  const epList = episodesBySeason.get(s) || [];
+                  const epMeta = epList.find(x => x.episode_number === e);
+                  const epTitle = epMeta?.name || file.episodeTitle || existingCap.episodeTitle || "";
+                  const epSynopsis = epMeta?.overview || (existingCap.synopsis && existingCap.synopsis !== selected.overview ? existingCap.synopsis : "") || "";
 
-                      const newCap = buildStandardCaption({
-                        fileName: preservedFileName,
-                        section: getSagaCaptionSection(title, file, selected, existingCap),
-                        tmdbId: fileTmdbId,
-                        imdbId: isCollection ? (file.imdbId || existingCap.imdbId || '') : (selected.imdbId || existingCap.imdbId || ''),
-                        director: selected.director || existingCap.director || '',
-                        writer: selected.writer || existingCap.writer || '',
-                        cast: selected.cast || existingCap.cast || '',
-                        rating: selected.rating || existingCap.rating || '',
-                        ageRating: selected.ageRating || existingCap.ageRating || '',
-                        synopsis: selected.overview || existingCap.synopsis || '',
-                      });
+                  const finalCaption = buildStandardCaption({
+                    fileName: preservedFileName,
+                    season: s,
+                    episode: e,
+                    episodeTitle: epTitle,
+                    section: selected.name || existingCap.section || title.nombre,
+                    tmdbId: selected.id,
+                    imdbId: selected.imdbId || existingCap.imdbId || "",
+                    director: selected.director || existingCap.director || "",
+                    writer: selected.writer || existingCap.writer || "",
+                    cast: selected.cast || existingCap.cast || "",
+                    rating: selected.rating || existingCap.rating || "",
+                    ageRating: selected.ageRating || existingCap.ageRating || "",
+                    synopsis: epSynopsis,
+                  });
+                  items.push({ file, finalCaption });
+                } else {
+                  const fileTmdbId = isCollection
+                    ? (file.tmdbId || existingCap.tmdbId || null)
+                    : selected.id;
 
-                      // EditMessage al estilo TGComic con Api.messages.EditMessage
-                      await client.invoke(new Api.messages.EditMessage({
-                        peer,
-                        id: Number(file.messageId),
-                        message: String(newCap || ''),
-                      }));
-
-                      file.caption = newCap;
-                      file.rawCaption = newCap;
-                      file.captionFileName = preservedFileName;
-                      if (!file.synopsis) file.synopsis = selected.overview || null;
-                    } catch (mErr) {
-                      const em = String(mErr?.errorMessage || mErr?.message || mErr || '');
-                      if (!/MESSAGE_NOT_MODIFIED/i.test(em)) {
-                        console.warn('[metadataModal] Error al editar mensaje:', file.messageId, mErr);
-                      }
-                    }
-                  }
+                  const finalCaption = buildStandardCaption({
+                    fileName: preservedFileName,
+                    section: getSagaCaptionSection(title, file, selected, existingCap),
+                    tmdbId: fileTmdbId,
+                    imdbId: isCollection ? (file.imdbId || existingCap.imdbId || "") : (selected.imdbId || existingCap.imdbId || ""),
+                    director: selected.director || existingCap.director || "",
+                    writer: selected.writer || existingCap.writer || "",
+                    cast: selected.cast || existingCap.cast || "",
+                    rating: selected.rating || existingCap.rating || "",
+                    ageRating: selected.ageRating || existingCap.ageRating || "",
+                    synopsis: selected.overview || existingCap.synopsis || "",
+                  });
+                  items.push({ file, finalCaption });
                 }
-              } catch (tgErr) {
-                console.warn('[metadataModal] Error actualizando caption en Telegram:', tgErr);
               }
+
+              if (items.length > 0) {
+                await bulkEditMessageCaptions({
+                  client,
+                  tg: { peerOf },
+                  title,
+                  items,
+                  taskTitle: `Captions de ${selected.name || selected.title || title.nombre}`,
+                  delayMs: 1800,
+                });
+              }
+            } catch (tgErr) {
+              console.warn('[metadataModal] Error actualizando captions en Telegram:', tgErr);
             }
           })().catch(e => console.warn('[metadataModal] Error en guardado en segundo plano:', e));
         };

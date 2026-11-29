@@ -201,9 +201,13 @@ export function showEditCaptionModal({
     const cast = cap.cast || title.metadata?.cast || '';
     const rating = cap.rating || title.metadata?.rating || title.metadata?.vote_average || '';
     const ageRating = cap.ageRating || title.metadata?.ageRating || '';
-    const synopsis = cap.synopsis || f?.synopsis || title.metadata?.overview || '';
+    const synopsis = cap.synopsis || (isSeries ? (f?.synopsis && f.synopsis !== title.metadata?.overview ? f.synopsis : '') : (f?.synopsis || title.metadata?.overview || ''));
+    const episodeTitle = isSeries ? (cap.episodeTitle || f?.episodeTitle || f?.metadata?.name || '') : '';
     const rawText = f?.rawCaption || f?.caption || buildStandardCaption({
       fileName,
+      season: isSeries ? (f?.season ?? cap.season) : undefined,
+      episode: isSeries ? (f?.episode ?? cap.episode) : undefined,
+      episodeTitle,
       section,
       tmdbId,
       imdbId,
@@ -215,7 +219,7 @@ export function showEditCaptionModal({
       synopsis,
     });
 
-    return { fileName, section, tmdbId, imdbId, director, writer, cast, rating, ageRating, synopsis, rawText };
+    return { fileName, section, tmdbId, imdbId, director, writer, cast, rating, ageRating, synopsis, episodeTitle, rawText };
   };
 
   let formValues = getInitialValues(currentSelectedFile, isCommonMode);
@@ -297,6 +301,13 @@ export function showEditCaptionModal({
             <label style="font-size: 0.78rem; font-weight: 600; color: #94a3b8;">Casting / Reparto:</label>
             <input type="text" id="cap-input-cast" data-focusable value="${esc(formValues.cast)}" placeholder="Separados por comas" style="padding: 0.5rem 0.7rem; background: #11141a; border: 1px solid rgba(255,255,255,0.15); border-radius: 5px; color: #fff; font-size: 0.85rem;">
           </div>
+
+          ${isSeries ? `
+            <div id="edit-cap-row-episodetitle" style="display: flex; flex-direction: column; gap: 0.25rem;">
+              <label style="font-size: 0.78rem; font-weight: 600; color: #94a3b8;">Título del episodio:</label>
+              <input type="text" id="cap-input-episodetitle" data-focusable value="${esc(formValues.episodeTitle || '')}" placeholder="Ej: Piloto" style="padding: 0.5rem 0.7rem; background: #11141a; border: 1px solid rgba(255,255,255,0.15); border-radius: 5px; color: #fff; font-size: 0.85rem;">
+            </div>
+          ` : ''}
 
           <div style="display: flex; gap: 0.6rem; flex-wrap: wrap;">
             <div style="flex: 1; min-width: 120px; display: flex; flex-direction: column; gap: 0.25rem;">
@@ -756,6 +767,10 @@ export function showEditCaptionModal({
             if (parsed.tmdbId) file.tmdbId = parsed.tmdbId;
             if (parsed.imdbId) file.imdbId = parsed.imdbId;
             if (parsed.synopsis) file.synopsis = parsed.synopsis;
+            if (parsed.episodeTitle) {
+              file.episodeTitle = parsed.episodeTitle;
+              file.metadata = { ...(file.metadata || {}), name: parsed.episodeTitle };
+            }
 
             successCount++;
             fileSaved = true;

@@ -434,10 +434,11 @@ export function renderExternalsView({
 
       document.body.appendChild(menu);
 
-      // Posicionar menú dentro del viewport
+      // Posicionar menú dentro del viewport (con soporte táctil y fallback)
       const rect = menu.getBoundingClientRect();
-      let left = e.clientX;
-      let top = e.clientY;
+      const bRect = banner.getBoundingClientRect();
+      let left = (typeof e.clientX === 'number' && e.clientX > 0) ? e.clientX : bRect.left + bRect.width / 2;
+      let top = (typeof e.clientY === 'number' && e.clientY > 0) ? e.clientY : bRect.top + bRect.height / 2;
       if (left + rect.width > window.innerWidth) left = window.innerWidth - rect.width - 10;
       if (top + rect.height > window.innerHeight) top = window.innerHeight - rect.height - 10;
       menu.style.left = `${Math.max(10, left)}px`;

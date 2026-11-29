@@ -1283,13 +1283,10 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
         let updated = false;
         for (const f of currentFiles) {
           const ep = episodes.find(e => e.episode_number === f.episode);
-          if (ep && (ep.name || ep.air_date)) {
-            f.metadata = {
-              ...(f.metadata || {}),
-              name: ep.name || f.metadata?.name,
-              overview: ep.overview || f.metadata?.overview,
-              air_date: ep.air_date || f.metadata?.air_date
-            };
+          if (ep) {
+            f.metadata = { ...(f.metadata || {}), name: ep.name || f.metadata?.name || f.episodeTitle, overview: ep.overview || '', air_date: ep.air_date || f.metadata?.air_date, still_path: ep.still_path || f.metadata?.still_path };
+            if (ep.name) f.episodeTitle = ep.name;
+            if (ep.overview) f.synopsis = ep.overview;
             updated = true;
           }
         }

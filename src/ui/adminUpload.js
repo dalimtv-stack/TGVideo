@@ -4,7 +4,7 @@ import { Api, helpers } from 'telegram';
 import { loadLibrary } from '../library/channels.js';
 import { buildStandardCaption, prettyName, parseEpisode } from '../library/parse.js';
 import { seriesNameFromFile } from '../library/titles.js';
-import { fetchTmdbFullDetails } from '../metadata/tmdb.js';
+import { fetchTmdbFullDetails, fetchSeasonEpisodes } from '../metadata/tmdb.js';
 import { searchTmdbManual, cleanSearchName, extractTitleAndYear, parseTmdbId } from '../metadata/tmdb.js';
 import { createKV } from '../core/kv.js';
 import {
@@ -397,8 +397,31 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
     input?.click();
   });
 
-  setupTmdbSearch(cleanName, file, (details) => {
+  setupTmdbSearch(cleanName, file, async (details) => {
     Object.assign(currentTmdbExtra, details);
+    const typeSelect = document.getElementById('upload-tmdb-type');
+    const isTv = typeSelect?.value === 'tv';
+    if (isTv && details?.id) {
+      const epVal = document.getElementById('meta-episode')?.value?.trim() || '';
+      const finalFilename = document.getElementById('meta-final-filename')?.value?.trim() || file.name;
+      const epParsed = parseEpisode(epVal) || parseEpisode(finalFilename) || parseEpisode(file.name);
+      const sNum = (epParsed && epParsed.season > 0) ? epParsed.season : 1;
+      const eNum = (epParsed && epParsed.episode > 0) ? epParsed.episode : null;
+      if (eNum !== null) {
+        try {
+          const eps = await fetchSeasonEpisodes(details.id, sNum);
+          const epData = eps?.find(x => x.episode_number === eNum);
+          if (epData) {
+            currentTmdbExtra.episodeTitle = epData.name || '';
+            currentTmdbExtra.episodeOverview = epData.overview || '';
+            const synInput = document.getElementById('meta-synopsis');
+            if (synInput && epData.overview) {
+              synInput.value = epData.overview;
+            }
+          }
+        } catch (_) {}
+      }
+    }
   });
 
   await populateChannelSelect('upload-target-channel', client, isEp ? 'Series' : 'Películas');
@@ -448,10 +471,16 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
       section = document.getElementById('upload-tmdb-query')?.value?.trim() || seriesNameFromFile(finalFilename) || seriesNameFromFile(file.name) || cleanName;
     }
 
+    const isTvOrEp = isTv || isEp || season !== null;
+    const epSynopsisVal = isTvOrEp
+      ? (document.getElementById('meta-synopsis')?.value?.trim() || currentTmdbExtra.episodeOverview || '')
+      : (document.getElementById('meta-synopsis')?.value?.trim() || currentTmdbExtra.overview || '');
+
     const caption = buildStandardCaption({
       fileName: finalFilename,
       season,
       episode,
+      episodeTitle: isTvOrEp ? (currentTmdbExtra.episodeTitle || '') : '',
       section: section || '',
       tmdbId: document.getElementById('meta-tmdb-id')?.value?.trim() || currentTmdbExtra.id || '',
       imdbId: currentTmdbExtra.imdbId || '',
@@ -460,7 +489,7 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
       cast: currentTmdbExtra.cast || '',
       rating: document.getElementById('meta-rating')?.value?.trim() || (currentTmdbExtra.rating ? String(currentTmdbExtra.rating) : ''),
       ageRating: document.getElementById('meta-age-rating')?.value || currentTmdbExtra.ageRating || '',
-      synopsis: document.getElementById('meta-synopsis')?.value?.trim() || currentTmdbExtra.overview || '',
+      synopsis: epSynopsisVal,
     });
 
     const mediaType = document.getElementById('upload-media-type')?.value || (isVideoFile(file, finalFilename) ? 'video' : 'document');
@@ -607,7 +636,7 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
 
   await populateChannelSelect('upload-target-channel', client, 'Series');
 
-  document.getElementById('btn-start-multi-upload')?.addEventListener('click', () => {
+  document.getElementById('btn-start-multi-upload')?.addEventListener('click', async () => {
     const targetSelect = document.getElementById('upload-target-channel');
     const targetChannelId = targetSelect?.value;
     const targetTitle = targetSelect?.selectedOptions?.[0]?.text || 'tgstorage';
@@ -628,6 +657,19 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
 
     alert(`Se ha iniciado la subida de ${files.length} archivos en segundo plano con control de concurrencia.\nPuedes seguir navegando mientras se procesan.`);
 
+    let episodesBySeason = new Map();
+    if (tmdbId) {
+      const distinctSeasons = [...new Set(files.map((f, idx) => parseEpisodeHelper(f.name, idx + 1).season || defaultSeason))];
+      await Promise.all(distinctSeasons.map(async (sNum) => {
+        try {
+          const eps = await fetchSeasonEpisodes(tmdbId, sNum);
+          episodesBySeason.set(sNum, eps || []);
+        } catch (_) {
+          episodesBySeason.set(sNum, []);
+        }
+      }));
+    }
+
     // Subida concurrente en paralelo (máx 2 tareas simultáneas para proteger Telegram y memoria)
     startConcurrentUploads({
       files,
@@ -637,6 +679,7 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
       rating,
       ageRating,
       synopsis,
+      episodesBySeason,
       director: currentTmdbExtra.director || '',
       writer: currentTmdbExtra.writer || '',
       cast: currentTmdbExtra.cast || '',
@@ -840,6 +883,7 @@ async function startConcurrentUploads({
   rating,
   ageRating,
   synopsis,
+  episodesBySeason,
   director = '',
   writer = '',
   cast = '',
@@ -863,10 +907,16 @@ async function startConcurrentUploads({
     const finalFilename = `${seriesName} - ${s}x${String(e).padStart(2, '0')}${ext}`;
     const isMp4 = isMp4File(file, finalFilename);
 
+    const seasonEps = episodesBySeason?.get?.(s) || [];
+    const epData = seasonEps.find(x => x.episode_number === e);
+    const epTitle = epData?.name || '';
+    const epOverview = epData?.overview || '';
+
     const caption = buildStandardCaption({
       fileName: finalFilename,
       season: s,
       episode: e,
+      episodeTitle: epTitle,
       section: seriesName,
       tmdbId,
       imdbId,
@@ -875,7 +925,7 @@ async function startConcurrentUploads({
       cast,
       rating,
       ageRating,
-      synopsis,
+      synopsis: epOverview || '',
     });
 
     const isVid = isVideoFile(file, finalFilename);

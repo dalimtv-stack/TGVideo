@@ -554,6 +554,10 @@ export function showContextMenuForElement(sourceEl, coords = null) {
       border-radius: 8px;
       box-shadow: 0 10px 25px rgba(0,0,0,0.7);
       min-width: 250px;
+      max-width: min(90vw, 360px);
+      max-height: calc(100vh - 24px);
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
       padding: 0.4rem 0;
       font-family: inherit;
       color: #fff;
@@ -1083,11 +1087,148 @@ export function initContextMenu(config) {
   if (contextMenuInitialized) return;
   contextMenuInitialized = true;
 
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let longPressTarget = null;
+  let longPressTimer = null;
+  let isLongPressTriggered = false;
+  let suppressNextClick = false;
+  let suppressClickTimer = null;
+  let lastMenuTriggeredAt = 0;
+
+  const LONG_PRESS_DURATION = 500; // ms requeridos de pulsación sostenida
+  const MOVE_TOLERANCE = 10; // px de desplazamiento para no bloquear scroll
+
+  function getContextMenuCandidate(el) {
+    if (!el || typeof el.closest !== 'function') return null;
+    const banner = el.closest('.ext-channel-banner');
+    if (banner) return { type: 'banner', element: banner };
+
+    const standard = el.closest('.ep, .lib-card, .carousel-item, .admin-video-row, .detail');
+    if (standard) return { type: 'standard', element: standard };
+
+    const detailEl = document.querySelector('.detail');
+    if (detailEl && detailEl.offsetParent && (detailEl.contains(el) || el === detailEl)) {
+      return { type: 'standard', element: detailEl };
+    }
+    return null;
+  }
+
+  // Interceptar clicks en fase de captura para no abrir películas/episodios al soltar la pulsación larga
   document.addEventListener('click', (e) => {
+    if (suppressNextClick) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      suppressNextClick = false;
+      if (suppressClickTimer) {
+        clearTimeout(suppressClickTimer);
+        suppressClickTimer = null;
+      }
+      return;
+    }
+
     if (activeMenuEl && !activeMenuEl.contains(e.target)) {
       removeActiveMenu();
     }
-  });
+    const bannerMenu = document.getElementById('banner-context-menu');
+    if (bannerMenu && !bannerMenu.contains(e.target)) {
+      bannerMenu.remove();
+    }
+  }, true);
+
+  // Soporte de pulsación larga en iPhone y dispositivos táctiles
+  document.addEventListener('touchstart', (e) => {
+    const bannerMenu = document.getElementById('banner-context-menu');
+    const wasMenuOpen = (activeMenuEl && !activeMenuEl.contains(e.target)) || (bannerMenu && !bannerMenu.contains(e.target));
+    if (wasMenuOpen) {
+      removeActiveMenu();
+      if (bannerMenu) bannerMenu.remove();
+      suppressNextClick = true;
+      if (suppressClickTimer) clearTimeout(suppressClickTimer);
+      suppressClickTimer = setTimeout(() => { suppressNextClick = false; }, 400);
+      return;
+    }
+
+    if (e.touches.length !== 1) {
+      if (longPressTimer) {
+        clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+      return;
+    }
+
+    const candidate = getContextMenuCandidate(e.target);
+    if (!candidate) return;
+
+    touchStartX = e.touches[0].clientX;
+    touchStartY = e.touches[0].clientY;
+    longPressTarget = candidate;
+    isLongPressTriggered = false;
+
+    if (longPressTimer) clearTimeout(longPressTimer);
+    longPressTimer = setTimeout(() => {
+      longPressTimer = null;
+      isLongPressTriggered = true;
+      suppressNextClick = true;
+      lastMenuTriggeredAt = Date.now();
+
+      try {
+        if (typeof navigator !== 'undefined' && navigator.vibrate) {
+          navigator.vibrate(40);
+        }
+      } catch (_) {}
+
+      const coords = { clientX: touchStartX, clientY: touchStartY };
+
+      if (longPressTarget.type === 'banner') {
+        longPressTarget.element.dispatchEvent(new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: coords.clientX,
+          clientY: coords.clientY,
+        }));
+      } else {
+        showContextMenuForElement(longPressTarget.element, coords);
+      }
+    }, LONG_PRESS_DURATION);
+  }, { passive: true });
+
+  document.addEventListener('touchmove', (e) => {
+    if (!longPressTimer) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    const dx = touch.clientX - touchStartX;
+    const dy = touch.clientY - touchStartY;
+    if (Math.hypot(dx, dy) > MOVE_TOLERANCE) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+  }, { passive: true });
+
+  document.addEventListener('touchend', (e) => {
+    if (longPressTimer) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+    if (isLongPressTriggered) {
+      e.preventDefault();
+      e.stopPropagation();
+      isLongPressTriggered = false;
+      if (suppressClickTimer) clearTimeout(suppressClickTimer);
+      suppressClickTimer = setTimeout(() => {
+        suppressNextClick = false;
+      }, 500);
+    }
+  }, { passive: false });
+
+  document.addEventListener('touchcancel', () => {
+    if (longPressTimer) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+    isLongPressTriggered = false;
+  }, { passive: true });
 
   window.addEventListener('blur', () => removeActiveMenu());
   window.addEventListener('resize', () => removeActiveMenu());
@@ -1125,6 +1266,11 @@ export function initContextMenu(config) {
   });
 
   document.addEventListener('contextmenu', (e) => {
+    if (Date.now() - lastMenuTriggeredAt < 450) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     const handled = showContextMenuForElement(e.target, { clientX: e.clientX, clientY: e.clientY });
     if (handled) {
       e.preventDefault();

@@ -1164,6 +1164,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
             fileName: curFilename,
             season: isCurEpSeries ? sNum : null,
             episode: isCurEpSeries ? eNum : null,
+            episodeTitle: isCurEpSeries ? (curFile.episodeTitle || curFile.metadata?.name || cap.episodeTitle || '') : '',
             section: targetSection,
             tmdbId: fileMeta?.id || (isCurEpSeries ? effectiveTmdbId : '') || curFile.tmdbId || cap.tmdbId || '',
             imdbId: fileMeta?.imdbId || fileMeta?.imdb_id || curFile.imdbId || cap.imdbId || '',
@@ -1172,7 +1173,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
             cast: fileMeta?.cast || cap.cast || '',
             rating: fileMeta?.rating || fileMeta?.vote_average || cap.rating || '',
             ageRating: fileMeta?.ageRating || cap.ageRating || '',
-            synopsis: curFile.synopsis || fileMeta?.overview || fileMeta?.synopsis || cap.synopsis || '',
+            synopsis: curFile.synopsis || (isCurEpSeries ? (fileMeta?.overview && fileMeta.overview !== seriesMeta?.overview ? fileMeta.overview : '') : fileMeta?.overview) || cap.synopsis || '',
           });
 
           let sentMsg = null;
@@ -1312,6 +1313,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
           fileName: filename,
           season: isSingleSeries ? sSingle : null,
           episode: isSingleSeries ? eSingle : null,
+          episodeTitle: isSingleSeries ? (curTargetFile.episodeTitle || curTargetFile.metadata?.name || cap.episodeTitle || '') : '',
           section: singleSection,
           tmdbId: meta?.id || effectiveTmdbId || cap.tmdbId || '',
           imdbId: meta?.imdbId || meta?.imdb_id || effectiveTitle?.imdbId || cap.imdbId || '',
@@ -1320,7 +1322,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
           cast: meta?.cast || cap.cast || '',
           rating: meta?.rating || meta?.vote_average || cap.rating || '',
           ageRating: meta?.ageRating || cap.ageRating || '',
-          synopsis: meta?.overview || meta?.synopsis || file.synopsis || cap.synopsis || '',
+          synopsis: isSingleSeries ? (curTargetFile.synopsis || cap.synopsis || '') : (meta?.overview || meta?.synopsis || file.synopsis || cap.synopsis || ''),
         });
 
         setProgressBar(bar, {
