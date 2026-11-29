@@ -1067,6 +1067,38 @@ export async function enrichTitles(titles, { signal, onUpdate, onProgress } = {}
             }
           }
         }
+        // Enriquecer episodios de series con nombres y sinopsis oficiales de TMDB
+        if (title.tipo === "serie" && (title.metadata?.id || title.tmdbId) && Array.isArray(title.archivos)) {
+          const sNums = [...new Set(title.archivos.map(f => Number(f.season) || 1))];
+          for (const sNum of sNums) {
+            if (signal?.aborted) break;
+            try {
+              const epList = await fetchSeasonEpisodes(title.metadata?.id || title.tmdbId, sNum, signal);
+              if (Array.isArray(epList) && epList.length > 0) {
+                let anyUpdated = false;
+                for (const f of title.archivos) {
+                  const s = Number(f.season) || 1;
+                  if (s === sNum) {
+                    const ep = epList.find(e => e.episode_number === f.episode);
+                    if (ep) {
+                      f.metadata = {
+                        ...(f.metadata || {}),
+                        name: ep.name || f.metadata?.name || f.episodeTitle,
+                        overview: ep.overview || (f.metadata?.overview && f.metadata.overview !== title.metadata?.overview ? f.metadata.overview : ""),
+                        air_date: ep.air_date || f.metadata?.air_date,
+                        still_path: ep.still_path || f.metadata?.still_path,
+                      };
+                      if (ep.name) f.episodeTitle = ep.name;
+                      if (ep.overview) f.synopsis = ep.overview;
+                      anyUpdated = true;
+                    }
+                  }
+                }
+                if (anyUpdated) onUpdate?.(title);
+              }
+            } catch (_) {}
+          }
+        }
       } catch (error) { if (error.name !== "AbortError") console.warn("[tmdb]", error.message); }
       finally {
         done++;
