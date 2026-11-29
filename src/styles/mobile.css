@@ -42,5 +42,24 @@
   }
 }
 
+/* ===== Soporte Táctil e Interacción iPhone / Móvil ===== */
+/* Prevenir menú emergente de selección o lupa de iOS Safari al dejar pulsado */
+.lib-card,
+.carousel-item,
+.ep,
+.ext-channel-banner,
+.admin-video-row {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
 
-
+/* Evitar que iOS abra el diálogo 'Guardar imagen' al mantener pulsada una portada */
+.lib-card img,
+.lib-card-poster img,
+.carousel-item img,
+.ext-channel-banner img,
+.detail img {
+  -webkit-touch-callout: none;
+  pointer-events: none;
+}
