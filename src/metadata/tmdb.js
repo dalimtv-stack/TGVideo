@@ -2,6 +2,7 @@
 import { createKV } from "../core/kv.js";
 import { getTmdbKey } from "../settings/global.js";
 import { getOverride, getOverrideByTmdbId, setOverride, removeOverride } from "./overrides.js";
+import { isSeriesSynopsis, isGenericEpisodeTitle } from "../library/parse.js";
 const kv = createKV();
 const API = "https://api.themoviedb.org/3";
 const IMAGE = "https://image.tmdb.org/t/p/";
@@ -1081,15 +1082,19 @@ export async function enrichTitles(titles, { signal, onUpdate, onProgress } = {}
                   if (s === sNum) {
                     const ep = epList.find(e => e.episode_number === f.episode);
                     if (ep) {
+                      const isGenName = isGenericEpisodeTitle(f.metadata?.name) || (title.metadata?.name && f.metadata?.name && f.metadata.name.trim().toLowerCase() === title.metadata.name.trim().toLowerCase());
+                      const epName = ep.name || (!isGenName ? f.metadata?.name : "") || (!isGenericEpisodeTitle(f.episodeTitle) ? f.episodeTitle : "");
+                      const cleanedCurrentOverview = (f.metadata?.overview && !isSeriesSynopsis(f.metadata.overview, title.metadata?.overview)) ? f.metadata.overview : ((f.synopsis && !isSeriesSynopsis(f.synopsis, title.metadata?.overview)) ? f.synopsis : "");
+                      const epOverview = ep.overview || cleanedCurrentOverview || "";
                       f.metadata = {
                         ...(f.metadata || {}),
-                        name: ep.name || f.metadata?.name || f.episodeTitle,
-                        overview: ep.overview || (f.metadata?.overview && f.metadata.overview !== title.metadata?.overview ? f.metadata.overview : ""),
+                        name: epName,
+                        overview: epOverview,
                         air_date: ep.air_date || f.metadata?.air_date,
                         still_path: ep.still_path || f.metadata?.still_path,
                       };
-                      if (ep.name) f.episodeTitle = ep.name;
-                      if (ep.overview) f.synopsis = ep.overview;
+                      if (epName) f.episodeTitle = epName;
+                      f.synopsis = epOverview;
                       anyUpdated = true;
                     }
                   }
@@ -1112,11 +1117,44 @@ const seasonCache = new Map();
 
 export async function fetchSeasonEpisodes(tvId, seasonNumber = 1, signal) {
   if (!tvId) return [];
-  const key = `${tvId}_s${seasonNumber}`;
+  const sNum = Math.max(0, Number(seasonNumber) || 1);
+  const key = `${tvId}_s${sNum}`;
   if (seasonCache.has(key)) return seasonCache.get(key);
   try {
-    const data = await request(`/tv/${tvId}/season/${seasonNumber}`, {}, signal);
-    const list = data.episodes || [];
+    const dataEs = await request(`/tv/${tvId}/season/${sNum}`, { language: "es-ES" }, signal);
+    let list = Array.isArray(dataEs?.episodes) ? dataEs.episodes : [];
+
+    const isGen = (name, epNum) => {
+      if (!name) return true;
+      const t = String(name).trim();
+      return /^(?:episodio|cap[ií]tulo|ep|episode|chapter)\s*\d*$/i.test(t) || t === `Episode ${epNum}`;
+    };
+
+    const hasMissingData = list.length === 0 || list.some(ep => isGen(ep.name, ep.episode_number) || !ep.overview);
+
+    if (hasMissingData) {
+      try {
+        const dataEn = await request(`/tv/${tvId}/season/${sNum}`, { language: "en-US" }, signal);
+        const listEn = Array.isArray(dataEn?.episodes) ? dataEn.episodes : [];
+
+        if (list.length === 0) {
+          list = listEn;
+        } else if (listEn.length > 0) {
+          list = list.map(ep => {
+            const epEn = listEn.find(e => e.episode_number === ep.episode_number);
+            if (!epEn) return ep;
+            const useEnName = isGen(ep.name, ep.episode_number) && epEn.name && !isGen(epEn.name, epEn.episode_number);
+            const useEnOverview = !ep.overview && !!epEn.overview;
+            return {
+              ...ep,
+              name: useEnName ? epEn.name : (ep.name || epEn.name || ""),
+              overview: useEnOverview ? epEn.overview : (ep.overview || ""),
+            };
+          });
+        }
+      } catch (_) {}
+    }
+
     seasonCache.set(key, list);
     return list;
   } catch (e) {
