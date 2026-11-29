@@ -28,6 +28,21 @@ function formatBytes(bytes) {
   return `${(n / 1024 ** 3).toFixed(2)} GB`;
 }
 
+const isVideoFilename = (name = '') => /\.(mp4|m4v|mkv|webm|mov|avi|ts|m2ts|wmv|flv)$/i.test(String(name));
+
+function buildVideoAttributes(fileName) {
+  const attrs = [new Api.DocumentAttributeFilename({ fileName })];
+  if (isVideoFilename(fileName)) {
+    attrs.unshift(new Api.DocumentAttributeVideo({
+      duration: 0,
+      w: 1280,
+      h: 720,
+      supportsStreaming: true,
+    }));
+  }
+  return attrs;
+}
+
 export function isGenericSeriesName(str) {
   if (!str) return true;
   const s = String(str).trim();
@@ -1190,8 +1205,9 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
                   sentMsg = await client.sendFile(targetPeer, {
                     file: upload,
                     caption: epCaption,
-                    forceDocument: !curFilename.toLowerCase().endsWith('.mp4'),
-                    attributes: [new Api.DocumentAttributeFilename({ fileName: curFilename })],
+                    forceDocument: !isVideoFilename(curFilename),
+                    supportsStreaming: isVideoFilename(curFilename),
+                    attributes: buildVideoAttributes(curFilename),
                   });
                 } else {
                   throw sendErr;
@@ -1209,8 +1225,9 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
             sentMsg = await client.sendFile(targetPeer, {
               file: upload,
               caption: epCaption,
-              forceDocument: !curFilename.toLowerCase().endsWith('.mp4'),
-              attributes: [new Api.DocumentAttributeFilename({ fileName: curFilename })],
+              forceDocument: !isVideoFilename(curFilename),
+              supportsStreaming: isVideoFilename(curFilename),
+              attributes: buildVideoAttributes(curFilename),
             });
           }
 
@@ -1370,8 +1387,9 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
               sentMsg = await client.sendFile(targetPeer, {
                 file: upload,
                 caption: standardCaption,
-                forceDocument: !filename.toLowerCase().endsWith('.mp4'),
-                attributes: [new Api.DocumentAttributeFilename({ fileName: filename })],
+                forceDocument: !isVideoFilename(filename),
+                supportsStreaming: isVideoFilename(filename),
+                attributes: buildVideoAttributes(filename),
               });
             } else {
               throw sendErr;
@@ -1417,8 +1435,9 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
           sentMsg = await client.sendFile(targetPeer, {
             file: upload,
             caption: standardCaption,
-            forceDocument: !filename.toLowerCase().endsWith('.mp4'),
-            attributes: [new Api.DocumentAttributeFilename({ fileName: filename })],
+            forceDocument: !isVideoFilename(filename),
+            supportsStreaming: isVideoFilename(filename),
+            attributes: buildVideoAttributes(filename),
           });
         }
 

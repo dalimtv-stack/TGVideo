@@ -52,10 +52,27 @@ function extractMovieTags(name = '') {
   return tags.length > 0 ? ` ${tags.join('')}` : '';
 }
 
-export function isMp4File(file, fileName = '') {
+export function isVideoFile(file, fileName = '') {
   const name = String(fileName || file?.name || '').toLowerCase();
   const type = String(file?.type || '').toLowerCase();
-  return type === 'video/mp4' || /\.(mp4|m4v)$/.test(name);
+  if (type.startsWith('video/')) return true;
+  return /\.(mp4|m4v|mkv|webm|mov|avi|ts|m2ts|wmv|flv)$/i.test(name);
+}
+
+export function isMp4File(file, fileName = '') {
+  return isVideoFile(file, fileName);
+}
+
+function estimateVideoDimensions(fileName = '', probedW = 0, probedH = 0) {
+  if (probedW > 0 && probedH > 0) {
+    return { w: probedW, h: probedH };
+  }
+  const name = String(fileName || '').toLowerCase();
+  if (/\b(2160p|4k|uhd)\b/.test(name)) return { w: 3840, h: 2160 };
+  if (/\b(1080p|fhd)\b/.test(name)) return { w: 1920, h: 1080 };
+  if (/\b(720p|hd)\b/.test(name)) return { w: 1280, h: 720 };
+  if (/\b(576p|480p|sd)\b/.test(name)) return { w: 720, h: 480 };
+  return { w: 1280, h: 720 };
 }
 
 function parseEpisodeHelper(name = '', fallbackIdx = 1) {
@@ -69,19 +86,21 @@ function parseEpisodeHelper(name = '', fallbackIdx = 1) {
 /**
  * Lee duración y dimensiones de un MP4 en el navegador mediante <video>.
  */
-export async function probeVideo(file) {
+export async function probeVideo(file, timeoutMs = 8000) {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (result) => {
       if (settled) return;
       settled = true;
-      try { URL.revokeObjectURL(url); } catch (_) {}
+      try { clearTimeout(timer); } catch (_) {}
+      try { video.removeAttribute('src'); video.load(); } catch (_) {}
+      try { if (url) URL.revokeObjectURL(url); } catch (_) {}
       resolve(result);
     };
 
     const timer = setTimeout(() => {
       finish({ duration: 0, width: 0, height: 0, thumb: null });
-    }, 10000);
+    }, timeoutMs);
 
     const video = document.createElement('video');
     video.preload = 'metadata';
@@ -92,13 +111,15 @@ export async function probeVideo(file) {
     try {
       url = URL.createObjectURL(file);
     } catch (_) {
-      clearTimeout(timer);
-      return resolve({ duration: 0, width: 0, height: 0, thumb: null });
+      return finish({ duration: 0, width: 0, height: 0, thumb: null });
     }
 
+    video.onerror = () => {
+      finish({ duration: 0, width: 0, height: 0, thumb: null });
+    };
+
     video.onloadedmetadata = () => {
-      clearTimeout(timer);
-      const duration = Math.round(video.duration || 0);
+      const duration = Number.isFinite(video.duration) ? Math.round(video.duration) : 0;
       const width = video.videoWidth || 0;
       const height = video.videoHeight || 0;
 
@@ -106,14 +127,22 @@ export async function probeVideo(file) {
         return finish({ duration, width, height, thumb: null });
       }
 
-      const seekTime = Math.min(Math.max(1, Math.floor(duration * 0.1)), 15);
-      video.currentTime = seekTime;
+      const seekTime = Math.min(Math.max(1, Math.floor((duration || 10) * 0.1)), 15);
+      try {
+        video.currentTime = seekTime;
+      } catch (_) {
+        return finish({ duration, width, height, thumb: null });
+      }
+    };
 
-      video.onseeked = () => {
-        try {
+    video.onseeked = () => {
+      try {
+        const w = video.videoWidth;
+        const h = video.videoHeight;
+        if (w && h) {
           const maxDim = 320;
-          let tw = width;
-          let th = height;
+          let tw = w;
+          let th = h;
           if (tw > th && tw > maxDim) {
             th = Math.round((th * maxDim) / tw);
             tw = maxDim;
@@ -125,31 +154,28 @@ export async function probeVideo(file) {
           canvas.width = tw;
           canvas.height = th;
           const ctx = canvas.getContext('2d');
-          ctx.drawImage(video, 0, 0, tw, th);
-          canvas.toBlob((blob) => {
-            if (!blob) return finish({ duration, width, height, thumb: null });
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              const buf = reader.result ? new Uint8Array(reader.result) : null;
-              finish({ duration, width, height, thumb: buf });
-            };
-            reader.onerror = () => finish({ duration, width, height, thumb: null });
-            reader.readAsArrayBuffer(blob);
-          }, 'image/jpeg', 0.8);
-        } catch (_) {
-          finish({ duration, width, height, thumb: null });
+          if (ctx) {
+            ctx.drawImage(video, 0, 0, tw, th);
+            canvas.toBlob((blob) => {
+              if (blob) {
+                // GramJS uploads.ts espera un objeto File del navegador
+                const thumbFile = new File([blob], 'thumb.jpg', { type: 'image/jpeg' });
+                return finish({ duration: Math.round(video.duration || 0), width: w, height: h, thumb: thumbFile });
+              }
+              finish({ duration: Math.round(video.duration || 0), width: w, height: h, thumb: null });
+            }, 'image/jpeg', 0.8);
+            return;
+          }
         }
-      };
-
-      video.onerror = () => finish({ duration, width, height, thumb: null });
+      } catch (_) {}
+      finish({ duration: Math.round(video.duration || 0), width: video.videoWidth || 0, height: video.videoHeight || 0, thumb: null });
     };
 
-    video.onerror = () => {
-      clearTimeout(timer);
+    try {
+      video.src = url;
+    } catch (_) {
       finish({ duration: 0, width: 0, height: 0, thumb: null });
-    };
-
-    video.src = url;
+    }
   });
 }
 
@@ -341,11 +367,20 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
         <textarea class="admin-textarea" data-focusable id="meta-synopsis" rows="3" placeholder="Sinopsis del título…"></textarea>
       </div>
 
-      <div class="admin-field-group">
-        <label>Canal tgstorage de destino:</label>
-        <select class="admin-select" data-focusable id="upload-target-channel">
-          <option value="">Cargando canales tgstorage…</option>
-        </select>
+      <div class="admin-grid-2col">
+        <div class="admin-field-group">
+          <label>Canal tgstorage de destino:</label>
+          <select class="admin-select" data-focusable id="upload-target-channel">
+            <option value="">Cargando canales tgstorage…</option>
+          </select>
+        </div>
+        <div class="admin-field-group">
+          <label>Modo de envío en Telegram:</label>
+          <select class="admin-select" data-focusable id="upload-media-type">
+            <option value="video" ${isVideoFile(file, file.name) ? 'selected' : ''}>🎬 Vídeo (reproducible en Telegram con streaming y carátula)</option>
+            <option value="document" ${!isVideoFile(file, file.name) ? 'selected' : ''}>📁 Archivo / Documento (plano)</option>
+          </select>
+        </div>
       </div>
 
       <div style="margin-top:1.5rem;display:flex;gap:1rem;justify-content:flex-end;">
@@ -428,7 +463,8 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
       synopsis: document.getElementById('meta-synopsis')?.value?.trim() || currentTmdbExtra.overview || '',
     });
 
-    const isMp4 = isMp4File(file, finalFilename);
+    const mediaType = document.getElementById('upload-media-type')?.value || (isVideoFile(file, finalFilename) ? 'video' : 'document');
+    const videoAsDocument = mediaType === 'document';
 
     startBackgroundUpload({
       file,
@@ -436,7 +472,7 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
       caption,
       targetChannelId,
       targetTitle,
-      videoAsDocument: !isMp4,
+      videoAsDocument,
       client,
       tg
     });
@@ -587,6 +623,8 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
     const ageRating = document.getElementById('meta-age-rating')?.value || currentTmdbExtra.ageRating || '';
     const synopsis = document.getElementById('meta-synopsis')?.value?.trim() || currentTmdbExtra.overview || '';
     const defaultSeason = parseInt(document.getElementById('meta-default-season')?.value || '1', 10);
+    const multiMediaType = document.getElementById('upload-multi-media-type')?.value || 'video';
+    const forceDocument = multiMediaType === 'document';
 
     alert(`Se ha iniciado la subida de ${files.length} archivos en segundo plano con control de concurrencia.\nPuedes seguir navegando mientras se procesan.`);
 
@@ -603,6 +641,7 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
       writer: currentTmdbExtra.writer || '',
       cast: currentTmdbExtra.cast || '',
       imdbId: currentTmdbExtra.imdbId || '',
+      forceDocument,
       targetChannelId,
       targetTitle,
       client,
@@ -805,6 +844,7 @@ async function startConcurrentUploads({
   writer = '',
   cast = '',
   imdbId = '',
+  forceDocument = false,
   targetChannelId,
   targetTitle,
   client,
@@ -838,6 +878,7 @@ async function startConcurrentUploads({
       synopsis,
     });
 
+    const isVid = isVideoFile(file, finalFilename);
     const taskId = startUploadTask(`Subiendo: ${finalFilename}`, 'En cola (esperando turno)…', 0);
 
     return {
@@ -845,7 +886,7 @@ async function startConcurrentUploads({
       file,
       finalFilename,
       caption,
-      videoAsDocument: !isMp4,
+      videoAsDocument: forceDocument || !isVid,
     };
   });
 
@@ -1146,37 +1187,55 @@ export async function startBackgroundUpload({
     let videoInfo = { duration: 0, width: 0, height: 0, thumb: null };
 
     if (!videoAsDocument) {
-      // MP4: se envía como vídeo nativo con streaming, duración, resolución y miniatura.
+      // Vídeo nativo de Telegram: streaming, carátula, duración y reproductor
       try {
         setTaskStatus('Preparando vídeo (duración y miniatura)…');
         videoInfo = await probeVideo(file);
+        const dims = estimateVideoDimensions(finalFilename, videoInfo.width, videoInfo.height);
+        const videoDuration = videoInfo.duration || 0;
+
         setTaskStatus('Publicando como vídeo en Telegram…');
+        const videoAttr = new Api.DocumentAttributeVideo({
+          duration: videoDuration,
+          w: dims.w,
+          h: dims.h,
+          supportsStreaming: true,
+        });
+
         const opts = {
           file: inputFile,
           caption: safeCaption,
           forceDocument: false,
           supportsStreaming: true,
-          attributes: [
-            new Api.DocumentAttributeVideo({
-              duration: videoInfo.duration || 0,
-              w: videoInfo.width || 0,
-              h: videoInfo.height || 0,
-              supportsStreaming: true,
-            }),
-            filenameAttr,
-          ],
+          attributes: [videoAttr, filenameAttr],
         };
-        if (videoInfo.thumb) opts.thumb = videoInfo.thumb;
-        sentMsg = await sendFileSafe(client, peer, opts);
-        sentAsVideo = true;
+
+        if (videoInfo.thumb instanceof File) {
+          opts.thumb = videoInfo.thumb;
+        }
+
+        try {
+          sentMsg = await sendFileSafe(client, peer, opts);
+          sentAsVideo = true;
+        } catch (thumbOrSendErr) {
+          // Si Telegram rechaza el envío con miniatura, reintentar de inmediato como vídeo sin miniatura
+          if (opts.thumb) {
+            console.warn('[upload] Falló envío con miniatura, reintentando como vídeo sin miniatura:', thumbOrSendErr?.message || thumbOrSendErr);
+            delete opts.thumb;
+            sentMsg = await sendFileSafe(client, peer, opts);
+            sentAsVideo = true;
+          } else {
+            throw thumbOrSendErr;
+          }
+        }
       } catch (e) {
-        console.warn('[upload] Envío como vídeo rechazado, se reintenta como documento:', e?.message || e);
-        setTaskStatus('Telegram rechazó el vídeo; reintentando como documento…');
+        console.warn('[upload] Envío como vídeo rechazado por Telegram, reintentando como documento:', e?.message || e);
+        setTaskStatus('Telegram rechazó el envío como vídeo; reintentando como documento…');
       }
     }
 
     if (!sentAsVideo) {
-      // Documento: evita 400 CHANNEL_INVALID con códecs no estándar (MKV, AVI…)
+      // Documento / Archivo plano (sin reproductor)
       sentMsg = await sendFileSafe(client, peer, {
         file: inputFile,
         caption: safeCaption,

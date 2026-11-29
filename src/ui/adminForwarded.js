@@ -361,7 +361,23 @@ async function reuploadQueue(entries, client) {
       });
       if (isTaskCancelled(taskId)) throw new Error('Resubida cancelada por el usuario');
       const caption = item.msg.message || '';
-      await client.sendFile(item.peer, { file: upload, caption, forceDocument: true, attributes: [new Api.DocumentAttributeFilename({ fileName: item.newName })] });
+      const isVid = /\.(mp4|m4v|mkv|webm|mov|avi|ts|m2ts|wmv|flv)$/i.test(item.newName);
+      const attrs = [new Api.DocumentAttributeFilename({ fileName: item.newName })];
+      if (isVid) {
+        attrs.unshift(new Api.DocumentAttributeVideo({
+          duration: 0,
+          w: 1280,
+          h: 720,
+          supportsStreaming: true,
+        }));
+      }
+      await client.sendFile(item.peer, {
+        file: upload,
+        caption,
+        forceDocument: !isVid,
+        supportsStreaming: isVid,
+        attributes: attrs,
+      });
       finishUploadTask(taskId, 'Resubida completada', 100);
     } catch (error) {
       console.error('[adminForwarded] Error resubiendo', item.newName, error);
