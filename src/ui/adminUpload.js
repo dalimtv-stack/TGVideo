@@ -1,3 +1,4 @@
+import { isMultiPartFile, uploadMultiPartFile } from "../upload/multiPartUpload.js";
 // src/ui/adminUpload.js
 // Módulo para configurar y realizar la subida de vídeos a canales ::tgstorage en segundo plano con barra inferior.
 import { Buffer } from 'buffer';
