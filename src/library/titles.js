@@ -21,7 +21,7 @@ import { extractTitleAndYear, extractTitlesFromCaption } from '../metadata/tmdb.
 
 async function scanFiles(client, peer, ch) {
   const files = [];
-  for await (const msg of client.iterMessages(peer)) {
+  for await (const msg of client.iterMessages(peer, { waitTime: 0.1 })) {
     if (!isVideoMessage(msg)) continue;
     const rawCaption = msg.message || '';
     const cap = parseCaption(rawCaption);
@@ -888,7 +888,8 @@ export async function buildTitles(client, channels, peerOf, onProgress, cache = 
   // evitando saturar messages.GetHistory y previniendo bloqueos por FLOOD_WAIT
   const CHANNEL_CONCURRENCY = 2;
   let nextChannelIndex = 0;
-  const channelWorkers = Array.from({ length: Math.min(CHANNEL_CONCURRENCY, channels.length) }, async () => {
+  const channelWorkers = Array.from({ length: Math.min(CHANNEL_CONCURRENCY, channels.length) }, async (_, workerIdx) => {
+    if (workerIdx > 0) await new Promise(r => setTimeout(r, 450 * workerIdx));
     while (nextChannelIndex < channels.length) {
       const rawChannel = channels[nextChannelIndex++];
       await processChannel(rawChannel);
