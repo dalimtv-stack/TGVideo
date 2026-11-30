@@ -4,6 +4,10 @@
 export const DEFAULT_POSTER_SIZE = 480;
 export const DEFAULT_POSTER_QUALITY = 0.72;
 
+/** Límites seguros para evitar exceder el límite de Telegram MTProto (2000 MB / 4000 MB) */
+export const TELEGRAM_MAX_NORMAL_BYTES = 1950 * 1024 * 1024;   // ~1.90 GB
+export const TELEGRAM_MAX_PREMIUM_BYTES = 3950 * 1024 * 1024;  // ~3.85 GB
+
 /**
  * Obtiene el tamaño máximo (lado mayor en píxeles) configurado para las portadas en caché de este dispositivo.
  * Por defecto actual: 480 px.
@@ -42,4 +46,30 @@ export function setDevicePosterSettings(size, quality) {
   if (numQuality && !isNaN(numQuality) && numQuality >= 0.1 && numQuality <= 1.0) {
     localStorage.setItem('tgvideo_device_poster_quality', String(numQuality));
   }
+}
+
+/**
+ * Obtiene el tipo de cuenta de Telegram configurado para subidas en este equipo ('normal' o 'premium').
+ */
+export function getTelegramAccountType() {
+  if (typeof localStorage === 'undefined') return 'normal';
+  const saved = localStorage.getItem('tgvideo_telegram_account_type');
+  return saved === 'premium' ? 'premium' : 'normal';
+}
+
+/**
+ * Guarda el tipo de cuenta de Telegram para subidas en este equipo.
+ */
+export function setTelegramAccountType(type) {
+  if (typeof localStorage === 'undefined') return;
+  const clean = String(type || '').toLowerCase() === 'premium' ? 'premium' : 'normal';
+  localStorage.setItem('tgvideo_telegram_account_type', clean);
+}
+
+/**
+ * Devuelve el tamaño máximo por archivo o trozo en bytes según el tipo de cuenta.
+ */
+export function getTelegramMaxFileSize(type) {
+  const t = type || getTelegramAccountType();
+  return t === 'premium' ? TELEGRAM_MAX_PREMIUM_BYTES : TELEGRAM_MAX_NORMAL_BYTES;
 }

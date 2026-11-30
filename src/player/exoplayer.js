@@ -478,7 +478,8 @@ export async function playExoPlayer(opts) {
     if (statusEl) statusEl.textContent = 'Iniciando ExoPlayer…';
 
     const doc = msg.media.document;
-    const size = Number(doc?.size?.toString?.() || doc?.size || file.size || 0);
+    const isMulti = Boolean(file?.isMultiPart || file?.partIds?.length);
+    const size = Number(isMulti && file?.size ? file.size : (doc?.size?.toString?.() || doc?.size || file.size || 0));
     const mime = doc?.mimeType || file.mimeType || file.mime || 'video/mp4';
     const name = doc?.attributes?.find(a => a.fileName)?.fileName || file.fileName || file.label || 'video.mp4';
     const displayTitle = title?.nombre || title?.name || file.label || name;
@@ -486,7 +487,7 @@ export async function playExoPlayer(opts) {
     titleEl.textContent = displayTitle;
 
     await ensureConnected(client);
-    stream = openStream({ client, media: msg.media, size, mime, name });
+    stream = openStream({ client, peer, media: msg.media, size, mime, name, file });
 
     const serverRes = await ExoPlayerPlugin.startStreamServer();
     const port = serverRes?.port;

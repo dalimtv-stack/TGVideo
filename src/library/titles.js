@@ -24,7 +24,7 @@ export function needsTmdbEnrichment(t) {
  * Capa de datos: convierte canales (dedicados, contenedores de año y macro) en "Títulos" unificados.
  * No toca el DOM.
  */
-import { isVideoMessage, getFileName, parseCaption, parseEpisode, prettyName, prettyEpisodeName, detectTrailingSeriesMap, getTrailingSeriesForFile, detectNumberedSeriesMap, getNumberedSeriesForFile, isSeriesSynopsis, isGenericEpisodeTitle } from './parse.js';
+import { isVideoMessage, getFileName, parseCaption, parseEpisode, prettyName, prettyEpisodeName, detectTrailingSeriesMap, getTrailingSeriesForFile, detectNumberedSeriesMap, getNumberedSeriesForFile, isSeriesSynopsis, isGenericEpisodeTitle, isMultiPartMasterFileName, cleanMultiPartBaseName } from './parse.js';
 import { applySeriesMoves } from '../ui/externalTitlesCache.js';
 import { splitBySection } from './macro.js';
 import { parseChannelTitle } from './channels.js';
@@ -42,9 +42,13 @@ async function scanFiles(client, peer, ch, prevTop = 0) {
       if (!isVideoMessage(msg)) continue;
       const rawCaption = msg.message || "";
       const cap = parseCaption(rawCaption);
-      const captionFileName = cap.fileName ? cap.fileName.trim() : null;
       const rawFileName = getFileName(msg) || "";
-      const fileName = captionFileName || rawFileName || `video_${msg.id}`;
+      const isMasterJson = isMultiPartMasterFileName(rawFileName) || Boolean(cap.partIds?.length);
+      let captionFileName = cap.fileName ? cap.fileName.trim() : null;
+      if (captionFileName && isMultiPartMasterFileName(captionFileName)) {
+        captionFileName = cleanMultiPartBaseName(captionFileName);
+      }
+      let fileName = captionFileName || cleanMultiPartBaseName(rawFileName) || `video_${msg.id}`;
       const parsedFromName = parseEpisode(fileName);
       const parsedFromCaption = parseEpisode(rawCaption);
       const captionHasEpisode = Number.isInteger(cap.season) && Number.isInteger(cap.episode);
@@ -53,6 +57,9 @@ async function scanFiles(client, peer, ch, prevTop = 0) {
         : ((parsedFromName?.season || parsedFromName?.episode) ? parsedFromName : parsedFromCaption);
       const doc = msg.document || msg.media?.document;
       const durAttr = doc?.attributes?.find(a => a.className === "DocumentAttributeVideo");
+      const finalSize = isMasterJson && cap.totalSize ? cap.totalSize : Number(doc?.size?.toString?.() || doc?.size || 0);
+      const finalDuration = isMasterJson && cap.duration ? cap.duration : (durAttr?.duration || 0);
+      const finalMime = isMasterJson ? (fileName.endsWith(".mp4") ? "video/mp4" : "video/x-matroska") : (doc?.mimeType || "video/mp4");
       files.push({
         key: `${ch.id}:${msg.id}`, channelId: String(ch.id), messageId: msg.id,
         channel: ch,
@@ -72,8 +79,10 @@ async function scanFiles(client, peer, ch, prevTop = 0) {
         captionSynopsis: cap.synopsis || null,
         captionTitle: cap.title || null,
         season: ep?.season, episode: ep?.episode, captionEpisodeOverride: captionHasEpisode,
-        size: Number(doc?.size?.toString?.() || doc?.size || 0),
-        duration: durAttr?.duration || 0, mimeType: doc?.mimeType || "video/mp4", date: msg.date,
+        size: finalSize,
+        duration: finalDuration, mimeType: finalMime, date: msg.date,
+        isMultiPart: Boolean(isMasterJson),
+        partIds: cap.partIds || [],
         metadata: {
           name: (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : undefined) || cap.title || undefined,
           overview: cap.synopsis || undefined,
@@ -200,7 +209,7 @@ export function seriesNameFromFile(fileName = '', trailingMap = null, numberedMa
 }
 
 function movieName(file) {
-  const target = file.captionFileName || file.fileName || file.label || `video_${file.messageId}`;
+  const target = cleanMultiPartBaseName(file.captionFileName || file.fileName || file.label || `video_${file.messageId}`);
   const parsed = extractTitleAndYear(target);
   if (parsed.title) return parsed.title;
   return String(target)

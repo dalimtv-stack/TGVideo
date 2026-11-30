@@ -26,7 +26,6 @@ export function formatPlayerTitle(title, file) {
     const cleanTitle = parsed.title || rawName;
     const year = title.metadata?.date?.slice(0, 4) || parsed.year || '';
     const yearSuffix = year ? ` (${year})` : '';
-
     if (title.tipo === 'serie') {
       const epNum = (file?.season || file?.episode)
         ? `T${file.season || 1}·E${String(file.episode || 1).padStart(2, '0')}`
@@ -34,11 +33,9 @@ export function formatPlayerTitle(title, file) {
       const epName = file?.metadata?.name || prettyEpisodeName(file?.fileName || file?.label, cleanTitle);
       return `${cleanTitle} · ${epNum ? epNum + ' - ' : ''}${epName}`;
     }
-
     if (title.isSaga) {
       return file?.metadata?.name || file?.sagaName || file?.label || cleanTitle;
     }
-
     return `${cleanTitle}${yearSuffix}`;
   } catch (err) {
     console.warn('[player] Error al formatear título:', err);
@@ -114,7 +111,6 @@ export async function playNative({
             <button class="player-osd-badge" id="pl-badge-toggle" title="${badgeTitle('native')}" data-focusable>${badgeText('native')}</button>
           </div>
         </div>
-
         <div class="player-osd-bottom">
           <div class="player-timeline-row">
             <span class="player-osd-time" id="pl-time-cur">0:00</span>
@@ -125,7 +121,6 @@ export async function playNative({
             </div>
             <span class="player-osd-time" id="pl-time-dur">0:00</span>
           </div>
-
           <div class="player-controls-row">
             <button class="player-ctrl-btn" id="pl-btn-rw" data-focusable title="Atrasar 10s">
               <svg viewBox="0 0 24 24"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z"/></svg>
@@ -147,7 +142,6 @@ export async function playNative({
           </div>
         </div>
       </div>
-
       <div class="player-osd-toast" id="pl-osd-toast"></div>
       <div class="player-codec-notice" id="pl-codec-notice" style="display:none;">
         <span>Safari no puede mostrar este formato. En iPhone requiere MP4 con H.264 y AAC.</span>
@@ -365,12 +359,10 @@ export async function playNative({
     const current = pendingSeekTime !== null ? pendingSeekTime : video.currentTime;
     const target = Math.max(0, Math.min(dur, current + delta));
     pendingSeekTime = target;
-
     timeCur.textContent = formatTime(target);
     scrubberFill.style.width = `${Math.min(100, (target / dur) * 100)}%`;
     showToast(playerEl, `⏱ ${formatTime(target)}`);
     showOsd();
-
     clearTimeout(seekDebounceTimer);
     seekDebounceTimer = setTimeout(() => {
       applyPendingSeek();
@@ -389,18 +381,14 @@ export async function playNative({
   const handleTracksOverlayDpad = (action) => {
     const overlay = playerEl.querySelector('.player-tracks-overlay');
     if (!overlay) return false;
-
     if (action === 'close') {
       overlay.remove();
       mount.querySelector('#pl-btn-audio')?.focus();
       return true;
     }
-
     const focusables = [...overlay.querySelectorAll('[data-focusable]')];
     if (focusables.length === 0) return true;
-
     const curIdx = focusables.indexOf(document.activeElement);
-
     if (action === 'up') {
       const nextIdx = curIdx > 0 ? curIdx - 1 : focusables.length - 1;
       focusables[nextIdx].focus();
@@ -583,14 +571,13 @@ export async function playNative({
     if (cancelled) return;
     if (!msg?.media?.document) throw new Error('Vídeo no encontrado en el canal.');
     if (status) status.textContent = 'Abriendo túnel de streaming…';
-
     const doc = msg.media.document;
-    const size = Number(doc?.size?.toString?.() || doc?.size || file.size || 0);
+    const isMulti = Boolean(file?.isMultiPart || file?.partIds?.length);
+    const size = Number(isMulti && file?.size ? file.size : (doc?.size?.toString?.() || doc?.size || file.size || 0));
     const mime = doc?.mimeType || file.mimeType || file.mime || 'video/mp4';
-
     if (size > 0 && await streamingAvailable()) {
       status.textContent = 'Abriendo túnel de streaming…';
-      stream = openStream({ client, media: msg.media, size, mime, name: file.label || 'video' });
+      stream = openStream({ client, peer, media: msg.media, size, mime, name: file.label || 'video', file });
       if (cancelled) { stream.close(); return; }
       url = stream.url;
     } else {
@@ -605,42 +592,33 @@ export async function playNative({
       if (cancelled) return;
       url = URL.createObjectURL(new Blob([buffer], { type: mime }));
     }
-
     if (cancelled) return;
-
     let lastSaved = 0;
     let audioOnlyChecked = false;
-
     const checkTracks = async () => {
       const tracksData = await ensureTracksDetected(video, { deep: true });
       const audios = tracksData.audio;
       const subs = tracksData.text;
-
       const btnAudio = mount.querySelector('#pl-btn-audio');
       const btnSubs = mount.querySelector('#pl-btn-subs');
       if (btnAudio) btnAudio.title = audios.length > 1 ? `Pistas de Audio (${audios.length})` : 'Pistas de Audio';
       if (btnSubs) btnSubs.title = subs.length > 0 ? `Subtítulos (${subs.length})` : 'Subtítulos';
     };
-
     bindLoadingGate(video, loading, status);
     bindWakeLock(video);
     video.src = url;
-
     video.onloadedmetadata = () => {
       if (resumeAt > 0) video.currentTime = resumeAt;
       timeDur.textContent = formatTime(video.duration);
       checkTracks();
     };
-
     video.oncanplay = () => {
       checkTracks();
     };
-
     video.onplay = () => {
       updatePlayIcons();
       showOsd();
     };
-
     video.onpause = () => {
       updatePlayIcons();
       clearTimeout(osdTimer);
@@ -650,7 +628,6 @@ export async function playNative({
         sync.schedulePush({ profile, progress });
       }
     };
-
     video.ontimeupdate = () => {
       if (pendingSeekTime !== null) return;
       try { nextUp?.check(); } catch (_) {}
@@ -658,14 +635,12 @@ export async function playNative({
       if (video.duration) {
         scrubberFill.style.width = `${Math.min(100, (video.currentTime / video.duration) * 100)}%`;
       }
-
       const now = Date.now();
       if (now - lastSaved > 8000 && video.duration) {
         lastSaved = now;
         const progress = saveProgress(profile.id, file.key, video.currentTime, video.duration);
         if (sync && profile?.id) sync.schedulePush({ profile, progress });
       }
-
       if (!audioOnlyChecked && video.currentTime > 2.2 && !video.paused) {
         audioOnlyChecked = true;
         if (video.videoWidth === 0 && codecNotice) {
@@ -697,7 +672,6 @@ export async function playNative({
     };
 
     video.play().catch(() => {});
-
   } catch (error) {
     if (cancelled) return;
     status.textContent = error.message || 'Error al conectar con Telegram';
@@ -1238,12 +1212,13 @@ export async function playArtplayer({
     if (status) status.textContent = 'Abriendo túnel de streaming…';
 
     const doc = msg.media.document;
-    const size = Number(doc?.size?.toString?.() || doc?.size || file.size || 0);
+    const isMulti = Boolean(file?.isMultiPart || file?.partIds?.length);
+    const size = Number(isMulti && file?.size ? file.size : (doc?.size?.toString?.() || doc?.size || file.size || 0));
     const mime = doc?.mimeType || file.mimeType || file.mime || 'video/mp4';
 
     if (size > 0 && await streamingAvailable()) {
       status.textContent = 'Abriendo túnel de streaming…';
-      stream = openStream({ client, media: msg.media, size, mime, name: file.label || 'video' });
+      stream = openStream({ client, peer, media: msg.media, size, mime, name: file.label || 'video', file });
       if (cancelled) { stream.close(); return; }
       url = stream.url;
     } else {
@@ -1488,7 +1463,6 @@ export async function playArtplayer({
       status.textContent = 'Error al reproducir el archivo. Prueba el otro reproductor o verifica los códecs.';
       if (codecNotice) codecNotice.style.display = 'flex';
     });
-
   } catch (error) {
     if (cancelled) return;
     status.textContent = error.message || 'Error al conectar con Telegram';

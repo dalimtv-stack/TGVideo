@@ -1,10 +1,12 @@
+// src/player/stream.js
 // Puente página <-> Service Worker: descarga de Telegram solo los trozos pedidos.
 import bigInt from 'big-integer';
 import { ensureConnected, resetExportedSenders } from '../core/telegram.js';
+import { setupMultiPartStream, readMultiPartRange, closeMultiPartStream } from './multiPartStream.js';
 
 const PART = 512 * 1024; // tamaño de petición a Telegram (múltiplo válido para upload.getFile)
 const CACHE_PARTS = 24;  // ~12 MB en memoria
-const streams = new Map(); // id -> { client, media, size, mime, cache: Map<partIdx, Promise<Uint8Array>>, closed: boolean }
+const streams = new Map(); // id -> { client, peer, media, size, mime, cache: Map<partIdx, Promise<Uint8Array>>, closed: boolean }
 let listening = false;
 
 export async function streamingAvailable() {
@@ -103,6 +105,12 @@ function getPart(s, idx) {
 
 export async function readRange(s, start, end) {
   if (s.closed) return new Uint8Array(0);
+
+  // Delegar en el gestor multipart si el vídeo está fragmentado en varias partes
+  if (s.isMultiPart) {
+    return await readMultiPartRange(s, start, end);
+  }
+
   const first = Math.floor(start / PART), lastP = Math.floor(end / PART);
   const parts = await Promise.all(Array.from({ length: lastP - first + 1 }, (_, i) => getPart(s, first + i)));
   // precarga el siguiente trozo para que no haya cortes
@@ -121,9 +129,27 @@ export function getStream(id) {
   return streams.get(id);
 }
 
-export function openStream({ client, media, size, mime, name = 'video' }) {
+export function openStream({ client, peer, media, size, mime, name = 'video', file }) {
   const id = Math.random().toString(36).slice(2);
-  const streamData = { client, media, size, mime, name, cache: new Map(), closed: false };
+  const isMultiPart = Boolean(file?.isMultiPart || file?.partIds?.length || file?.multiPart);
+  const streamData = {
+    id,
+    client,
+    peer,
+    media,
+    size: Number(size) || 0,
+    mime,
+    name,
+    file,
+    isMultiPart,
+    cache: new Map(),
+    closed: false
+  };
+
+  if (isMultiPart) {
+    setupMultiPartStream(streamData);
+  }
+
   streams.set(id, streamData);
   return {
     id,
@@ -131,6 +157,9 @@ export function openStream({ client, media, size, mime, name = 'video' }) {
     close: () => {
       streamData.closed = true;
       streamData.cache.clear();
+      if (streamData.isMultiPart) {
+        closeMultiPartStream(streamData);
+      }
       streams.delete(id);
       resetExportedSenders(client);
     }

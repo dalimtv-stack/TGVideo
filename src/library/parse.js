@@ -3,16 +3,39 @@
 const VIDEO_EXT = /\.(mkv|mp4|avi|mov|m4v|webm|ts|m2ts)$/i;
 
 export function getFileName(msg) {
-  const doc = msg.document || msg.media?.document;
+  const doc = msg?.document || msg?.media?.document;
   const attr = doc?.attributes?.find(a => a.className === 'DocumentAttributeFilename');
   return attr?.fileName || '';
 }
 
+/** Detecta si un nombre de archivo corresponde a un trozo o parte de vídeo (.parte0001, .part01, etc.) */
+export function isMultiPartChunkFileName(name = '') {
+  return /\.(?:parte|part)\d+$/i.test(String(name).trim());
+}
+
+/** Detecta si un archivo corresponde al manifiesto maestro JSON de un vídeo fragmentado */
+export function isMultiPartMasterFileName(name = '') {
+  return /\.tgv\.json$/i.test(String(name).trim());
+}
+
+/** Obtiene el nombre real base del vídeo eliminando extensiones de fragmento o manifiesto (.tgv.json / .parte0001) */
+export function cleanMultiPartBaseName(name = '') {
+  return String(name || '')
+    .trim()
+    .replace(/\.tgv\.json$/i, '')
+    .replace(/\.(?:parte|part)\d+$/i, '');
+}
+
 export function isVideoMessage(msg) {
-  const doc = msg.document || msg.media?.document;
+  const doc = msg?.document || msg?.media?.document;
   if (!doc) return false;
+  const fileName = getFileName(msg);
+  // Excluir partes individuales para no llenar la biblioteca de duplicados
+  if (isMultiPartChunkFileName(fileName)) return false;
+  // Reconocer el archivo maestro JSON como vídeo reproducible
+  if (isMultiPartMasterFileName(fileName)) return true;
   if (String(doc.mimeType || '').startsWith('video/')) return true;
-  return VIDEO_EXT.test(getFileName(msg));
+  return VIDEO_EXT.test(fileName);
 }
 
 export function parseCaption(text = '') {
@@ -46,10 +69,21 @@ export function parseCaption(text = '') {
     else if (k === 'puntuación' || k === 'puntuacion') out.rating = v;
     else if (k === 'edad') out.ageRating = v;
     else if (k === 'sinopsis') out.synopsis = v;
+    else if (k === 'partes' || k === 'parts') {
+      out.partIds = v.split(/[,;\s]+/).map(s => Number(s.trim())).filter(n => Number.isInteger(n) && n > 0);
+      out.isMultiPart = true;
+    }
+    else if (k === 'tamaño total' || k === 'tamano total' || k === 'total size' || k === 'tamaño' || k === 'tamano') {
+      const num = Number(v.replace(/[^\d]/g, ''));
+      if (num > 0) out.totalSize = num;
+    }
+    else if (k === 'duración' || k === 'duracion' || k === 'duration') {
+      const num = Number(v.replace(/[^\d]/g, ''));
+      if (num > 0) out.duration = num;
+    }
   }
   return out;
 }
-
 
 export function isGenericEpisodeTitle(title) {
   if (!title) return true;
@@ -84,10 +118,14 @@ export function buildStandardCaption({
   cast,
   rating,
   ageRating,
-  synopsis = ''
+  synopsis = '',
+  isMultiPart = false,
+  partIds = null,
+  totalSize = null,
+  duration = null,
 }) {
   const lines = [];
-  if (fileName) lines.push(`Nombre de archivo: ${fileName}`);
+  if (fileName) lines.push(`Nombre de archivo: ${cleanMultiPartBaseName(fileName)}`);
   if (Number.isInteger(Number(season)) && season !== null && season !== undefined) lines.push(`Temporada: ${Number(season)}`);
   if (Number.isInteger(Number(episode)) && episode !== null && episode !== undefined) lines.push(`Episodio: ${Number(episode)}`);
   const cleanEpTitle = String(episodeTitle || "").trim();
@@ -100,6 +138,15 @@ export function buildStandardCaption({
   if (cast) lines.push(`Casting: ${cast}`);
   if (rating) lines.push(`Puntuación: ${rating}`);
   if (ageRating) lines.push(`Edad: ${ageRating}`);
+  if (isMultiPart && Array.isArray(partIds) && partIds.length > 0) {
+    lines.push(`Partes: ${partIds.join(',')}`);
+  }
+  if (totalSize && Number(totalSize) > 0) {
+    lines.push(`Tamaño: ${Number(totalSize)}`);
+  }
+  if (duration && Number(duration) > 0) {
+    lines.push(`Duración: ${Number(duration)}`);
+  }
 
   let base = lines.join('\n');
   if (synopsis) {
@@ -142,8 +189,6 @@ export function parseEpisode(name = '') {
   const clean = String(name || '').replace(/[._\u00b7·]+/g, ' ');
 
   // 1. Temporada con Episodio explícito:
-  // S01E02, T01E02, T01, E04, T1, C01, Temp 1, Cap 4, Temporada 3, capítulo 2,
-  // Lupin T1 C01, S1-E4, Temp 3 - Cap 2, etc.
   let m = clean.match(/\b(?:T(?:emp(?:orada)?)?|S(?:eason)?)[\s,–—.:_-]*(\d{1,2})[\s,–—.:_-]*(?:[EC]|ep(?:isodio)?|cap(?:[ií]tulo)?|ch(?:apter)?)[\s,–—.:_-]*(\d{1,4})(?!\d)/i);
   if (m) return { season: +m[1], episode: +m[2] };
 
@@ -151,7 +196,7 @@ export function parseEpisode(name = '') {
   m = clean.match(/\b(\d{1,2})\s*x\s*(\d{1,4})(?!\d)/i);
   if (m) return { season: +m[1], episode: +m[2] };
 
-  // 3. T7 - 14, Temp 7 - 14 (sin letra en el episodio si viene precedido de T/Temp claro y separador)
+  // 3. T7 - 14, Temp 7 - 14
   m = clean.match(/\b(?:T(?:emp(?:orada)?)?|S(?:eason)?)[\s,–—.:_-]*(\d{1,2})[\s,–—.:-]+(\d{1,4})(?!\d)/i);
   if (m) return { season: +m[1], episode: +m[2] };
 
@@ -163,7 +208,7 @@ export function parseEpisode(name = '') {
 }
 
 export function prettyName(fileName = '') {
-  return fileName.replace(VIDEO_EXT, '').replace(/[._]+/g, ' ').trim();
+  return cleanMultiPartBaseName(fileName).replace(VIDEO_EXT, '').replace(/[._]+/g, ' ').trim();
 }
 
 /** Limpia la etiqueta técnica del nombre de un episodio y deja el título legible. */
@@ -213,7 +258,6 @@ export function cleanTrailingCandidate(trailing = '') {
   if (!trailing) return null;
   let str = String(trailing).trim();
 
-  // 1. Quitar corchetes y paréntesis extrayendo año si existe
   let year = null;
   str = str.replace(/\[[^\]]*\]/g, ' ').replace(/\([^)]*\)/g, (match) => {
     const ym = match.match(/\b((?:19|20)\d{2})\b/);
@@ -221,7 +265,6 @@ export function cleanTrailingCandidate(trailing = '') {
     return ' ';
   });
 
-  // 2. Extraer año si quedó suelto al final
   if (!year) {
     const ym = str.match(/[\(\[]?\s*((?:19|20)\d{2})\s*[\)\]]?\s*$/);
     if (ym) {
@@ -230,17 +273,14 @@ export function cleanTrailingCandidate(trailing = '') {
     }
   }
 
-  // 3. Quitar etiquetas técnicas de calidad/códec
   const qualityKw = '(?:bluray|brrip|bdrip|dvdrip|dvd|webrip|web[- ]?dl|hdtv|hdrip|microhd|remux|rip|\\d{3,4}p|[248]k|uhd|x26[45]|h26[45]|hevc|dual|multi|castellano|latino|spanish|spa|esp|sub|subs|vose|eng)';
   const qualityRe = new RegExp(`\\b${qualityKw}\\b.*$`, 'i');
   str = str.replace(qualityRe, ' ');
 
-  // 4. Limpiar corchetes, puntos o símbolos sueltos
   str = str.replace(/[\[\]\(\)]/g, ' ');
   str = str.replace(/[._]+/g, ' ');
   str = str.replace(/[-–—:_.\s]+$/, '').replace(/^\s*[-–—:_.]+/, '').replace(/\s+/g, ' ').trim();
 
-  // 5. Si tiene un subtítulo de episodio tipo "Castle Rock - Capitulo 1", cortar subtítulo
   const subM = str.match(/^(.+?)\s*[-–—:]\s*(?:cap[ií]tulo|episodio|ep|part|parte|\d+)/i);
   const candidate = subM ? subM[1].trim() : str;
 
@@ -250,20 +290,14 @@ export function cleanTrailingCandidate(trailing = '') {
 
 export function extractTrailingSeriesCandidate(fileName = '') {
   let base = String(fileName).replace(VIDEO_EXT, '').trim();
-  // Quitar etiquetas iniciales de canal: [Canal], (Canal), @Canal
   base = base.replace(/^\s*(?:\[[^\]]+\]|\([^)]+\)|@[A-Za-z0-9_]+)\s*/i, '');
 
-  // Detectar código de episodio al inicio (1x01, S01E01, etc.) seguido del nombre de la serie
   const m = base.match(/^\s*(?:[ST]\d{1,2}[\s,–—.:_-]*[EC]\d{1,4}|\d{1,2}\s*x\s*\d{1,4}|(?:T(?:emp(?:orada)?)?|S(?:eason)?)\b[\s,–—.:_-]*\d{1,2}[\s,–—.:_-]*(?:[EC]|ep|cap(?:[ií]tulo)?|ch(?:apter)?)?[\s,–—.:_-]*\d{1,4}|(?:ep(?:isodio)?|cap(?:[ií]tulo)?)\b[\s,–—.:_-]*\d{1,4})\s*[-–—:._]*\s*(.+)$/i);
   if (!m) return null;
 
   return cleanTrailingCandidate(m[1]);
 }
 
-/**
- * Analiza un conjunto de archivos para detectar series cuyo nombre va detrás del número de episodio.
- * Regla: solo se valida si hay VARIOS episodios (>= 2) que compartan ese mismo nombre de serie.
- */
 export function detectTrailingSeriesMap(files = []) {
   if (!Array.isArray(files) || files.length === 0) return new Map();
 
@@ -308,9 +342,6 @@ export function getTrailingSeriesForFile(fileName = '', trailingMap = null) {
   return { candidate: match.candidate, year: match.year || cand.year || null };
 }
 
-/**
- * Extrae candidato de serie numerada bare ("Yo decido Amar - 59").
- */
 export function extractNumberedSeriesCandidate(fileName = '') {
   let base = String(fileName).replace(VIDEO_EXT, '').trim();
   base = base.replace(/^\s*(?:\[[^\]]+\]|\([^)]+\)|@[A-Za-z0-9_]+)\s*/i, '');
@@ -318,14 +349,12 @@ export function extractNumberedSeriesCandidate(fileName = '') {
   const qualityKw = '(?:bluray|brrip|bdrip|dvdrip|dvd|webrip|web[- ]?dl|hdtv|hdrip|microhd|remux|rip|\\d{3,4}p|[248]k|uhd|x26[45]|h26[45]|hevc|dual|multi|castellano|latino|spanish|spa|esp|sub|subs|vose|eng)';
   base = base.replace(new RegExp(`\\b${qualityKw}\\b.*$`, 'i'), '').trim();
 
-  // Buscar separador seguido de número al final: "Yo decido Amar - 59", "Yo decido Amar #59"
   const m = base.match(/^(.+?)\s*[-–—#:]+\s*(\d{1,4})\s*$/) || base.match(/^(.+?)\s+(\d{1,4})\s*$/);
   if (!m) return null;
 
   const cand = m[1].replace(/[-–—:._\s]+$/, '').trim();
   const epNum = parseInt(m[2], 10);
   if (epNum <= 0) return null;
-  // Años entre 1900 y 2099 se excluyen para no confundir películas con año
   if (m[2].length === 4 && epNum >= 1900 && epNum <= 2099) return null;
   if (!cand || cand.length < 2) return null;
   if (/^(?:video|pelicula|movie|serie|unknown|file|input|sin secci[oó]n)$/i.test(cand)) return null;
@@ -333,10 +362,6 @@ export function extractNumberedSeriesCandidate(fileName = '') {
   return { candidate: cand, episode: epNum };
 }
 
-/**
- * Detecta series numeradas aisladas (ej. "Yo decido Amar - 59").
- * REGLA ESTRICTA: SOLO SERIES y tiene que haber VARIOS episodios (>= 2) con el mismo nombre.
- */
 export function detectNumberedSeriesMap(files = []) {
   if (!Array.isArray(files) || files.length === 0) return new Map();
 
@@ -363,7 +388,6 @@ export function detectNumberedSeriesMap(files = []) {
 
   const validMap = new Map();
   for (const [norm, data] of groups.entries()) {
-    // Al menos 2 episodios distintos con el mismo patrón
     if (data.count >= 2) {
       validMap.set(norm, { candidate: data.candidate, count: data.count });
     }

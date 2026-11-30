@@ -318,7 +318,7 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
       <div style="background:rgba(56,189,248,0.1);padding:0.9rem 1.2rem;border-radius:8px;border:1px solid rgba(56,189,248,0.25);display:flex;align-items:center;justify-content:space-between;">
         <div>
           <strong style="color:#38bdf8;font-size:1.05rem;">${esc(file.name)}</strong>
-          <div style="color:#aaa;font-size:0.85rem;margin-top:0.2rem;">Tamaño: ${formatBytes(file.size)}</div>
+          <div style="color:#aaa;font-size:0.85rem;margin-top:0.2rem;">Tamaño: ${formatBytes(file.size)}${isMultiPartFile(file) ? ' · <span style="color:#38bdf8;font-weight:600;">⚡ Subida fragmentada multipart</span>' : ''}</div>
         </div>
         <button class="btn-secondary admin-btn-sm" data-focusable id="btn-change-file">Cambiar selección</button>
       </div>
@@ -1376,41 +1376,67 @@ async function executeUploadTask({
         if (isTaskCancelled(taskId)) throw new Error("Subida cancelada por el usuario");
         if (isTaskRestartRequested(taskId)) throw new Error("RESTART_REQUESTED");
 
-        const inputFile = await uploadFileChunked(client, {
-          file,
-          name: finalFilename,
-          isCancelled: () => isTaskCancelled(taskId),
-          isPaused: () => isTaskPaused(taskId),
-          waitIfPaused: () => waitIfPaused(taskId),
-          isRestartRequested: () => isTaskRestartRequested(taskId),
-          onProgress: (progress, speedStr, etaStr) => {
-            if (isTaskCancelled(taskId)) throw new Error("Subida cancelada por el usuario");
-            if (isTaskRestartRequested(taskId)) throw new Error("RESTART_REQUESTED");
-            const pct = Math.min(99, Math.round(progress * 100));
-            const uploadedBytes = Math.round(progress * file.size);
-            const detailStr = speedStr ? ` · ${speedStr}${etaStr ? ` · Restante: ${etaStr}` : ""}` : "";
-            setTaskStatus(`Subiendo: ${formatBytes(uploadedBytes)} / ${formatBytes(file.size)} (${pct}%)${detailStr}`, pct);
-          }
-        });
+        let sentMsg = null;
+        if (isMultiPartFile(file)) {
+          let videoDuration = 0;
+          try {
+            const videoInfo = await probeVideo(file, 4000);
+            videoDuration = videoInfo?.duration || 0;
+          } catch (_) {}
 
-        if (isTaskCancelled(taskId)) throw new Error("Subida cancelada por el usuario");
-        if (isTaskRestartRequested(taskId)) throw new Error("RESTART_REQUESTED");
+          sentMsg = await uploadMultiPartFile({
+            client,
+            peer,
+            file,
+            finalFilename,
+            caption,
+            videoDuration,
+            taskId,
+            setTaskStatus,
+            isCancelled: () => isTaskCancelled(taskId),
+            isPaused: () => isTaskPaused(taskId),
+            waitIfPaused: () => waitIfPaused(taskId),
+            isRestartRequested: () => isTaskRestartRequested(taskId),
+            uploadFileChunkedFn: uploadFileChunked,
+            sendFileSafeFn: sendFileSafe,
+          });
+        } else {
+          const inputFile = await uploadFileChunked(client, {
+            file,
+            name: finalFilename,
+            isCancelled: () => isTaskCancelled(taskId),
+            isPaused: () => isTaskPaused(taskId),
+            waitIfPaused: () => waitIfPaused(taskId),
+            isRestartRequested: () => isTaskRestartRequested(taskId),
+            onProgress: (progress, speedStr, etaStr) => {
+              if (isTaskCancelled(taskId)) throw new Error("Subida cancelada por el usuario");
+              if (isTaskRestartRequested(taskId)) throw new Error("RESTART_REQUESTED");
+              const pct = Math.min(99, Math.round(progress * 100));
+              const uploadedBytes = Math.round(progress * file.size);
+              const detailStr = speedStr ? ` · ${speedStr}${etaStr ? ` · Restante: ${etaStr}` : ""}` : "";
+              setTaskStatus(`Subiendo: ${formatBytes(uploadedBytes)} / ${formatBytes(file.size)} (${pct}%)${detailStr}`, pct);
+            }
+          });
 
-        setTaskStatus("Registrando mensaje y metadatos en Telegram…", 100);
+          if (isTaskCancelled(taskId)) throw new Error("Subida cancelada por el usuario");
+          if (isTaskRestartRequested(taskId)) throw new Error("RESTART_REQUESTED");
 
-        const sentMsg = await publishMediaSafe({
-          client,
-          peer,
-          file,
-          finalFilename,
-          inputFile,
-          caption,
-          videoAsDocument,
-          taskId,
-          setTaskStatus,
-          isCancelled: () => isTaskCancelled(taskId),
-          isRestartRequested: () => isTaskRestartRequested(taskId),
-        });
+          setTaskStatus("Registrando mensaje y metadatos en Telegram…", 100);
+
+          sentMsg = await publishMediaSafe({
+            client,
+            peer,
+            file,
+            finalFilename,
+            inputFile,
+            caption,
+            videoAsDocument,
+            taskId,
+            setTaskStatus,
+            isCancelled: () => isTaskCancelled(taskId),
+            isRestartRequested: () => isTaskRestartRequested(taskId),
+          });
+        }
 
         const messageId = extractMessageId(sentMsg);
         if (!messageId && !sentMsg?.__sentWithNoise) {

@@ -8,7 +8,7 @@ import { validateTvdbKey, clearTvdbCache } from '../metadata/tvdb.js';
 import { validateFanartKey } from '../metadata/fanart.js';
 import { loadProgress } from '../player/progress.js';
 import { getPosterCacheStats, optimizePosterCache, clearPosterCache, loadPoster } from '../metadata/posterCache.js';
-import { getDevicePosterSize, getDevicePosterQuality, setDevicePosterSettings } from '../settings/device.js';
+import { getDevicePosterSize, getDevicePosterQuality, setDevicePosterSettings, getTelegramAccountType, setTelegramAccountType } from '../settings/device.js';
 import { pruneOverrides, getOverridesSizeBytes } from '../metadata/overrides.js';
 import { patchRemoteProfile, saveDeviceEntry } from '../settings/profileSync.js';
 
@@ -583,6 +583,7 @@ function deviceSettings(profile, sync, onChanged) {
   const isAndroidApp = typeof window !== 'undefined' &&
     (window.Capacitor?.isNativePlatform?.() || window.Capacitor?.platform === 'android');
   const currentPlayer = (!isAndroidApp && devSettings.player === 'exoplayer') ? 'artplayer' : devSettings.player;
+  const currentAccountType = getTelegramAccountType();
   const currentSkip = devSettings.skipSeconds;
   const currentScale = devSettings.uiScale;
   const currentPixelZoomIdx = devSettings.pixelZoomIndex;
@@ -638,6 +639,27 @@ function deviceSettings(profile, sync, onChanged) {
             </div>
             <div class="settings-field-row" style="margin-top:0.65rem;">
               <button type="button" class="btn-ghost" data-focusable id="btn-device-skin" style="width:100%;text-align:center;font-weight:600;padding:0.65rem 1rem;">Skin</button>
+            </div>
+          </fieldset>
+
+          <fieldset class="settings-section">
+            <legend class="settings-legend">Cuenta Telegram (Subidas)</legend>
+            <div class="settings-radios">
+              <label class="settings-radio-label ${currentAccountType === "normal" ? "is-checked" : ""}" data-focusable tabindex="0" role="radio" aria-checked="${currentAccountType === "normal"}">
+                <input type="radio" name="tgAccountType" value="normal" ${currentAccountType === "normal" ? "checked" : ""}>
+                <div class="settings-radio-info">
+                  <strong>Cuenta Normal (2 GB)</strong>
+                  <small>Archivos mayores se dividen en partes de ~1.95 GB</small>
+                </div>
+              </label>
+
+              <label class="settings-radio-label ${currentAccountType === "premium" ? "is-checked" : ""}" data-focusable tabindex="0" role="radio" aria-checked="${currentAccountType === "premium"}">
+                <input type="radio" name="tgAccountType" value="premium" ${currentAccountType === "premium" ? "checked" : ""}>
+                <div class="settings-radio-info">
+                  <strong>Cuenta Premium ★ (4 GB)</strong>
+                  <small>Archivos mayores se dividen en partes de ~3.95 GB</small>
+                </div>
+              </label>
             </div>
           </fieldset>
 
@@ -701,6 +723,8 @@ function deviceSettings(profile, sync, onChanged) {
       const posterSize = Number(form?.elements.posterSize?.value) || 480;
       const posterQuality = Number(form?.elements.posterQuality?.value) || 0.72;
       setDevicePosterSettings(posterSize, posterQuality);
+    const tgAccountType = form.elements.tgAccountType?.value || 'normal';
+    setTelegramAccountType(tgAccountType);
       await clearPosterCache();
       // Recargar las portadas visibles: se descargan de nuevo y se guardan convertidas
       const imgs = [...document.querySelectorAll('img[data-poster-url]')];
