@@ -6,6 +6,7 @@ let bar = null;
 let showBtn = null;
 let isHidden = false;
 let hiddenSide = 'right'; // 'left' | 'right'
+let isMaximized = false;
 
 function esc(value) {
   return String(value ?? '')
