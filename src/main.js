@@ -19,7 +19,7 @@ import './style.css';
 import { createTelegramClient } from './core/telegram.js';
 import { createTelegramSync, getCachedProfiles } from './sync/telegramSync.js';
 import { loadLibrary, restoreLocalLibraryCache } from './library/channels.js';
-import { buildTitles, mergeMoviesByTmdb, attachAutoCollections } from './library/titles.js';
+import { buildTitles, mergeMoviesByTmdb, attachAutoCollections, needsTmdbEnrichment } from './library/titles.js';
 import { buildHomeRows, posterColor, hasLibraryChanges, smoothUpdateHomeRows, updateHomeContinueWatching } from './ui/home.js';
 import { getNewsPrefs } from './library/newsPrefs.js';
 import { initDpad, setBackHandler, focusFirst, focusInRow } from './ui/dpad.js';
@@ -392,19 +392,11 @@ export function isExternalTitle(t) {
 }
 let CHECKED = false;
 function getSectionSort(profileId, sectionId) {
-  try {
-    return localStorage.getItem(`tg_sort_${profileId}_${sectionId}`) || 'nombre';
-  } catch (_) {
-    return 'nombre';
-  }
+  try { return localStorage.getItem(`tg_sort_${profileId}_${sectionId}`) || 'nombre'; } catch (_) { return 'nombre'; }
 }
-
 function setSectionSort(profileId, sectionId, sortType) {
-  try {
-    localStorage.setItem(`tg_sort_${profileId}_${sectionId}`, sortType);
-  } catch (_) {}
+  try { localStorage.setItem(`tg_sort_${profileId}_${sectionId}`, sortType); } catch (_) {}
 }
-
 function getSectionSortOrder(profileId, sectionId, currentSort = 'nombre') {
   try {
     const saved = localStorage.getItem(`tg_sort_dir_${profileId}_${sectionId}`);
@@ -412,38 +404,18 @@ function getSectionSortOrder(profileId, sectionId, currentSort = 'nombre') {
   } catch (_) {}
   return currentSort === 'nombre' ? 'asc' : 'desc';
 }
-
 function setSectionSortOrder(profileId, sectionId, order) {
-  try {
-    localStorage.setItem(`tg_sort_dir_${profileId}_${sectionId}`, order);
-  } catch (_) {}
+  try { localStorage.setItem(`tg_sort_dir_${profileId}_${sectionId}`, order); } catch (_) {}
 }
 
 function getSectionViewMode(profileId, sectionId) {
-  try {
-    return localStorage.getItem(`tg_view_${profileId}_${sectionId}`) || 'grid';
-  } catch (_) {
-    return 'grid';
-  }
+  try { return localStorage.getItem(`tg_view_${profileId}_${sectionId}`) || 'grid'; } catch (_) { return 'grid'; }
 }
-
 function setSectionViewMode(profileId, sectionId, viewMode) {
-  try {
-    localStorage.setItem(`tg_view_${profileId}_${sectionId}`, viewMode);
-  } catch (_) {}
+  try { localStorage.setItem(`tg_view_${profileId}_${sectionId}`, viewMode); } catch (_) {}
 }
-
-function nextViewMode(current) {
-  if (current === 'grid') return 'posters';
-  if (current === 'posters') return 'logos';
-  return 'grid';
-}
-
-function viewModeShortLabel(mode) {
-  if (mode === 'logos') return 'Logos';
-  if (mode === 'posters') return 'Carrusel';
-  return 'Cuadrícula';
-}
+function nextViewMode(current) { return current === 'grid' ? 'posters' : current === 'posters' ? 'logos' : 'grid'; }
+function viewModeShortLabel(mode) { return mode === 'logos' ? 'Logos' : mode === 'posters' ? 'Carrusel' : 'Cuadrícula'; }
 
 function sortTitles(items, sortType, sortOrder = 'desc') {
   const list = [...items];
@@ -567,6 +539,37 @@ function updateBackgroundProgress(statusText) {
   }
 }
 
+function updateCardPosterInDom(title, profile = null) {
+  if (!title) return;
+  if (profile) applyImagePrefs(title, profile);
+  const displayName = title.metadata?.name || title.metadata?.title || title.nombre;
+  document.querySelectorAll('.lib-card').forEach(card => {
+    if (String(card.dataset.title) !== String(title.id)) return;
+    const nameEl = card.querySelector('.lib-card-name');
+    if (nameEl && displayName) nameEl.textContent = displayName;
+    const posterNameEl = card.querySelector('.poster-name');
+    if (posterNameEl && displayName) posterNameEl.textContent = displayName;
+    if (!title.metadata?.poster) return;
+    const poster = card.querySelector('.lib-card-poster');
+    if (!poster) return;
+    poster.classList.add('has-poster');
+    let image = poster.querySelector('img.poster-image');
+    if (!image) {
+      image = document.createElement('img');
+      image.className = 'poster-image';
+      image.alt = displayName;
+      image.loading = 'lazy';
+      image.setAttribute('data-poster-url', title.metadata.poster);
+      poster.prepend(image);
+    }
+    loadPoster(image, title.metadata.poster);
+  });
+  if (String(document.querySelector('.detail')?.dataset.title) === String(title.id)) {
+    if (profile) libraryViews.applyDetailMetadata(title, profile);
+    if (title.isSaga) libraryViews.applySagaFilmMetadata(title);
+  }
+}
+
 function startBackgroundLibraryCheck(tg) {
   if (BG_LIBRARY_PROMISE) return BG_LIBRARY_PROMISE;
   BG_LIBRARY_DONE = false;
@@ -582,16 +585,22 @@ function startBackgroundLibraryCheck(tg) {
       titles = attachAutoCollections(mergeMoviesByTmdb(titles));
       TITLES_CACHE = titles;
       CHECKED = true;
-      const pendingTitles = titles.filter(t => !isExternalTitle(t) && (!t.metadata || (t.isSaga && t.archivos?.some(f => !f.metadata))));
+      const pendingTitles = titles.filter(t => !isExternalTitle(t) && needsTmdbEnrichment(t));
       pendingTitles.forEach(t => TMDB_ATTEMPTED.add(t.id));
       if (pendingTitles.length > 0) {
         updateBackgroundProgress(`Identificando vídeos con TMDB (0/${pendingTitles.length})…`);
         metadataController?.abort();
         metadataController = new AbortController();
+        const profileId = localStorage.getItem('tgvideo_last_profile_id');
+        const profiles = typeof getCachedProfiles === 'function' ? getCachedProfiles() : [];
+        const curProfile = profiles.find(p => p.id === profileId) || profiles[0] || null;
         await enrichTitles(pendingTitles, {
           signal: metadataController.signal,
           onProgress: (d, total) => {
             updateBackgroundProgress(`Identificando vídeos con TMDB (${d}/${total})…`);
+          },
+          onUpdate: (title) => {
+            updateCardPosterInDom(title, curProfile);
           },
         });
         persistTitlesMetadata();
@@ -745,7 +754,7 @@ async function loadAndSyncAll(tg, sync, profile, { force = false } = {}) {
   let titles = applyOverridesAndUnbundle(TITLES_CACHE || []);
   titles = attachAutoCollections(mergeMoviesByTmdb(titles));
   TITLES_CACHE = titles;
-  const pendingTitles = titles.filter(t => !isExternalTitle(t) && (!t.metadata || (t.isSaga && t.archivos?.some(f => !f.metadata))));
+  const pendingTitles = titles.filter(t => !isExternalTitle(t) && needsTmdbEnrichment(t));
   pendingTitles.forEach(t => TMDB_ATTEMPTED.add(t.id));
   if (pendingTitles.length > 0) {
     showLoading(`Identificando vídeos con TMDB (0/${pendingTitles.length})…`);
@@ -755,6 +764,9 @@ async function loadAndSyncAll(tg, sync, profile, { force = false } = {}) {
       signal: metadataController.signal,
       onProgress: (d, total) => {
         showLoading(`Identificando vídeos con TMDB (${d}/${total})…`);
+      },
+      onUpdate: (title) => {
+        updateCardPosterInDom(title, profile);
       },
     });
     persistTitlesMetadata();
@@ -1214,7 +1226,7 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
       }
     }, 2500);
   };
-  const pendingBg = titles.filter(t => !isExternalTitle(t) && !TMDB_ATTEMPTED.has(t.id) && (!t.metadata || (t.isSaga && t.archivos?.some(f => !f.metadata))));
+  const pendingBg = titles.filter(t => !isExternalTitle(t) && !TMDB_ATTEMPTED.has(t.id) && needsTmdbEnrichment(t));
   if (BG_ENRICH && BG_ENRICH.profileId === profile.id) {
     if (pendingBg.length) perfLog(`TMDB en segundo plano ya en curso; ${pendingBg.length} pendientes nuevos esperan`);
   } else if (pendingBg.length > 0) {
@@ -1226,36 +1238,11 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
     const tEnrich = perfNow();
     perfLog(`TMDB segundo plano: ${pendingBg.length} títulos`);
     enrichTitles(pendingBg, { signal: metadataController.signal, onUpdate: title => {
-      applyImagePrefs(title, profile);
       saveMetaDebounced();
       if (title.metadata?.collection || (title.isSaga && title.archivos?.some(f => f.metadata))) {
         scheduleReattach();
       }
-      document.querySelectorAll('.lib-card').forEach(card => {
-        if (String(card.dataset.title) !== String(title.id)) return;
-        const displayName = title.metadata?.name || title.metadata?.title || title.nombre;
-        const nameEl = card.querySelector('.lib-card-name');
-        if (nameEl && displayName) nameEl.textContent = displayName;
-        const posterNameEl = card.querySelector('.poster-name');
-        if (posterNameEl && displayName) posterNameEl.textContent = displayName;
-        if (!title.metadata?.poster) return;
-        const poster = card.querySelector('.lib-card-poster');
-        if (!poster) return;
-        let image = poster.querySelector('img.poster-image');
-        if (!image) {
-          image = document.createElement('img');
-          image.className = 'poster-image';
-          image.alt = displayName;
-          image.loading = 'lazy';
-          image.setAttribute('data-poster-url', title.metadata.poster);
-          poster.prepend(image);
-        }
-        loadPoster(image, title.metadata.poster);
-      });
-      if (String(document.querySelector('.detail')?.dataset.title) === String(title.id)) {
-        libraryViews.applyDetailMetadata(title, profile);
-        if (title.isSaga) libraryViews.applySagaFilmMetadata(title);
-      }
+      updateCardPosterInDom(title, profile);
     } }).then(() => {
       // Tras enriquecer, re-agrupar películas con el mismo TMDB y colecciones automáticas
       if (!metadataController.signal.aborted && TITLES_CACHE) {
@@ -1460,14 +1447,15 @@ async function start() {
     window.sync = sync;
     initContextMenu({ tg, getTitles: () => TITLES_CACHE, getChannels: () => CHANNELS_CACHE });
 
-    // Sincronizaciones no bloqueantes en segundo plano
-    loadGlobalConfig(sync).catch(e => console.warn('[config]', e));
+    // Sincronizaciones en segundo plano
+    const configPromise = loadGlobalConfig(sync).catch(e => console.warn('[config]', e));
     loadOverrides(sync).catch(e => console.warn('[overrides]', e));
 
     // Mostrar el selector de perfiles de inmediato
     await showProfileSelector(tg, sync);
 
-    // Arrancar comprobación de biblioteca en segundo plano una vez renderizados los perfiles
+    // Asegurar que la configuración (clave TMDB, etc.) esté lista antes de la comprobación
+    await configPromise;
     startBackgroundLibraryCheck(tg);
   } catch (err) {
     console.error(err);

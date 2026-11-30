@@ -8,7 +8,7 @@ import { identifyTitlesInBulk } from './adminChannels.js';
 import { EXT_CHANNEL_TITLES_CACHE, isExternalFileHiddenSync, getEpisodeOverride, saveEpisodeOverride, applyEpisodeOverrides, filterSeriesFilesByMoves } from './externalTitlesCache.js';
 import { showEpisodeIdentificationModal } from './episodeIdentificationModal.js';
 import { showMoveEpisodeModal, executeEpisodeMove } from './moveEpisodeModal.js';
-import { groupTitles, unbundleTitles } from '../library/titles.js';
+import { groupTitles, unbundleTitles, needsTmdbEnrichment } from '../library/titles.js';
 import { getOverride, getOverrideByTmdbId } from '../metadata/overrides.js';
 import { prettyEpisodeName, isSeriesSynopsis, isGenericEpisodeTitle } from '../library/parse.js';
 import { extractTitleAndYear } from '../metadata/tmdb.js';
@@ -67,7 +67,7 @@ export function createLibraryViews(deps) {
       prewarmPosterCache(baseItems).catch(() => {});
 
       // Auto-enriquecer en segundo plano los títulos que aún no tengan metadatos
-      const pendingExt = baseItems.filter(t => !t.metadata && (t.tmdbId || ["pelicula", "serie", "documental"].includes(t.tipo)));
+      const pendingExt = baseItems.filter(t => needsTmdbEnrichment(t) && (t.tmdbId || ["pelicula", "serie", "documental"].includes(t.tipo)));
       if (pendingExt.length > 0) {
         enrichTitles(pendingExt, {
           onUpdate: (updatedTitle) => {

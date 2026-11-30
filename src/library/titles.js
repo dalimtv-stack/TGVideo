@@ -9,6 +9,18 @@ export function isExternalTitle(t) {
   );
 }
 
+export function needsTmdbEnrichment(t) {
+  if (!t) return false;
+  if (!t.metadata) return true;
+  if (t.metadata.fromCaption) return true;
+  if (!t.metadata.poster && !t.metadata.tmdbEnriched) return true;
+  if (t.isSaga && Array.isArray(t.archivos)) {
+    return t.archivos.some(f => !f.metadata || f.metadata.fromCaption || (!f.metadata.poster && !f.metadata.tmdbEnriched));
+  }
+  return false;
+}
+
+
 /**
  * Capa de datos: convierte canales (dedicados, contenedores de año y macro) en "Títulos" unificados.
  * No toca el DOM.
@@ -71,6 +83,7 @@ async function scanFiles(client, peer, ch, prevTop = 0) {
           cast: cap.cast || undefined,
           rating: cap.rating ? Number(cap.rating) : undefined,
           ageRating: cap.ageRating || undefined,
+          fromCaption: true,
         },
       });
     }
@@ -128,6 +141,7 @@ function makeTitle({ id, ch, name, origen, seccion, files }) {
     ageRating: firstWithMeta.ageRating || '',
     imdbId: firstWithMeta.imdbId || '',
     year: yearHint || '',
+    fromCaption: true,
   } : null;
 
   return {

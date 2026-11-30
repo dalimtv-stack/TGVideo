@@ -300,6 +300,33 @@ export function smoothUpdateHomeRows({
         existingCards.set(String(c.dataset.title), c);
       });
 
+      // Actualizar tarjetas existentes que ahora tienen póster o metadatos de TMDB
+      for (const [titleId, cardEl] of existingCards.entries()) {
+        const item = (newRow.items || []).find(it => String(it.id) === String(titleId));
+        if (!item) continue;
+        cardEl._titleData = item;
+        const displayName = item.metadata?.name || item.metadata?.title || item.nombre;
+        const nameEl = cardEl.querySelector('.lib-card-name');
+        if (nameEl && displayName) nameEl.textContent = displayName;
+        const posterNameEl = cardEl.querySelector('.poster-name');
+        if (posterNameEl && displayName) posterNameEl.textContent = displayName;
+        const posterUrl = item.metadata?.poster;
+        const posterEl = cardEl.querySelector('.lib-card-poster');
+        if (posterEl && posterUrl) {
+          posterEl.classList.add('has-poster');
+          let img = posterEl.querySelector('img.poster-image');
+          if (!img) {
+            img = document.createElement('img');
+            img.className = 'poster-image';
+            img.alt = displayName;
+            img.loading = 'lazy';
+            img.setAttribute('data-poster-url', posterUrl);
+            posterEl.prepend(img);
+          }
+          if (loadPoster) loadPoster(img, posterUrl);
+        }
+      }
+
       const newItems = (newRow.items || []).filter(item => !existingCards.has(String(item.id)));
       if (newItems.length > 0) {
         anyUpdated = true;

@@ -809,7 +809,7 @@ async function enrichSaga(title, { signal } = {}) {
   const query = cleanSearchName(title.nombre);
   const cacheKey = `tmdb_v2:collection:${directId || query.toLowerCase()}`;
   const cached = await kv.get(cacheKey).catch(() => null);
-  if (cached) { title.metadata = cached; return cached; }
+  if (cached && (cached.poster || cached.tmdbEnriched || cached.id)) { title.metadata = cached; return cached; }
   if (!getTmdbKey()) return null;
   let data;
   if (directId) data = await request(`/collection/${directId}`, {}, signal);
@@ -822,6 +822,7 @@ async function enrichSaga(title, { signal } = {}) {
     id: data.id, type: "collection", name: data.name || title.nombre,
     overview: data.overview || "", poster: imageUrl(data.poster_path),
     backdrop: imageUrl(data.backdrop_path, "w1280"),
+    tmdbEnriched: true,
   };
   await kv.set(cacheKey, metadata).catch(error => console.warn("[tmdb] Caché no disponible", error));
   title.metadata = metadata;
@@ -935,7 +936,7 @@ export async function enrichTitle(title, { signal } = {}) {
   const year = title.yearHint || parsed.year;
   const cacheKey = `tmdb_v2:${type}:${directId || `${query.toLowerCase()}:${year || ""}`}`;
   const cached = await kv.get(cacheKey).catch(() => null);
-  if (cached) {
+  if (cached && (cached.poster || cached.tmdbEnriched || cached.id)) {
     if (type === "movie" && cached.id && cached.collection === undefined && getTmdbKey()) {
       try {
         const full = await fetchTmdbFullDetails("movie", cached.id, signal);
@@ -1018,7 +1019,9 @@ export async function enrichTitle(title, { signal } = {}) {
   }
 
   if (!data) {
-    if (title.metadata) return title.metadata;
+    if (title.metadata && !title.metadata.fromCaption && (title.metadata.poster || title.metadata.tmdbEnriched)) {
+      return title.metadata;
+    }
     return null;
   }
 
@@ -1072,6 +1075,7 @@ export async function enrichTitle(title, { signal } = {}) {
     backdrop: imageUrl(data.backdrop_path, "w1280") || title.metadata?.backdrop || "",
     collection,
     ageRating,
+    tmdbEnriched: true,
   };
   await kv.set(cacheKey, metadata).catch(error => console.warn("[tmdb] Caché no disponible", error));
   title.metadata = metadata;

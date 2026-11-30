@@ -4,7 +4,7 @@ import { Api } from 'telegram';
 import { clearExternalChannelCache, applyEpisodeOverrides } from './externalTitlesCache.js';
 import { isVideoMessage, getFileName, parseCaption, parseEpisode, prettyName, detectTrailingSeriesMap, getTrailingSeriesForFile } from '../library/parse.js';
 import { extractTitleAndYear, extractTitlesFromCaption, enrichTitles } from '../metadata/tmdb.js';
-import { seriesNameFromFile, normalizeMovieKey } from '../library/titles.js';
+import { seriesNameFromFile, normalizeMovieKey, needsTmdbEnrichment } from '../library/titles.js';
 import { formatBytes } from '../core/utils.js';
 import { getOverride, getOverrideByTmdbId } from '../metadata/overrides.js';
 import { createKV } from '../core/kv.js';
@@ -789,7 +789,7 @@ async function startScanWithProgress({ dialog, topic, category, groupName, clien
  */
 export async function identifyTitlesInBulk(titlesToEnrich = [], { modalTitle = 'Identificar con TMDB en bloque', onProgress, onComplete } = {}) {
   const kv = defaultKv;
-  const pending = (titlesToEnrich || []).filter(t => !t.metadata?.id && !t.tmdbId);
+  const pending = (titlesToEnrich || []).filter(t => needsTmdbEnrichment(t));
   if (pending.length === 0) {
     alert('Todos los títulos seleccionados ya están identificados en TMDB.');
     return { total: 0, identified: 0 };
