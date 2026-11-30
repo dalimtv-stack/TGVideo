@@ -189,7 +189,7 @@ function cardHtml(t, progress) {
   return `
     <div class="lib-card" tabindex="0" data-focusable data-title="${esc(t.id)}">
       <div class="lib-card-poster ${posterUrl ? 'has-poster' : ''}" style="--pc:${posterColor(t.grupo + t.nombre)}">
-        ${posterUrl ? `<img class="poster-image" src="${esc(localPoster)}" data-poster-url="${esc(posterUrl)}" alt="${esc(displayName)}" loading="lazy" onerror="this.onerror=null;this.remove();">` : ''}
+        ${posterUrl ? `<img class="poster-image" src="${esc(localPoster)}" data-poster-url="${esc(posterUrl)}" alt="${esc(displayName)}" loading="lazy">` : ''}
         <span class="poster-group">${esc(t.grupo)}</span>
         <span class="poster-name">${esc(displayName)}</span>
         <span class="poster-meta">${metaBadge}</span>
@@ -407,7 +407,6 @@ function getSectionSortOrder(profileId, sectionId, currentSort = 'nombre') {
 function setSectionSortOrder(profileId, sectionId, order) {
   try { localStorage.setItem(`tg_sort_dir_${profileId}_${sectionId}`, order); } catch (_) {}
 }
-
 function getSectionViewMode(profileId, sectionId) {
   try { return localStorage.getItem(`tg_view_${profileId}_${sectionId}`) || 'grid'; } catch (_) { return 'grid'; }
 }
@@ -543,13 +542,15 @@ function updateCardPosterInDom(title, profile = null) {
   if (!title) return;
   if (profile) applyImagePrefs(title, profile);
   const displayName = title.metadata?.name || title.metadata?.title || title.nombre;
+  const posterUrl = title.metadata?.poster;
   document.querySelectorAll('.lib-card').forEach(card => {
     if (String(card.dataset.title) !== String(title.id)) return;
+    card._titleData = title;
     const nameEl = card.querySelector('.lib-card-name');
     if (nameEl && displayName) nameEl.textContent = displayName;
     const posterNameEl = card.querySelector('.poster-name');
     if (posterNameEl && displayName) posterNameEl.textContent = displayName;
-    if (!title.metadata?.poster) return;
+    if (!posterUrl) return;
     const poster = card.querySelector('.lib-card-poster');
     if (!poster) return;
     poster.classList.add('has-poster');
@@ -559,10 +560,13 @@ function updateCardPosterInDom(title, profile = null) {
       image.className = 'poster-image';
       image.alt = displayName;
       image.loading = 'lazy';
-      image.setAttribute('data-poster-url', title.metadata.poster);
+      image.setAttribute('data-poster-url', posterUrl);
       poster.prepend(image);
+    } else {
+      image.setAttribute('data-poster-url', posterUrl);
+      image.alt = displayName;
     }
-    loadPoster(image, title.metadata.poster);
+    loadPoster(image, posterUrl);
   });
   if (String(document.querySelector('.detail')?.dataset.title) === String(title.id)) {
     if (profile) libraryViews.applyDetailMetadata(title, profile);
@@ -600,7 +604,7 @@ function startBackgroundLibraryCheck(tg) {
             updateBackgroundProgress(`Identificando vídeos con TMDB (${d}/${total})…`);
           },
           onUpdate: (title) => {
-            updateCardPosterInDom(title, curProfile);
+            updateCardPosterInDom(title, window.currentProfile || curProfile);
           },
         });
         persistTitlesMetadata();
@@ -653,7 +657,7 @@ function startBackgroundLibraryCheck(tg) {
           cardHtml,
         });
         if (smoothOk) {
-          HOME_RENDERED_SNAPSHOT = titles.slice();
+          HOME_RENDERED_SNAPSHOT = titles.map(t => ({ id: t.id, poster: t.metadata?.poster || null, metaId: t.metadata?.id || null, name: t.metadata?.name || t.nombre, filesCount: t.archivos?.length || 0, date: t.ultimoMensajeFecha || 0 }));
           HOME_PROCESSED = { ref: titles, profileId: curProfile.id };
           perfLog('[bgLibrary] Novedades incorporadas suavemente con animación en la Home.');
         } else {
@@ -1203,7 +1207,7 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
   }, 80);
   perfLog(`showHome(${selectedSection}): render HTML+eventos ${Math.round(perfNow() - tBuild)} ms, total ${Math.round(perfNow() - tStart)} ms`);
   requestAnimationFrame(() => requestAnimationFrame(() => perfLog(`showHome(${selectedSection}): pintado en pantalla ${Math.round(perfNow() - tStart)} ms`)));
-  HOME_RENDERED_SNAPSHOT = (TITLES_CACHE || []).slice();
+  HOME_RENDERED_SNAPSHOT = (TITLES_CACHE || []).map(t => ({ id: t.id, poster: t.metadata?.poster || null, metaId: t.metadata?.id || null, name: t.metadata?.name || t.nombre, filesCount: t.archivos?.length || 0, date: t.ultimoMensajeFecha || 0 }));
   let metaSaveTimer = null;
   const saveMetaDebounced = () => {
     clearTimeout(metaSaveTimer);
@@ -1311,6 +1315,7 @@ async function showProfileSelector(tg, sync) {
           localStorage.setItem('tgvideo_last_profile_id', profile.id);
         }
         if (profile) {
+          if (window._configPromise) await window._configPromise.catch(() => {});
           showLoading('Sincronizando perfil…');
           await Promise.race([
             syncProfileOnly(sync, profile),
@@ -1449,6 +1454,7 @@ async function start() {
 
     // Sincronizaciones en segundo plano
     const configPromise = loadGlobalConfig(sync).catch(e => console.warn('[config]', e));
+    window._configPromise = configPromise;
     loadOverrides(sync).catch(e => console.warn('[overrides]', e));
 
     // Mostrar el selector de perfiles de inmediato

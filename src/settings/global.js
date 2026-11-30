@@ -4,6 +4,11 @@ const kv = createKV();
 const KEY = 'config_global_v1';
 let config = { v: 1, tmdb: { apiKey: '' }, fanart: { apiKey: '' }, tvdb: { apiKey: '', pin: '' }, cache: { maxMb: 100 }, updated_at: 0 };
 
+// Carga reactiva inmediata desde IndexedDB al importar el módulo
+kv.get(KEY).then(saved => {
+  if (saved) config = { ...config, ...saved };
+}).catch(() => {});
+
 export function getGlobalConfig() { return structuredClone(config); }
 export function getTmdbKey() {
   return config.tmdb?.apiKey || import.meta.env?.VITE_TMDB_DEMO_API_KEY || '';
@@ -24,14 +29,17 @@ export function getCacheMaxMb() {
   return Number(config.cache?.maxMb) || 100;
 }
 export async function loadGlobalConfig(sync) {
-  config = (await kv.get(KEY).catch(() => null)) || config;
-  try {
-    const remote = await sync.pullGlobalConfig({ ifDifferentThanMsgId: config._syncMessageId });
-    if (remote && (remote.updated_at || 0) >= (config.updated_at || 0)) {
-      config = { ...config, ...remote, _syncMessageId: remote._syncMessageId || config._syncMessageId };
-      await kv.set(KEY, config);
-    }
-  } catch (error) { console.warn('[config] No se pudo descargar configuración', error); }
+  const local = await kv.get(KEY).catch(() => null);
+  if (local) config = { ...config, ...local };
+  if (sync && typeof sync.pullGlobalConfig === 'function') {
+    try {
+      const remote = await sync.pullGlobalConfig({ ifDifferentThanMsgId: config._syncMessageId });
+      if (remote && (remote.updated_at || 0) >= (config.updated_at || 0)) {
+        config = { ...config, ...remote, _syncMessageId: remote._syncMessageId || config._syncMessageId };
+        await kv.set(KEY, config);
+      }
+    } catch (error) { console.warn('[config] No se pudo descargar configuración', error); }
+  }
   return getGlobalConfig();
 }
 export async function saveGlobalConfig(sync, options = {}) {

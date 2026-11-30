@@ -201,6 +201,13 @@ export async function restoreLocalLibraryCache(kv, libKey = 'library_v2', { buil
     const savedObj = await kv.get(libKey).catch(() => null);
     if (!savedObj) return null;
     if (Array.isArray(savedObj.titles) && savedObj.titles.length > 0) {
+      if (savedObj.metadataMap) {
+        for (const t of savedObj.titles) {
+          if (!t.metadata?.poster && savedObj.metadataMap[t.id]) {
+            t.metadata = { ...(t.metadata || {}), ...savedObj.metadataMap[t.id] };
+          }
+        }
+      }
       return { titles: savedObj.titles, channels: savedObj.channels || [] };
     }
     if (savedObj.channels && savedObj.cache && typeof buildTitles === 'function') {

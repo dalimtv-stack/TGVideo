@@ -809,7 +809,7 @@ async function enrichSaga(title, { signal } = {}) {
   const query = cleanSearchName(title.nombre);
   const cacheKey = `tmdb_v2:collection:${directId || query.toLowerCase()}`;
   const cached = await kv.get(cacheKey).catch(() => null);
-  if (cached && (cached.poster || cached.tmdbEnriched || cached.id)) { title.metadata = cached; return cached; }
+  if (cached && (cached.poster || cached.tmdbEnriched)) { title.metadata = cached; return cached; }
   if (!getTmdbKey()) return null;
   let data;
   if (directId) data = await request(`/collection/${directId}`, {}, signal);
@@ -936,7 +936,7 @@ export async function enrichTitle(title, { signal } = {}) {
   const year = title.yearHint || parsed.year;
   const cacheKey = `tmdb_v2:${type}:${directId || `${query.toLowerCase()}:${year || ""}`}`;
   const cached = await kv.get(cacheKey).catch(() => null);
-  if (cached && (cached.poster || cached.tmdbEnriched || cached.id)) {
+  if (cached && (cached.poster || cached.tmdbEnriched)) {
     if (type === "movie" && cached.id && cached.collection === undefined && getTmdbKey()) {
       try {
         const full = await fetchTmdbFullDetails("movie", cached.id, signal);
@@ -997,6 +997,16 @@ export async function enrichTitle(title, { signal } = {}) {
   if (!id) {
     // Respaldo: probar con el caption de los mensajes (p. ej. "Taxi Driver (1976) Drama | Crimen…")
     id = await searchByCaptions(type, title, query, signal);
+  }
+  if (!id) {
+    // Búsqueda cruzada (serie <-> película) por si el tipo fue categorizado al revés
+    const altType = type === "tv" ? "movie" : "tv";
+    id = await searchTmdbCandidates(altType, query, year, signal);
+    if (!id) id = await searchByCaptions(altType, title, query, signal);
+    if (id) {
+      type = altType;
+      title.tipo = altType === "tv" ? "serie" : "pelicula";
+    }
   }
   if (!id) {
     console.log(`[tmdb] Sin identificar: "${title.nombre}" (búsqueda "${query}"${year ? ` ${year}` : ""})`);

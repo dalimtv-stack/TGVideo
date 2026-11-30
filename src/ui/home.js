@@ -322,6 +322,9 @@ export function smoothUpdateHomeRows({
             img.loading = 'lazy';
             img.setAttribute('data-poster-url', posterUrl);
             posterEl.prepend(img);
+          } else {
+            img.setAttribute('data-poster-url', posterUrl);
+            img.alt = displayName;
           }
           if (loadPoster) loadPoster(img, posterUrl);
         }

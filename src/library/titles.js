@@ -20,7 +20,6 @@ export function needsTmdbEnrichment(t) {
   return false;
 }
 
-
 /**
  * Capa de datos: convierte canales (dedicados, contenedores de año y macro) en "Títulos" unificados.
  * No toca el DOM.
