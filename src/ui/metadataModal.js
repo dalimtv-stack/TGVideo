@@ -250,6 +250,10 @@ export function showMetadataModal(title, onUpdated, { client, peerOf, profile, s
           const isCollection = title.isSaga || selected.type === 'collection';
           if (isCollection) {
             title.isSaga = true;
+            title.grupo = 'Sagas';
+            selected.isSaga = true;
+            selected.isCollection = true;
+            selected.type = 'collection';
           }
           title.metadata = selected;
           title.tmdbId = selected.id;

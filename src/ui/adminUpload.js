@@ -499,7 +499,7 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
     const isTvOrEp = isTv || isEp || season !== null;
     const synInputVal = document.getElementById("meta-synopsis")?.value?.trim() || "";
     const epSynopsisVal = isTvOrEp
-      ? (synInputVal && !isSeriesSynopsis(synInputVal, currentTmdbExtra.overview) ? synInputVal : (currentTmdbExtra.episodeOverview || ""))
+      ? (synInputVal && !isSeriesSynopsis(synInputVal, currentTmdbExtra.overview) ? synInputVal : (currentTmdbExtra.episodeOverview || synInputVal || currentTmdbExtra.overview || ""))
       : (synInputVal || currentTmdbExtra.overview || "");
     const epTitleInputVal = document.getElementById("meta-episodetitle")?.value?.trim();
     const epTitleVal = isTvOrEp
@@ -812,6 +812,7 @@ function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null) {
           const sectionInput = document.getElementById('meta-section');
           if (sectionInput && isSeriesMode) {
             sectionInput.value = title;
+            populateChannelSelect('upload-target-channel', client, 'Series');
           }
           const seriesSectionInput = document.getElementById('meta-series-section');
           if (seriesSectionInput) {

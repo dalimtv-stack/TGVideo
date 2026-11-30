@@ -918,8 +918,17 @@ export async function enrichTitle(title, { signal } = {}) {
   }
 
   if (title.isSaga) return enrichSaga(title, { signal });
-  const type = title.tipo === "serie" ? "tv" : "movie";
-  const directId = parseTmdbId(title.tmdbId || title.archivos.find(f => f.tmdbId)?.tmdbId);
+  const hasSeriesFiles = title.archivos && title.archivos.some(f => (
+    (Number(f.season) > 0 || Number(f.episode) > 0) ||
+    f.captionEpisodeOverride ||
+    parseEpisode(f.captionFileName || f.fileName || f.label)?.season > 0 ||
+    parseEpisode(f.captionFileName || f.fileName || f.label)?.episode > 0
+  ));
+  if (hasSeriesFiles && title.tipo !== "serie") {
+    title.tipo = "serie";
+  }
+  let type = title.tipo === "serie" ? "tv" : "movie";
+  const directId = parseTmdbId(title.tmdbId || title.archivos?.find(f => f.tmdbId)?.tmdbId);
   const parsed = extractTitleAndYear(title.nombre);
   const query = parsed.title;
   // Priorizar siempre el año explícito entre paréntesis extraído inicialmente en yearHint
@@ -992,8 +1001,27 @@ export async function enrichTitle(title, { signal } = {}) {
     console.log(`[tmdb] Sin identificar: "${title.nombre}" (búsqueda "${query}"${year ? ` ${year}` : ""})`);
     return null;
   }
-  const append = type === "tv" ? "content_ratings,external_ids" : "release_dates,external_ids";
-  const data = await request(`/${type}/${id}`, { append_to_response: append }, signal);
+  let data = null;
+  const append = type === "tv" ? "content_ratings,external_ids,credits" : "release_dates,external_ids,credits";
+  try {
+    data = await request(`/${type}/${id}`, { append_to_response: append }, signal);
+  } catch (err) {
+    if (String(err?.message || err).includes('404')) {
+      const altType = type === "tv" ? "movie" : "tv";
+      const altAppend = altType === "tv" ? "content_ratings,external_ids,credits" : "release_dates,external_ids,credits";
+      try {
+        data = await request(`/${altType}/${id}`, { append_to_response: altAppend }, signal);
+        type = altType;
+        title.tipo = altType === "tv" ? "serie" : "pelicula";
+      } catch (_) {}
+    }
+  }
+
+  if (!data) {
+    if (title.metadata) return title.metadata;
+    return null;
+  }
+
   const ageRating = parseAgeRatingFromTmdb(data, type);
   const imdbId = data.external_ids?.imdb_id || data.imdb_id || "";
   const col = data.belongs_to_collection;
@@ -1019,11 +1047,32 @@ export async function enrichTitle(title, { signal } = {}) {
     } catch (_) {}
   }
 
-  const metadata = { id: data.id, type, name: data.name || data.title, overview: data.overview, rating,
-    imdbRating, tmdbRating,
-    imdbId, hasImdbRating,
-    date: data.first_air_date || data.release_date, last_air_date: data.last_air_date || "", poster: imageUrl(data.poster_path), backdrop: imageUrl(data.backdrop_path, "w1280"),
-    collection, ageRating };
+  const crew = data.credits?.crew || [];
+  const director = crew.find(c => c.job === "Director")?.name || data.created_by?.map(c => c.name).join(", ") || title.metadata?.director || "";
+  const writer = crew.find(c => c.job === "Screenplay" || c.job === "Writer" || c.job === "Story")?.name || title.metadata?.writer || "";
+  const cast = (data.credits?.cast || []).slice(0, 5).map(c => c.name).join(", ") || title.metadata?.cast || "";
+
+  const metadata = {
+    id: data.id,
+    type,
+    name: data.name || data.title || title.metadata?.name || title.nombre,
+    title: data.title || data.name || title.metadata?.title || title.nombre,
+    overview: data.overview || title.metadata?.overview || "",
+    director,
+    writer,
+    cast,
+    rating,
+    imdbRating,
+    tmdbRating,
+    imdbId,
+    hasImdbRating,
+    date: data.first_air_date || data.release_date || title.metadata?.date || "",
+    last_air_date: data.last_air_date || "",
+    poster: imageUrl(data.poster_path) || title.metadata?.poster || "",
+    backdrop: imageUrl(data.backdrop_path, "w1280") || title.metadata?.backdrop || "",
+    collection,
+    ageRating,
+  };
   await kv.set(cacheKey, metadata).catch(error => console.warn("[tmdb] Caché no disponible", error));
   title.metadata = metadata;
   if (metadata.id) title.tmdbId = metadata.id;

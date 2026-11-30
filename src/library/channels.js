@@ -108,16 +108,18 @@ export async function loadLibrary(client) {
 
   const add = (entity, top = 0) => {
     if (!entity) return;
-    // Soporte tanto para canales broadcast ('Channel') como grupos privados ('Chat' o supergrupos)
     if (entity.className !== 'Channel' && entity.className !== 'Chat') return;
-    // Solo canales a los que el usuario está unido o propios (nunca canales donde no es miembro)
     if (entity.left === true) return;
     const info = parseChannelTitle(entity.title || '');
     if (!info) return;
 
-    found.set(String(entity.id), {
-      id: String(entity.id),
-      hash: String(entity.accessHash || ''),
+    const id = String(entity.id);
+    const existing = found.get(id);
+    const effectiveTop = Math.max(Number(top) || 0, Number(existing?.top) || 0);
+
+    found.set(id, {
+      id,
+      hash: String(entity.accessHash || existing?.hash || ''),
       name: info.name,
       group: info.group,
       category: info.category,
@@ -125,22 +127,13 @@ export async function loadLibrary(client) {
       isYearContainer: !!info.isYearContainer,
       isSaga: !!info.isSaga,
       title: entity.title,
-      // id del último mensaje: si cambia, el canal se ha modificado
-      top: top || found.get(String(entity.id))?.top || 0,
+      top: effectiveTop,
     });
   };
 
-  // 1. Búsqueda rápida por entidades con sufijo tgstorage (1 sola llamada RPC rápida)
+  // 1. Diálogos activos (iteración completa para tener topMessage exacto de cada canal y evitar re-escaneos innecesarios)
   try {
-    const searchRes = await client.invoke(new Api.contacts.Search({ q: "tgstorage", limit: 100 }));
-    (searchRes.chats || []).forEach(c => add(c, 0));
-  } catch (e) {
-    console.warn("[library] búsqueda rápida de canales falló:", e);
-  }
-
-  // 2. Diálogos activos (con límite de 100 para evitar paginar el historial completo de chats del usuario)
-  try {
-    for await (const dialog of client.iterDialogs({ limit: 100 })) {
+    for await (const dialog of client.iterDialogs({})) {
       const topMsgId = dialog.message?.id || dialog.dialog?.topMessage || 0;
       add(dialog.entity, topMsgId);
     }
@@ -148,14 +141,22 @@ export async function loadLibrary(client) {
     console.warn("[library] active dialogs scan failed", e);
   }
 
-  // 3. Diálogos archivados (con límite de 100)
+  // 2. Diálogos archivados (folder: 1)
   try {
-    for await (const dialog of client.iterDialogs({ archived: true, limit: 100 })) {
+    for await (const dialog of client.iterDialogs({ folder: 1 })) {
       const topMsgId = dialog.message?.id || dialog.dialog?.topMessage || 0;
       add(dialog.entity, topMsgId);
     }
   } catch (e) {
     console.warn("[library] archived dialogs scan failed", e);
+  }
+
+  // 3. Búsqueda rápida tgstorage como respaldo para canales no abiertos recientemente
+  try {
+    const searchRes = await client.invoke(new Api.contacts.Search({ q: "tgstorage", limit: 100 }));
+    (searchRes.chats || []).forEach(c => add(c, 0));
+  } catch (e) {
+    console.warn("[library] búsqueda rápida de canales falló:", e);
   }
 
   const list = [...found.values()];

@@ -499,6 +499,10 @@ function applyOverridesAndUnbundle(titles = []) {
     if (ov) {
       t.metadata = ov;
       t.tmdbId = ov.id || t.tmdbId;
+      if (ov.isSaga || ov.isCollection || ov.type === 'collection') {
+        t.isSaga = true;
+        t.grupo = 'Sagas';
+      }
     }
     if (t.isSaga && Array.isArray(t.archivos)) {
       for (const f of t.archivos) {

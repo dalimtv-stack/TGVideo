@@ -51,16 +51,27 @@ async function scanFiles(client, peer, ch, prevTop = 0) {
         rawCaption,
         caption: rawCaption,
         label: prettyName(fileName), section: cap.section || null,
-        synopsis: (!isSeriesSynopsis(cap.synopsis) ? cap.synopsis : null),
+        synopsis: cap.synopsis || null,
         episodeTitle: (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : null),
         tmdbId: cap.tmdbId ? String(cap.tmdbId).trim() : null, imdbId: cap.imdbId ? String(cap.imdbId).trim() : null, rating: cap.rating ? Number(cap.rating) : null,
+        director: cap.director || null,
+        writer: cap.writer || null,
+        cast: cap.cast || null,
+        ageRating: cap.ageRating || null,
+        captionSynopsis: cap.synopsis || null,
+        captionTitle: cap.title || null,
         season: ep?.season, episode: ep?.episode, captionEpisodeOverride: captionHasEpisode,
         size: Number(doc?.size?.toString?.() || doc?.size || 0),
         duration: durAttr?.duration || 0, mimeType: doc?.mimeType || "video/mp4", date: msg.date,
-        metadata: ((cap.episodeTitle && !isGenericEpisodeTitle(cap.episodeTitle)) || (cap.synopsis && !isSeriesSynopsis(cap.synopsis))) ? {
-          name: (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : undefined),
-          overview: (!isSeriesSynopsis(cap.synopsis) ? cap.synopsis : undefined),
-        } : undefined,
+        metadata: {
+          name: (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : undefined) || cap.title || undefined,
+          overview: cap.synopsis || undefined,
+          director: cap.director || undefined,
+          writer: cap.writer || undefined,
+          cast: cap.cast || undefined,
+          rating: cap.rating ? Number(cap.rating) : undefined,
+          ageRating: cap.ageRating || undefined,
+        },
       });
     }
   } catch (err) {
@@ -89,11 +100,35 @@ function sortFiles(files, tipo) {
 }
 
 function makeTitle({ id, ch, name, origen, seccion, files }) {
-  const tipo = ch.category === 'Películas' ? 'pelicula' : ch.category === 'Series' ? 'serie' : ch.category === 'Deportes' ? 'deporte' : ch.category === 'Música' ? 'musica' : 'serie';
+  const hasSeriesFiles = files && files.some(f => (
+    (Number(f.season) > 0 || Number(f.episode) > 0) ||
+    f.captionEpisodeOverride ||
+    parseEpisode(f.captionFileName || f.fileName || f.label)?.season > 0 ||
+    parseEpisode(f.captionFileName || f.fileName || f.label)?.episode > 0
+  ));
+  let tipo = ch.category === 'Películas' ? 'pelicula' : ch.category === 'Series' ? 'serie' : ch.category === 'Deportes' ? 'deporte' : ch.category === 'Música' ? 'musica' : 'serie';
+  if (hasSeriesFiles) {
+    tipo = 'serie';
+  }
   sortFiles(files, tipo);
   const parsedName = extractTitleAndYear(name);
   const fileYear = files.map(f => f.yearHint || extractTitleAndYear(f.captionFileName || f.fileName || f.label).year).find(Boolean) || null;
   const yearHint = parsedName.year || fileYear || null;
+
+  const firstWithMeta = files.find(f => f.tmdbId || f.synopsis || f.captionSynopsis || f.director || f.cast || f.rating);
+  const captionMetadata = firstWithMeta ? {
+    id: firstWithMeta.tmdbId || null,
+    name: name,
+    title: name,
+    overview: firstWithMeta.captionSynopsis || firstWithMeta.synopsis || '',
+    director: firstWithMeta.director || '',
+    writer: firstWithMeta.writer || '',
+    cast: firstWithMeta.cast || '',
+    rating: firstWithMeta.rating || null,
+    ageRating: firstWithMeta.ageRating || '',
+    imdbId: firstWithMeta.imdbId || '',
+    year: yearHint || '',
+  } : null;
 
   return {
     id: String(id), tipo, grupo: ch.group, nombre: name,
@@ -103,6 +138,7 @@ function makeTitle({ id, ch, name, origen, seccion, files }) {
     tmdbId: files.find(f => f.tmdbId)?.tmdbId || null,
     imdbId: files.find(f => f.imdbId)?.imdbId || null,
     yearHint,
+    metadata: captionMetadata || undefined,
   };
 }
 
@@ -588,31 +624,37 @@ export async function buildTitles(client, channels, peerOf, onProgress, cache = 
     const prevTop = prev?.top != null ? Number(prev.top) : null;
     const curTop = ch.top != null ? Number(ch.top) : null;
 
-    if (prev && (!client || (prevTop != null && curTop != null && prevTop === curTop && prev.title === ch.title))) {
-      files = (prev.files || []).map(f => ({ ...f, channel: f.channel || ch }));
+    if (prev && prev.files && prev.files.length > 0) {
+      if (!client || prev.title !== ch.title || curTop == null || curTop <= 0 || (prevTop != null && curTop <= prevTop)) {
+        // Reusar caché previa si no hay novedades conocidas: evita RPC innecesarias y elimina bloqueos por FloodWait
+        files = prev.files.map(f => ({ ...f, channel: f.channel || ch }));
+      } else if (curTop > prevTop) {
+        // Escaneo incremental SOLO de mensajes nuevos
+        try {
+          const newFiles = await scanFiles(client, peerOf(ch), ch, prevTop);
+          const newKeys = new Set(newFiles.map(f => `${ch.id}:${f.messageId}`));
+          const keptPrev = prev.files.filter(f => !newKeys.has(`${ch.id}:${f.messageId}`));
+          files = [...newFiles, ...keptPrev].map(f => ({ ...f, channel: f.channel || ch }));
+        } catch (e) {
+          console.warn("[titles] escaneo incremental falló, usando caché previa:", ch.title, e);
+          files = prev.files.map(f => ({ ...f, channel: f.channel || ch }));
+        }
+      } else {
+        files = prev.files.map(f => ({ ...f, channel: f.channel || ch }));
+      }
     } else if (!client) {
       files = (prev?.files || []).map(f => ({ ...f, channel: f.channel || ch }));
-    } else if (prev && prev.files && prev.files.length > 0 && prevTop != null && curTop != null && curTop > prevTop) {
-      try {
-        const newFiles = await scanFiles(client, peerOf(ch), ch, prevTop);
-        const newKeys = new Set(newFiles.map(f => `${ch.id}:${f.messageId}`));
-        const keptPrev = prev.files.filter(f => !newKeys.has(`${ch.id}:${f.messageId}`));
-        files = [...newFiles, ...keptPrev].map(f => ({ ...f, channel: f.channel || ch }));
-        await new Promise(r => setTimeout(r, 80));
-      } catch (e) {
-        console.warn("[titles] escaneo incremental falló, usando caché previa:", ch.title, e);
-        files = (prev.files || []).map(f => ({ ...f, channel: f.channel || ch }));
-      }
     } else {
+      // Canal nuevo nunca antes escaneado
       try {
         files = await scanFiles(client, peerOf(ch), ch, 0);
-        await new Promise(r => setTimeout(r, 120));
       } catch (e) {
-        console.warn("[titles] no se pudo leer:", ch.title, e);
+        console.warn("[titles] no se pudo leer canal nuevo:", ch.title, e);
         if (prev?.files) files = (prev.files || []).map(f => ({ ...f, channel: f.channel || ch }));
       }
     }
-    newCache[String(ch.id)] = { top: ch.top, title: ch.title, files: files.map(f => ({ ...f })) };
+    const maxTop = Math.max(Number(ch.top) || 0, Number(prev?.top) || 0);
+    newCache[String(ch.id)] = { top: maxTop, title: ch.title, files: files.map(f => ({ ...f })) };
 
     // Filtro: NO mostrar canales vacíos en TGVideo
     if (!files || files.length === 0) {
