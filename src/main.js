@@ -819,7 +819,7 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
   const sportTitles = titles.filter(t => t.tipo === 'deporte' && !isExternalTitle(t));
   const musicTitles = titles.filter(t => t.tipo === 'musica' && !isExternalTitle(t));
   const sectionDefs = [
-    ...(titles.length ? [{ id: 'inicio', label: 'Inicio', items: titles }] : []),
+    { id: 'inicio', label: 'Inicio', items: titles },
     ...(favoriteTitles.length ? [{ id: 'favoritos', label: 'Favoritos', items: favoriteTitles }] : []),
     ...(movieTitles.length ? [{ id: 'peliculas', label: 'Películas', items: movieTitles }] : []),
     ...(seriesTitles.length ? [{ id: 'series', label: 'Series', items: seriesTitles }] : []),

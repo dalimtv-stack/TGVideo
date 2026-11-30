@@ -566,15 +566,10 @@ export async function buildTitles(client, channels, peerOf, onProgress, cache = 
   const newCache = {};
   let done = 0;
 
-  // Concurrencia controlada para escanear canales en Telegram (máximo 2 a la vez)
-  // evitando saturar messages.GetHistory y previniendo bloqueos por FLOOD_WAIT
-  const CHANNEL_CONCURRENCY = 2;
-  let nextChannelIndex = 0;
-  const channelWorkers = Array.from({ length: Math.min(CHANNEL_CONCURRENCY, channels.length) }, async () => {
-    while (nextChannelIndex < channels.length) {
-      const rawChannel = channels[nextChannelIndex++];
-    // Recupera las banderas derivadas también de la caché local creada antes de esta mejora.
-    const ch = { ...rawChannel };
+  const processChannel = async (rawChannel) => {
+    try {
+      // Recupera las banderas derivadas también de la caché local creada antes de esta mejora.
+      const ch = { ...rawChannel };
     const parsed = parseChannelTitle(ch.title);
     if (!parsed) {
       onProgress?.(++done, channels.length);
@@ -883,6 +878,20 @@ export async function buildTitles(client, channels, peerOf, onProgress, cache = 
       titles.push(makeTitle({ id: ch.id, ch, name: ch.name, origen: 'dedicado', files }));
     }
     onProgress?.(++done, channels.length);
+    } catch (channelErr) {
+      console.warn('[titles] Error procesando canal:', rawChannel?.title, channelErr);
+      onProgress?.(++done, channels.length);
+    }
+  };
+
+  // Concurrencia controlada para escanear canales en Telegram (máximo 2 a la vez)
+  // evitando saturar messages.GetHistory y previniendo bloqueos por FLOOD_WAIT
+  const CHANNEL_CONCURRENCY = 2;
+  let nextChannelIndex = 0;
+  const channelWorkers = Array.from({ length: Math.min(CHANNEL_CONCURRENCY, channels.length) }, async () => {
+    while (nextChannelIndex < channels.length) {
+      const rawChannel = channels[nextChannelIndex++];
+      await processChannel(rawChannel);
     }
   });
   await Promise.all(channelWorkers);
