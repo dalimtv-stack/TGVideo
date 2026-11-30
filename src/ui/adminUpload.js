@@ -1,8 +1,9 @@
 // src/ui/adminUpload.js
 // Módulo para configurar y realizar la subida de vídeos a canales ::tgstorage en segundo plano con barra inferior.
+import { Buffer } from 'buffer';
 import { Api, helpers } from 'telegram';
 import { loadLibrary } from '../library/channels.js';
-import { buildStandardCaption, prettyName, parseEpisode } from '../library/parse.js';
+import { buildStandardCaption, prettyName, parseEpisode, isSeriesSynopsis, isGenericEpisodeTitle } from '../library/parse.js';
 import { seriesNameFromFile } from '../library/titles.js';
 import { fetchTmdbFullDetails, fetchSeasonEpisodes } from '../metadata/tmdb.js';
 import { searchTmdbManual, cleanSearchName, extractTitleAndYear, parseTmdbId } from '../metadata/tmdb.js';
@@ -453,15 +454,16 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
   });
 
   document.getElementById('btn-start-upload')?.addEventListener('click', () => {
-    const finalFilename = document.getElementById('meta-final-filename')?.value?.trim() || file.name;
-    const targetSelect = document.getElementById('upload-target-channel');
-    const targetChannelId = targetSelect?.value;
-    const targetTitle = targetSelect?.selectedOptions?.[0]?.text || 'tgstorage';
+    try {
+      const finalFilename = document.getElementById('meta-final-filename')?.value?.trim() || file.name;
+      const targetSelect = document.getElementById('upload-target-channel');
+      const targetChannelId = targetSelect?.value;
+      const targetTitle = targetSelect?.selectedOptions?.[0]?.text || 'tgstorage';
 
-    if (!targetChannelId) {
-      alert('Por favor, selecciona un canal de destino.');
-      return;
-    }
+      if (!targetChannelId) {
+        alert('Por favor, selecciona un canal de destino.');
+        return;
+      }
 
     const typeSelect = document.getElementById('upload-tmdb-type');
     const isTv = typeSelect?.value === 'tv';
@@ -509,6 +511,8 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
     const mediaType = document.getElementById('upload-media-type')?.value || (isVideoFile(file, finalFilename) ? 'video' : 'document');
     const videoAsDocument = mediaType === 'document';
 
+    alert(`Se ha iniciado la subida de "${finalFilename}" en segundo plano.\nPuedes seguir navegando mientras se procesa en la barra inferior.`);
+
     startBackgroundUpload({
       file,
       finalFilename,
@@ -519,6 +523,10 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
       client,
       tg
     });
+    } catch (err) {
+      console.error('[adminUpload] Error al iniciar subida:', err);
+      alert('Error al iniciar la subida: ' + (err?.message || String(err)));
+    }
   });
 }
 

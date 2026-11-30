@@ -617,7 +617,7 @@ function startBackgroundLibraryCheck(tg) {
           newsPrefs: getNewsPrefs(curProfile),
           libraryViews,
           tg,
-          sync,
+          sync: bgSync,
           profile: curProfile,
           loadPoster,
           cardHtml,
@@ -627,7 +627,7 @@ function startBackgroundLibraryCheck(tg) {
           HOME_PROCESSED = { ref: titles, profileId: curProfile.id };
           perfLog('[bgLibrary] Novedades incorporadas suavemente con animación en la Home.');
         } else {
-          showHome(tg, sync, curProfile, { fast: true });
+          showHome(tg, bgSync, curProfile, { fast: true });
         }
       }
       return TITLES_CACHE;

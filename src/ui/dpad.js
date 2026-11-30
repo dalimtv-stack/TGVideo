@@ -165,6 +165,8 @@ function focusAndReveal(el) {
   el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
 }
 
+const focusCenter = focusAndReveal;
+
 function getBottomUploadBarTarget() {
   const uploadBar = document.getElementById('admin-global-upload-bar');
   if (uploadBar && uploadBar.offsetParent) {

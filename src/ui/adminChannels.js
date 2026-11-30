@@ -788,6 +788,7 @@ async function startScanWithProgress({ dialog, topic, category, groupName, clien
  * mostrando una ventana modal con barra de progreso y persistiendo los metadatos.
  */
 export async function identifyTitlesInBulk(titlesToEnrich = [], { modalTitle = 'Identificar con TMDB en bloque', onProgress, onComplete } = {}) {
+  const kv = defaultKv;
   const pending = (titlesToEnrich || []).filter(t => !t.metadata?.id && !t.tmdbId);
   if (pending.length === 0) {
     alert('Todos los títulos seleccionados ya están identificados en TMDB.');

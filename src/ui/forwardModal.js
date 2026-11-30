@@ -1157,11 +1157,11 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
             : (targetChannel?.section || targetChannel?.group || curFile.section || cap.section || 'Películas');
 
           const fileMeta = isCurEpSeries ? meta : (curFile.metadata || null);
-          const epInfo = isCurEpSeries ? (curEp || parseEpisode(curFilename) || parseEpisode(curFile.fileName || '')) : null;
+          const epInfo = isCurEpSeries ? (parseEpisode(curFilename) || parseEpisode(curFile.fileName || '')) : null;
           const sNum = epInfo?.season > 0 ? epInfo.season : (curFile.season > 0 ? curFile.season : (cap.season > 0 ? cap.season : null));
           const eNum = epInfo?.episode > 0 ? epInfo.episode : (curFile.episode > 0 ? curFile.episode : (cap.episode > 0 ? cap.episode : null));
           const cleanFwdEpTitle = (!isGenericEpisodeTitle(curFile.episodeTitle) ? curFile.episodeTitle : "") || (!isGenericEpisodeTitle(curFile.metadata?.name) ? curFile.metadata?.name : "") || (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : "");
-          const cleanFwdSyn = (!isSeriesSynopsis(curFile.synopsis, seriesMeta?.overview) ? curFile.synopsis : "") || (fileMeta?.overview && !isSeriesSynopsis(fileMeta.overview, seriesMeta?.overview) ? fileMeta.overview : "") || (!isSeriesSynopsis(cap.synopsis, seriesMeta?.overview) ? cap.synopsis : "");
+          const cleanFwdSyn = (!isSeriesSynopsis(curFile.synopsis, meta?.overview) ? curFile.synopsis : "") || (fileMeta?.overview && !isSeriesSynopsis(fileMeta.overview, meta?.overview) ? fileMeta.overview : "") || (!isSeriesSynopsis(cap.synopsis, meta?.overview) ? cap.synopsis : "");
           const epCaption = buildStandardCaption({
             fileName: curFilename,
             season: isCurEpSeries ? sNum : null,

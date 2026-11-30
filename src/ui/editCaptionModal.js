@@ -164,6 +164,7 @@ export function showEditCaptionModal({
 
   const channelObj = currentSelectedFile?.channel || title?.channel || title?.origen;
   const channelTitle = channelObj?.title || channelObj?.name || title?.grupo || 'Canal Telegram';
+  const isSeries = title?.tipo === 'serie' || filesList.some(f => (f?.season && f.season > 0) || (f?.episode && f.episode > 0) || Boolean(f?.seriesName));
 
   const modalTitle = hasMultipleFiles
     ? `Editar caption/datos Telegram (${title.nombre || 'Título'})`
@@ -475,8 +476,8 @@ export function showEditCaptionModal({
 
       try {
         let tmdbId = parseTmdbId(inputTmdb?.value?.trim()) || null;
-        const isSeries = title?.tipo === 'serie' || Boolean(currentSelectedFile?.season);
-        const mediaType = isSeries ? 'tv' : 'movie';
+        const isSeriesEffective = isSeries || Boolean(currentSelectedFile?.season);
+        const mediaType = isSeriesEffective ? 'tv' : 'movie';
         let foundDetails = null;
 
         // Si ya hay un ID TMDB introducido, consultar directamente
