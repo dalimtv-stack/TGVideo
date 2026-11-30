@@ -73,3 +73,26 @@ export function getTelegramMaxFileSize(type) {
   const t = type || getTelegramAccountType();
   return t === 'premium' ? TELEGRAM_MAX_PREMIUM_BYTES : TELEGRAM_MAX_NORMAL_BYTES;
 }
+
+/**
+ * Indica si el usuario ya ha configurado o confirmado explícitamente su tipo de cuenta de Telegram.
+ */
+export function hasConfiguredTelegramAccountType() {
+  if (typeof localStorage === "undefined") return false;
+  return localStorage.getItem("tgvideo_telegram_account_type") !== null;
+}
+
+/**
+ * Intenta detectar automáticamente si la cuenta conectada tiene Telegram Premium mediante client.getMe().
+ */
+export async function detectTelegramAccountType(client) {
+  try {
+    if (client && typeof client.getMe === "function") {
+      const me = await client.getMe();
+      if (me && typeof me.premium === "boolean") {
+        return me.premium ? "premium" : "normal";
+      }
+    }
+  } catch (_) {}
+  return null;
+}
