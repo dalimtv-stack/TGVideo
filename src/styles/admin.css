@@ -664,6 +664,37 @@
   to { transform: translateY(0); }
 }
 
+.admin-global-upload-bar.is-maximized {
+  max-height: 82vh !important;
+  height: 82vh !important;
+  display: flex !important;
+  flex-direction: column !important;
+  border-top-left-radius: 12px;
+  border-top-right-radius: 12px;
+  border-top: 2px solid #38bdf8;
+  box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.85);
+  transition: height 0.22s ease, max-height 0.22s ease;
+}
+
+.admin-global-upload-bar.is-maximized .admin-uploads-list {
+  scrollbar-width: thin;
+  scrollbar-color: #38bdf8 rgba(255, 255, 255, 0.05);
+}
+
+.admin-global-upload-bar.is-maximized .admin-uploads-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.admin-global-upload-bar.is-maximized .admin-uploads-list::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 4px;
+}
+
+.admin-global-upload-bar.is-maximized .admin-uploads-list::-webkit-scrollbar-thumb {
+  background: #38bdf8;
+  border-radius: 4px;
+}
+
 .admin-upload-bar-inner {
   display: flex;
   align-items: center;

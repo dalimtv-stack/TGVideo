@@ -27,6 +27,18 @@ function ensureBar() {
   if (!existing._hasUploadTasksListener) {
     existing._hasUploadTasksListener = true;
     existing.addEventListener('click', (e) => {
+      const toggleMaxBtn = e.target.closest('[data-toggle-maximize]');
+      if (toggleMaxBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        isMaximized = !isMaximized;
+        render();
+        setTimeout(() => {
+          document.getElementById('upload-bar-btn-toggle-max')?.focus?.({ preventScroll: true });
+        }, 50);
+        return;
+      }
+
       const hideSideBtn = e.target.closest('[data-hide-side]');
       if (hideSideBtn) {
         e.preventDefault();
@@ -196,10 +208,52 @@ function render() {
   const root = ensureBar();
   root.style.display = 'block';
 
-  // Contenedor principal limitado a un máximo de 3 líneas con scroll
+  if (isMaximized) {
+    root.className = 'admin-global-upload-bar is-maximized';
+    root.style.height = '82vh';
+    root.style.maxHeight = '82vh';
+    root.style.display = 'flex';
+    root.style.flexDirection = 'column';
+  } else {
+    root.className = 'admin-global-upload-bar';
+    root.style.height = '';
+    root.style.maxHeight = '';
+    root.style.display = 'block';
+    root.style.flexDirection = '';
+  }
+
+  const scrollEl = root.querySelector('.admin-uploads-list');
+  const prevScrollTop = scrollEl ? scrollEl.scrollTop : 0;
+
+  // Contenedor principal: modo normal compacto o modo maximizado extendido
   root.innerHTML = `
-    <div class="admin-uploads-container" style="max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 0.5rem;">
-      <div class="admin-uploads-list" style="max-height: 135px; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 0.45rem; padding-right: 4px;">
+    <div class="admin-uploads-container" style="max-width: 1200px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 0.5rem; ${isMaximized ? 'height: 100%; flex: 1; min-height: 0;' : ''}">
+      ${isMaximized ? `
+        <div class="admin-uploads-header" style="display: flex; justify-content: space-between; align-items: center; padding-bottom: 0.55rem; border-bottom: 1px solid rgba(255,255,255,0.12); gap: 0.75rem; flex-wrap: wrap;">
+          <div style="display: flex; align-items: center; gap: 0.65rem;">
+            <span style="font-size: 1.25rem;">📋</span>
+            <div>
+              <div style="font-weight: 700; color: #f8fafc; font-size: 1.05rem; letter-spacing: -0.01em;">
+                Cola de descargas y transferencias
+              </div>
+              <div style="font-size: 0.78rem; color: #94a3b8;">
+                ${activeCount > 0 ? `${activeCount} tarea(s) en curso o pendientes` : 'Todas las tareas han finalizado'}
+              </div>
+            </div>
+            <span style="font-size: 0.78rem; background: rgba(56,189,248,0.18); border: 1px solid rgba(56,189,248,0.35); color: #7dd3fc; padding: 2px 9px; border-radius: 9999px; font-weight: 600; margin-left: 0.4rem;">
+              ${list.length} en total
+            </span>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 0.6rem;">
+            <button type="button" class="upload-bar-btn-restore" data-toggle-maximize data-focusable tabindex="0" title="Restaurar a la barra inferior normal" style="background: rgba(56,189,248,0.15); border: 1px solid rgba(56,189,248,0.4); border-radius: 5px; color: #38bdf8; padding: 0.35rem 0.85rem; font-size: 0.82rem; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 0.35rem; transition: background 0.15s;">
+              <span>🗗</span><span>Restaurar barra</span>
+            </button>
+          </div>
+        </div>
+      ` : ''}
+
+      <div class="admin-uploads-list" style="${isMaximized ? 'flex: 1; max-height: calc(82vh - 110px); min-height: 180px;' : 'max-height: 135px;'} overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 0.45rem; padding-right: 4px;">
         ${list.map(t => `
           <div class="admin-upload-bar-inner" data-task-id="${esc(t.id)}" style="display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 38px;">
             <div class="admin-upload-bar-left" style="display: flex; align-items: center; gap: 0.7rem; min-width: 0; flex: 1;">
@@ -246,11 +300,15 @@ function render() {
         `).join('')}
       </div>
 
-      <!-- Barra inferior de control: Ocultar (izq/der), Parar todo y Limpiar -->
-      <div style="display: flex; justify-content: space-between; align-items: center; color: #94a3b8; font-size: 0.78rem; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 0.4rem; margin-top: 0.1rem; gap: 0.5rem; flex-wrap: wrap;">
+      <!-- Barra inferior de control: Ocultar (izq/der), Maximizar/Restaurar, Parar todo y Limpiar -->
+      <div style="display: flex; justify-content: space-between; align-items: center; color: #94a3b8; font-size: 0.78rem; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 0.4rem; margin-top: auto; gap: 0.5rem; flex-wrap: wrap;">
         <div style="display: flex; align-items: center; gap: 0.5rem;">
           <button type="button" id="upload-bar-btn-hide-left" data-hide-side="left" data-focusable tabindex="0" aria-label="Ocultar a la izquierda" style="background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); border-radius: 4px; color: #cbd5e1; padding: 0.25rem 0.65rem; font-size: 0.78rem; cursor: pointer; display: flex; align-items: center; gap: 0.3rem;">
             <span>◀ Ocultar</span>
+          </button>
+          <button type="button" id="upload-bar-btn-toggle-max" data-toggle-maximize data-focusable tabindex="0" title="${isMaximized ? 'Restaurar tamaño original de la barra' : 'Maximizar la cola para ver todas las tareas pendientes'}" style="background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.3); border-radius: 4px; color: #38bdf8; padding: 0.25rem 0.75rem; font-size: 0.78rem; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 0.35rem;">
+            <span>${isMaximized ? '🗗' : '⛶'}</span>
+            <span>${isMaximized ? 'Restaurar barra' : 'Maximizar cola'}</span>
           </button>
         </div>
 
@@ -273,6 +331,11 @@ function render() {
       </div>
     </div>
   `;
+
+  if (prevScrollTop > 0) {
+    const newScrollEl = root.querySelector('.admin-uploads-list');
+    if (newScrollEl) newScrollEl.scrollTop = prevScrollTop;
+  }
 }
 
 export function startUploadTask(title, status = 'Iniciando…', percent = 0, onCancel = null) {
@@ -461,5 +524,23 @@ export async function waitIfPaused(id) {
   if (!current || !current.paused) return;
   while (current && current.paused && !current.cancelled && !current.restartRequested) {
     await new Promise(r => setTimeout(r, 400));
+  }
+}
+
+export function isUploadBarMaximized() {
+  return isMaximized;
+}
+
+export function maximizeUploadBar() {
+  if (!isMaximized) {
+    isMaximized = true;
+    render();
+  }
+}
+
+export function restoreUploadBar() {
+  if (isMaximized) {
+    isMaximized = false;
+    render();
   }
 }
