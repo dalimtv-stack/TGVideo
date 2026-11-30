@@ -87,6 +87,20 @@ function parseEpisodeHelper(name = '', fallbackIdx = 1) {
 /**
  * Lee duración y dimensiones de un MP4 en el navegador mediante <video>.
  */
+export async function ensureConnected(client) {
+  try {
+    if (client?.getSender) {
+      const s = await client.getSender(client.session.dcId).catch(() => null);
+      if (s && !s.isConnected?.()) {
+        await s.connect().catch(() => {});
+      }
+    }
+    if (client?.connect && (!client.connected || (client._sender && !client._sender.isConnected?.()))) {
+      await client.connect().catch(() => {});
+    }
+  } catch (_) {}
+}
+
 export async function probeVideo(file, timeoutMs = 8000) {
   return new Promise((resolve) => {
     let settled = false;
@@ -991,10 +1005,10 @@ async function startConcurrentUploads({
  */
 async function uploadFileChunked(client, { file, name, onProgress, isCancelled, isPaused, waitIfPaused, isRestartRequested, workers }) {
   const size = file.size;
-  const fileName = name || file.name || 'video.mp4';
+  const fileName = name || file.name || "video.mp4";
   const LARGE_FILE_THRESHOLD = 10 * 1024 * 1024;
   const isLarge = size > LARGE_FILE_THRESHOLD;
-  const partSize = 512 * 1024; // 512 KB por bloque (estándar máximo Telegram para archivos y vídeos)
+  const partSize = 512 * 1024; // 512 KB por bloque (estándar máximo Telegram)
   const partCount = Math.ceil(size / partSize);
 
   let fileId;
@@ -1010,21 +1024,46 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
     fileId = id;
   }
 
-  await client.getSender(client.session.dcId).catch(() => {});
+  await ensureConnected(client);
 
-  // Subida concurrente en paralelo: entre 4 y 6 workers saturan la conexión y aceleran la transferencia hasta 5x
-  const workerCount = Math.max(1, Math.min(workers || (size > 500 * 1024 * 1024 ? 5 : 4), 6, partCount));
+  // Subida concurrente en paralelo adaptativa: hasta 10 workers para ficheros pesados
+  const workerCount = Math.max(1, Math.min(
+    workers || (size > 1024 * 1024 * 1024 ? 10 : (size > 200 * 1024 * 1024 ? 8 : 6)),
+    10,
+    partCount
+  ));
 
   let nextPartIndex = 0;
   let uploadedBytes = 0;
   let activeError = null;
+  let isAborted = false;
+  let abortReason = null;
+
+  const checkAbort = () => {
+    if (isAborted) throw (abortReason || new Error("Subida interrumpida"));
+    if (typeof isCancelled === "function" && isCancelled()) {
+      isAborted = true;
+      abortReason = new Error("Subida cancelada por el usuario");
+      throw abortReason;
+    }
+    if (typeof isRestartRequested === "function" && isRestartRequested()) {
+      isAborted = true;
+      abortReason = new Error("RESTART_REQUESTED");
+      throw abortReason;
+    }
+    if (activeError) {
+      isAborted = true;
+      abortReason = activeError;
+      throw abortReason;
+    }
+  };
 
   // Medición de velocidad y tiempo restante
   const startTime = Date.now();
   let lastSpeedCalcTime = startTime;
   let lastCalcBytes = 0;
-  let currentSpeedStr = '';
-  let currentEtaStr = '';
+  let currentSpeedStr = "";
+  let currentEtaStr = "";
 
   const updateSpeedAndEta = () => {
     const now = Date.now();
@@ -1048,19 +1087,16 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
   };
 
   async function uploadWorker() {
-    while (nextPartIndex < partCount && !activeError) {
-      if (typeof isCancelled === 'function' && isCancelled()) {
-        throw new Error('Subida cancelada por el usuario');
-      }
-      if (typeof isRestartRequested === 'function' && isRestartRequested()) {
-        throw new Error('RESTART_REQUESTED');
-      }
-      if (typeof waitIfPaused === 'function') {
+    while (nextPartIndex < partCount && !isAborted) {
+      checkAbort();
+      if (typeof waitIfPaused === "function") {
         await waitIfPaused();
+        checkAbort();
+        await ensureConnected(client);
       }
 
       const j = nextPartIndex++;
-      if (j >= partCount) break;
+      if (j >= partCount || isAborted) break;
 
       const start = j * partSize;
       const end = Math.min(size, (j + 1) * partSize);
@@ -1070,21 +1106,20 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
 
       let sent = false;
       let retries = 0;
-      while (!sent) {
-        if (typeof isCancelled === 'function' && isCancelled()) {
-          throw new Error('Subida cancelada por el usuario');
-        }
-        if (typeof isRestartRequested === 'function' && isRestartRequested()) {
-          throw new Error('RESTART_REQUESTED');
-        }
-        if (typeof waitIfPaused === 'function') {
+      while (!sent && !isAborted) {
+        checkAbort();
+        if (typeof waitIfPaused === "function") {
           await waitIfPaused();
+          checkAbort();
+          await ensureConnected(client);
         }
-        if (activeError) throw activeError;
 
         let sender = null;
         try {
           sender = await client.getSender(client.session.dcId);
+          if (sender && !sender.isConnected?.()) {
+            await sender.connect().catch(() => {});
+          }
           const sendPromise = isLarge
             ? sender.send(new Api.upload.SaveBigFilePart({
                 fileId,
@@ -1098,38 +1133,36 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
                 bytes,
               }));
 
-          // Protección contra cuelgues indefinidos en socket de Telegram
+          // Timeout de 22s por bloque para detectar bloqueos rápidamente
           const timeoutPromise = new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('TIMEOUT_CHUNK_STALL')), 35000)
+            setTimeout(() => reject(new Error("TIMEOUT_CHUNK_STALL")), 22000)
           );
 
           await Promise.race([sendPromise, timeoutPromise]);
           sent = true;
         } catch (err) {
+          if (isAborted) break;
           retries++;
-          if (err?.message === 'TIMEOUT_CHUNK_STALL' || (sender && !sender.isConnected?.())) {
-            console.warn(`[upload] Bloque ${j} congelado o socket desconectado, reconectando sender (intento ${retries})...`);
-            try {
-              if (client?.getSender) {
-                const s = await client.getSender(client.session.dcId).catch(() => null);
-                if (s?.connect) await s.connect().catch(() => {});
-              }
-            } catch (_) {}
-            await new Promise(r => setTimeout(r, 1200));
-          } else if (err?.className === 'FloodWaitError' || err?.errorMessage === 'FLOOD_WAIT') {
+          if (err?.message === "TIMEOUT_CHUNK_STALL" || (sender && !sender.isConnected?.())) {
+            console.warn(`[upload] Bloque ${j} congelado o socket desconectado, reconectando (intento ${retries})...`);
+            await ensureConnected(client);
+            await new Promise(r => setTimeout(r, 600));
+          } else if (err?.className === "FloodWaitError" || err?.errorMessage === "FLOOD_WAIT") {
             await new Promise(r => setTimeout(r, (err.seconds || 2) * 1000));
           } else if (retries < 10) {
-            await new Promise(r => setTimeout(r, 1000 * Math.min(retries, 5)));
+            await new Promise(r => setTimeout(r, 700 * Math.min(retries, 4)));
           } else {
+            isAborted = true;
             activeError = err;
             throw err;
           }
         }
       }
 
+      if (isAborted) break;
       uploadedBytes += (end - start);
       updateSpeedAndEta();
-      if (typeof onProgress === 'function') {
+      if (typeof onProgress === "function") {
         onProgress(uploadedBytes / size, currentSpeedStr, currentEtaStr);
       }
     }
@@ -1148,8 +1181,113 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
         id: fileId,
         parts: partCount,
         name: fileName,
-        md5Checksum: '',
+        md5Checksum: "",
       });
+}
+
+async function publishMediaSafe({
+  client,
+  peer,
+  file,
+  finalFilename,
+  inputFile,
+  caption,
+  videoAsDocument,
+  taskId,
+  setTaskStatus,
+  isCancelled,
+  isRestartRequested,
+}) {
+  const safeCaption = fitTelegramCaption(caption, 1024);
+  const filenameAttr = new Api.DocumentAttributeFilename({ fileName: finalFilename });
+
+  const checkAbort = () => {
+    if (typeof isCancelled === "function" && isCancelled()) throw new Error("Subida cancelada por el usuario");
+    if (typeof isRestartRequested === "function" && isRestartRequested()) throw new Error("RESTART_REQUESTED");
+  };
+
+  checkAbort();
+  await ensureConnected(client);
+  checkAbort();
+
+  let sentMsg = null;
+  let sentAsVideo = false;
+
+  if (!videoAsDocument) {
+    try {
+      setTaskStatus("Preparando metadatos de vídeo…", 100);
+      const videoInfo = await probeVideo(file, 6000);
+      checkAbort();
+
+      const dims = estimateVideoDimensions(finalFilename, videoInfo.width, videoInfo.height);
+      const videoDuration = videoInfo.duration || 0;
+
+      setTaskStatus("Publicando vídeo en Telegram…", 100);
+      const videoAttr = new Api.DocumentAttributeVideo({
+        duration: videoDuration,
+        w: dims.w,
+        h: dims.h,
+        supportsStreaming: true,
+      });
+
+      const opts = {
+        file: inputFile,
+        caption: safeCaption,
+        forceDocument: false,
+        supportsStreaming: true,
+        attributes: [videoAttr, filenameAttr],
+      };
+
+      if (videoInfo.thumb instanceof File) {
+        opts.thumb = videoInfo.thumb;
+      }
+
+      try {
+        await ensureConnected(client);
+        checkAbort();
+        const sendPromise = sendFileSafe(client, peer, opts);
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("TIMEOUT_SEND_VIDEO")), opts.thumb ? 35000 : 50000)
+        );
+        sentMsg = await Promise.race([sendPromise, timeoutPromise]);
+        sentAsVideo = true;
+      } catch (thumbOrVideoErr) {
+        checkAbort();
+        console.warn("[upload] Envío con vídeo/miniatura falló o excedió tiempo, reintentando sin miniatura:", thumbOrVideoErr?.message || thumbOrVideoErr);
+        delete opts.thumb;
+        await ensureConnected(client);
+        checkAbort();
+        const retryPromise = sendFileSafe(client, peer, opts);
+        const retryTimeout = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("TIMEOUT_SEND_VIDEO_RETRY")), 50000)
+        );
+        sentMsg = await Promise.race([retryPromise, retryTimeout]);
+        sentAsVideo = true;
+      }
+    } catch (e) {
+      checkAbort();
+      console.warn("[upload] Falló publicación como vídeo, reintentando como documento plano:", e?.message || e);
+      setTaskStatus("Reintentando publicación como documento en Telegram…", 100);
+    }
+  }
+
+  if (!sentAsVideo) {
+    checkAbort();
+    await ensureConnected(client);
+    checkAbort();
+    const docPromise = sendFileSafe(client, peer, {
+      file: inputFile,
+      caption: safeCaption,
+      forceDocument: true,
+      attributes: [filenameAttr],
+    });
+    const docTimeout = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("TIMEOUT_SEND_DOCUMENT")), 60000)
+    );
+    sentMsg = await Promise.race([docPromise, docTimeout]);
+  }
+
+  return sentMsg;
 }
 
 export async function startBackgroundUpload({
@@ -1168,7 +1306,7 @@ export async function startBackgroundUpload({
     else if (window.tg?.getClient) client = window.tg.getClient();
   }
   if (!client) {
-    alert('Cliente de Telegram no disponible para realizar la subida.');
+    alert("Cliente de Telegram no disponible para realizar la subida.");
     return;
   }
 
@@ -1182,18 +1320,16 @@ export async function startBackgroundUpload({
 
   try {
     let peer = null;
-    // 1. Resolución directa si tg dispone de peerOf
-    if (tg?.peerOf && typeof targetChannelId === 'object') {
+    if (tg?.peerOf && typeof targetChannelId === "object") {
       try { peer = tg.peerOf(targetChannelId); } catch (_) {}
     }
 
-    // 2. Intento con getInputEntity
     if (!peer && client?.getInputEntity) {
       try {
         peer = await client.getInputEntity(targetChannelId);
       } catch (_) {
         try {
-          const clean = String(targetChannelId).replace(/^-100/, '').replace(/^-/, '');
+          const clean = String(targetChannelId).replace(/^-100/, "").replace(/^-/, "");
           peer = await client.getInputEntity(`-100${clean}`);
         } catch (_) {}
       }
@@ -1204,17 +1340,19 @@ export async function startBackgroundUpload({
 
     setTaskStatus(`Iniciando transferencia de ${formatBytes(file.size)}…`, 1);
 
-    let inputFile = null;
     let uploadSuccess = false;
     while (!uploadSuccess) {
       if (isTaskCancelled(taskId)) {
-        failUploadTask(taskId, 'Subida cancelada por el usuario');
+        failUploadTask(taskId, "Subida cancelada por el usuario");
         return;
       }
       clearTaskRestart(taskId);
 
       try {
-        inputFile = await uploadFileChunked(client, {
+        if (isTaskCancelled(taskId)) throw new Error("Subida cancelada por el usuario");
+        if (isTaskRestartRequested(taskId)) throw new Error("RESTART_REQUESTED");
+
+        const inputFile = await uploadFileChunked(client, {
           file,
           name: finalFilename,
           isCancelled: () => isTaskCancelled(taskId),
@@ -1222,115 +1360,63 @@ export async function startBackgroundUpload({
           waitIfPaused: () => waitIfPaused(taskId),
           isRestartRequested: () => isTaskRestartRequested(taskId),
           onProgress: (progress, speedStr, etaStr) => {
-            if (isTaskCancelled(taskId)) throw new Error('Subida cancelada por el usuario');
-            if (isTaskRestartRequested(taskId)) throw new Error('RESTART_REQUESTED');
-            const pct = Math.min(100, Math.round(progress * 100));
+            if (isTaskCancelled(taskId)) throw new Error("Subida cancelada por el usuario");
+            if (isTaskRestartRequested(taskId)) throw new Error("RESTART_REQUESTED");
+            const pct = Math.min(99, Math.round(progress * 100));
             const uploadedBytes = Math.round(progress * file.size);
-            const detailStr = speedStr ? ` · ${speedStr}${etaStr ? ` · Restante: ${etaStr}` : ''}` : '';
+            const detailStr = speedStr ? ` · ${speedStr}${etaStr ? ` · Restante: ${etaStr}` : ""}` : "";
             setTaskStatus(`Subiendo: ${formatBytes(uploadedBytes)} / ${formatBytes(file.size)} (${pct}%)${detailStr}`, pct);
           }
         });
+
+        if (isTaskCancelled(taskId)) throw new Error("Subida cancelada por el usuario");
+        if (isTaskRestartRequested(taskId)) throw new Error("RESTART_REQUESTED");
+
+        setTaskStatus("Registrando mensaje y metadatos en Telegram…", 100);
+
+        const sentMsg = await publishMediaSafe({
+          client,
+          peer,
+          file,
+          finalFilename,
+          inputFile,
+          caption,
+          videoAsDocument,
+          taskId,
+          setTaskStatus,
+          isCancelled: () => isTaskCancelled(taskId),
+          isRestartRequested: () => isTaskRestartRequested(taskId),
+        });
+
+        const messageId = extractMessageId(sentMsg);
+        if (!messageId && !sentMsg?.__sentWithNoise) {
+          throw new Error("Telegram no devolvió el identificador del mensaje; no se puede confirmar que el archivo se publicara en el canal");
+        }
+
+        finishUploadTask(taskId, `✅ Subida completada con éxito en ${targetTitle}`);
+        console.log("[upload] Subida finalizada:", { finalFilename, messageId, targetTitle });
+
+        try {
+          await kv.del(LIB_KEY);
+        } catch (_) {}
+
         uploadSuccess = true;
       } catch (err) {
-        if (err?.message === 'RESTART_REQUESTED' || isTaskRestartRequested(taskId)) {
+        if (err?.message === "RESTART_REQUESTED" || isTaskRestartRequested(taskId)) {
           clearTaskRestart(taskId);
-          setTaskStatus('🔄 Reiniciando subida desde el 0%…', 0);
+          setTaskStatus("🔄 Reiniciando subida desde el 0%…", 0);
           await new Promise(r => setTimeout(r, 600));
           continue;
         }
-        if (isTaskCancelled(taskId) || err?.message === 'Subida cancelada por el usuario') {
-          failUploadTask(taskId, 'Subida cancelada por el usuario');
+        if (isTaskCancelled(taskId) || err?.message === "Subida cancelada por el usuario") {
+          failUploadTask(taskId, "Subida cancelada por el usuario");
           return;
         }
         throw err;
       }
     }
-
-    setTaskStatus('Registrando mensaje y metadatos en Telegram…', 100);
-
-    const safeCaption = fitTelegramCaption(caption, 1024);
-    if (safeCaption.length < String(caption || '').length) {
-      console.warn(`[upload] Caption recortado a ${safeCaption.length}/1024 caracteres (límite Telegram)`);
-    }
-    const filenameAttr = new Api.DocumentAttributeFilename({ fileName: finalFilename });
-
-    let sentMsg = null;
-    let sentAsVideo = false;
-    let videoInfo = { duration: 0, width: 0, height: 0, thumb: null };
-
-    if (!videoAsDocument) {
-      // Vídeo nativo de Telegram: streaming, carátula, duración y reproductor
-      try {
-        setTaskStatus('Preparando vídeo (duración y miniatura)…');
-        videoInfo = await probeVideo(file);
-        const dims = estimateVideoDimensions(finalFilename, videoInfo.width, videoInfo.height);
-        const videoDuration = videoInfo.duration || 0;
-
-        setTaskStatus('Publicando como vídeo en Telegram…');
-        const videoAttr = new Api.DocumentAttributeVideo({
-          duration: videoDuration,
-          w: dims.w,
-          h: dims.h,
-          supportsStreaming: true,
-        });
-
-        const opts = {
-          file: inputFile,
-          caption: safeCaption,
-          forceDocument: false,
-          supportsStreaming: true,
-          attributes: [videoAttr, filenameAttr],
-        };
-
-        if (videoInfo.thumb instanceof File) {
-          opts.thumb = videoInfo.thumb;
-        }
-
-        try {
-          sentMsg = await sendFileSafe(client, peer, opts);
-          sentAsVideo = true;
-        } catch (thumbOrSendErr) {
-          // Si Telegram rechaza el envío con miniatura, reintentar de inmediato como vídeo sin miniatura
-          if (opts.thumb) {
-            console.warn('[upload] Falló envío con miniatura, reintentando como vídeo sin miniatura:', thumbOrSendErr?.message || thumbOrSendErr);
-            delete opts.thumb;
-            sentMsg = await sendFileSafe(client, peer, opts);
-            sentAsVideo = true;
-          } else {
-            throw thumbOrSendErr;
-          }
-        }
-      } catch (e) {
-        console.warn('[upload] Envío como vídeo rechazado por Telegram, reintentando como documento:', e?.message || e);
-        setTaskStatus('Telegram rechazó el envío como vídeo; reintentando como documento…');
-      }
-    }
-
-    if (!sentAsVideo) {
-      // Documento / Archivo plano (sin reproductor)
-      sentMsg = await sendFileSafe(client, peer, {
-        file: inputFile,
-        caption: safeCaption,
-        forceDocument: true,
-        attributes: [filenameAttr],
-      });
-    }
-
-    const messageId = extractMessageId(sentMsg);
-    if (!messageId && !sentMsg?.__sentWithNoise) {
-      throw new Error('Telegram no devolvió el identificador del mensaje; no se puede confirmar que el archivo se publicara en el canal');
-    }
-
-    finishUploadTask(taskId, `✅ Subida completada con éxito en ${targetTitle}`);
-    console.log('[upload] Subida finalizada:', { finalFilename, messageId, targetTitle });
-
-    // Invalidar caché de biblioteca para que aparezca el nuevo archivo en la app
-    try {
-      await kv.del(LIB_KEY);
-    } catch (_) {}
-
   } catch (err) {
-    console.error('[upload] Error en la subida en segundo plano:', err);
-    failUploadTask(taskId, `Error: ${err?.errorMessage || err?.message || 'Error en subida'}`);
+    console.error("[upload] Error en la subida en segundo plano:", err);
+    failUploadTask(taskId, `Error: ${err?.errorMessage || err?.message || "Error en subida"}`);
   }
 }

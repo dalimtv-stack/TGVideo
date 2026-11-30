@@ -1160,13 +1160,17 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
           const epInfo = isCurEpSeries ? (parseEpisode(curFilename) || parseEpisode(curFile.fileName || '')) : null;
           const sNum = epInfo?.season > 0 ? epInfo.season : (curFile.season > 0 ? curFile.season : (cap.season > 0 ? cap.season : null));
           const eNum = epInfo?.episode > 0 ? epInfo.episode : (curFile.episode > 0 ? curFile.episode : (cap.episode > 0 ? cap.episode : null));
-          const cleanFwdEpTitle = (!isGenericEpisodeTitle(curFile.episodeTitle) ? curFile.episodeTitle : "") || (!isGenericEpisodeTitle(curFile.metadata?.name) ? curFile.metadata?.name : "") || (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : "");
-          const cleanFwdSyn = (!isSeriesSynopsis(curFile.synopsis, meta?.overview) ? curFile.synopsis : "") || (fileMeta?.overview && !isSeriesSynopsis(fileMeta.overview, meta?.overview) ? fileMeta.overview : "") || (!isSeriesSynopsis(cap.synopsis, meta?.overview) ? cap.synopsis : "");
+          const cleanFwdEpTitle = isCurEpSeries
+            ? ((!isGenericEpisodeTitle(curFile.episodeTitle) ? curFile.episodeTitle : "") || (!isGenericEpisodeTitle(curFile.metadata?.name) ? curFile.metadata?.name : "") || (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : ""))
+            : "";
+          const cleanFwdSyn = isCurEpSeries
+            ? ((!isSeriesSynopsis(curFile.synopsis, meta?.overview) ? curFile.synopsis : "") || (fileMeta?.overview && !isSeriesSynopsis(fileMeta.overview, meta?.overview) ? fileMeta.overview : "") || (!isSeriesSynopsis(cap.synopsis, meta?.overview) ? cap.synopsis : ""))
+            : (fileMeta?.overview || curFile.synopsis || cap.synopsis || "");
           const epCaption = buildStandardCaption({
             fileName: curFilename,
             season: isCurEpSeries ? sNum : null,
             episode: isCurEpSeries ? eNum : null,
-            episodeTitle: isCurEpSeries ? cleanFwdEpTitle : "",
+            episodeTitle: cleanFwdEpTitle,
             section: targetSection,
             tmdbId: fileMeta?.id || (isCurEpSeries ? effectiveTmdbId : "") || curFile.tmdbId || cap.tmdbId || "",
             imdbId: fileMeta?.imdbId || fileMeta?.imdb_id || curFile.imdbId || cap.imdbId || "",
@@ -1175,7 +1179,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
             cast: fileMeta?.cast || cap.cast || "",
             rating: fileMeta?.rating || fileMeta?.vote_average || cap.rating || "",
             ageRating: fileMeta?.ageRating || cap.ageRating || "",
-            synopsis: isCurEpSeries ? cleanFwdSyn : (fileMeta?.overview || cap.synopsis || ""),
+            synopsis: cleanFwdSyn,
           });
 
           let sentMsg = null;

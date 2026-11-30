@@ -686,7 +686,7 @@ async function syncProfileOnly(sync, profile) {
               titles: TITLES_CACHE,
               progress: loadProgress(profile.id),
               profile,
-              tg: TG_CLIENT,
+              tg: (typeof window !== "undefined" ? window.tg : null),
               sync,
               libraryViews,
               loadPoster,
