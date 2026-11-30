@@ -1434,7 +1434,7 @@ async function start() {
   showLoading('Conectando con Telegram…');
 
   // Iniciar precarga de la biblioteca local de inmediato en paralelo con la conexión
-  loadLocalLibraryCache().catch(() => {});
+  const localLibPreload = loadLocalLibraryCache().catch(() => {});
   const tg = createTelegramClient({
     promptPhone: () => promptPhoneUI(),
     promptCode: () => promptCodeUI(),
