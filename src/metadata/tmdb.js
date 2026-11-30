@@ -809,7 +809,16 @@ async function enrichSaga(title, { signal } = {}) {
   const query = cleanSearchName(title.nombre);
   const cacheKey = `tmdb_v2:collection:${directId || query.toLowerCase()}`;
   const cached = await kv.get(cacheKey).catch(() => null);
-  if (cached && (cached.poster || cached.tmdbEnriched)) { title.metadata = cached; return cached; }
+  if (cached && !cached.poster && cached.id && getTmdbKey()) {
+    try {
+      const imgs = await fetchTmdbImages(type, cached.id, signal);
+      if (imgs?.poster?.[0]?.url) {
+        cached.poster = imgs.poster[0].url;
+        await kv.set(cacheKey, cached).catch(() => {});
+      }
+    } catch (_) {}
+  }
+  if (cached && (cached.poster || (cached.tmdbEnriched && !getTmdbKey()))) { title.metadata = cached; return cached; }
   if (!getTmdbKey()) return null;
   let data;
   if (directId) data = await request(`/collection/${directId}`, {}, signal);
@@ -1065,6 +1074,20 @@ export async function enrichTitle(title, { signal } = {}) {
   const writer = crew.find(c => c.job === "Screenplay" || c.job === "Writer" || c.job === "Story")?.name || title.metadata?.writer || "";
   const cast = (data.credits?.cast || []).slice(0, 5).map(c => c.name).join(", ") || title.metadata?.cast || "";
 
+  let posterUrl = imageUrl(data.poster_path) || title.metadata?.poster || "";
+  let backdropUrl = imageUrl(data.backdrop_path, "w1280") || title.metadata?.backdrop || "";
+  if (!posterUrl && id) {
+    try {
+      const imgs = await fetchTmdbImages(type, id, signal);
+      if (imgs?.poster?.[0]?.url) {
+        posterUrl = imgs.poster[0].url;
+      }
+      if (!backdropUrl && imgs?.backdrop?.[0]?.url) {
+        backdropUrl = imgs.backdrop[0].url;
+      }
+    } catch (_) {}
+  }
+
   const metadata = {
     id: data.id,
     type,
@@ -1081,8 +1104,8 @@ export async function enrichTitle(title, { signal } = {}) {
     hasImdbRating,
     date: data.first_air_date || data.release_date || title.metadata?.date || "",
     last_air_date: data.last_air_date || "",
-    poster: imageUrl(data.poster_path) || title.metadata?.poster || "",
-    backdrop: imageUrl(data.backdrop_path, "w1280") || title.metadata?.backdrop || "",
+    poster: posterUrl,
+    backdrop: backdropUrl,
     collection,
     ageRating,
     tmdbEnriched: true,

@@ -6,6 +6,8 @@
 
 import { EXT_CHANNEL_TITLES_CACHE, hideExternalFiles, unhideExternalFiles, isExternalFileHiddenSync } from './externalTitlesCache.js';
 import { isExternalTitle } from '../library/titles.js';
+import bigInt from 'big-integer';
+import { ensureConnected } from '../core/telegram.js';
 import { parseEpisode, parseCaption } from '../library/parse.js';
 import { startUploadTask, updateUploadTask, isTaskCancelled } from './uploadTasks.js';
 import { extractTitleAndYear, extractTitlesFromCaption } from '../metadata/tmdb.js';
@@ -78,18 +80,25 @@ function setProgressBar(_bar, { id, title, status, percent = 0, done = false, er
 }
 
 /**
- * Descarga un archivo de vídeo de Telegram en el navegador con soporte de barra de progreso.
+ * Descarga directamente por fragmentos con iterDownload a velocidad máxima y bajo consumo de memoria RAM.
  */
-async function triggerFileDownload(client, tg, file) {
-  if (!client) {
-    alert('Cliente de Telegram no disponible para descargar.');
-    return;
-  }
+async function downloadTelegramFile(client, tg, file, { onProgress, isCancelled } = {}) {
   const filename = file.fileName || file.captionFileName || file.label || `video_${file.messageId}.mp4`;
   const totalSize = Number(file.size) || 0;
-  let writableStream = null;
 
-  // Mostrar el selector nativo antes de iniciar la transferencia cuando el navegador lo admite.
+  const peer = await resolvePeer(client, tg, file.channel || file.channelId);
+  const [msg] = await client.getMessages(peer, { ids: [file.messageId] });
+  if (!msg || !msg.media) throw new Error('No se encontró el mensaje o archivo en Telegram');
+
+  if (typeof ensureConnected === 'function') {
+    await ensureConnected(client);
+  }
+
+  const doc = msg.document || msg.media?.document;
+  const mime = file.mimeType || doc?.mimeType || 'video/mp4';
+  const fileSize = totalSize || Number(doc?.size) || 0;
+
+  let writableStream = null;
   if (typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
     try {
       const ext = (filename.match(/\.([a-zA-Z0-9]+)$/)?.[1] || 'mp4').toLowerCase();
@@ -98,19 +107,99 @@ async function triggerFileDownload(client, tg, file) {
         avi: 'video/x-msvideo', mov: 'video/quicktime', webm: 'video/webm',
         mpeg: 'video/mpeg', mpg: 'video/mpeg', ts: 'video/mp2t',
       };
-      const mime = file.mimeType || mimeByExt[ext] || 'application/octet-stream';
+      const mimeType = mime || mimeByExt[ext] || 'application/octet-stream';
       const handle = await window.showSaveFilePicker({
         suggestedName: filename,
-        types: [{ description: 'Archivo de vídeo', accept: { [mime]: [`.${ext}`] } }],
+        types: [{ description: 'Archivo de vídeo', accept: { [mimeType]: [`.${ext}`] } }],
       });
       writableStream = await handle.createWritable();
     } catch (pickerErr) {
-      if (pickerErr?.name === 'AbortError') return;
-      console.warn('[contextMenu] No se pudo abrir el selector de destino', pickerErr);
-      alert('No se pudo abrir el selector de destino. Comprueba los permisos del navegador e inténtalo de nuevo.');
-      return;
+      if (pickerErr?.name === 'AbortError') return { cancelled: true };
+      console.warn('[contextMenu] No se pudo abrir el selector de destino nativo:', pickerErr);
     }
   }
+
+  const chunks = writableStream ? null : [];
+  let downloadedBytes = 0;
+  const startTime = Date.now();
+  let lastSpeedTime = startTime;
+  let lastSpeedBytes = 0;
+  let speedStr = '';
+  let etaStr = '';
+
+  const partSize = 512 * 1024;
+  const iter = client.iterDownload({
+    file: msg.media,
+    offset: bigInt(0),
+    requestSize: partSize,
+    fileSize: bigInt(fileSize),
+    msgData: msg.inputChat ? [msg.inputChat, msg.id] : undefined,
+  });
+
+  try {
+    for await (const chunk of iter) {
+      if (typeof isCancelled === 'function' && isCancelled()) {
+        throw new Error('Descarga cancelada por el usuario');
+      }
+      const len = chunk.length || chunk.byteLength || 0;
+      downloadedBytes += len;
+
+      if (writableStream) {
+        await writableStream.write(chunk);
+      } else {
+        chunks.push(chunk);
+      }
+
+      const now = Date.now();
+      const elapsed = (now - lastSpeedTime) / 1000;
+      if (elapsed >= 0.75) {
+        const speed = (downloadedBytes - lastSpeedBytes) / elapsed;
+        lastSpeedTime = now;
+        lastSpeedBytes = downloadedBytes;
+        speedStr = `${formatBytes(speed)}/s`;
+        const remBytes = Math.max(0, fileSize - downloadedBytes);
+        const remSec = speed > 0 ? Math.ceil(remBytes / speed) : 0;
+        etaStr = remSec >= 60 ? `${Math.floor(remSec / 60)}m ${remSec % 60}s` : `${remSec}s`;
+      }
+
+      if (typeof onProgress === 'function') {
+        const pct = fileSize > 0 ? Math.min(99, Math.round((downloadedBytes / fileSize) * 100)) : 0;
+        onProgress(downloadedBytes, fileSize, pct, speedStr, etaStr);
+      }
+    }
+
+    if (writableStream) {
+      await writableStream.close();
+    } else if (chunks) {
+      const blob = new Blob(chunks, { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 2000);
+    }
+
+    return { success: true, filename, downloadedBytes };
+  } catch (err) {
+    if (writableStream) {
+      try { await writableStream.abort(); } catch (_) {}
+    }
+    throw err;
+  }
+}
+
+/**
+ * Descarga un archivo de vídeo individual con barra de progreso, velocidad y ETA.
+ */
+async function triggerFileDownload(client, tg, file) {
+  if (!client) {
+    alert('Cliente de Telegram no disponible para descargar.');
+    return;
+  }
+  const filename = file.fileName || file.captionFileName || file.label || `video_${file.messageId}.mp4`;
+  const totalSize = Number(file.size) || 0;
 
   const bar = ensureProgressBar();
   const taskId = startUploadTask(`Descargando: ${filename}`, 'Conectando con Telegram…', 0);
@@ -122,40 +211,30 @@ async function triggerFileDownload(client, tg, file) {
   });
 
   try {
-    const peer = await resolvePeer(client, tg, file.channel || file.channelId);
-    const [msg] = await client.getMessages(peer, { ids: [file.messageId] });
-    if (!msg || !msg.media) throw new Error('No se encontró el mensaje o archivo en Telegram');
-
-    const bytes = await client.downloadMedia(msg.media, {
-      progressCallback: (done, total) => {
-        if (isTaskCancelled(taskId)) throw new Error('Descarga cancelada por el usuario');
-        const t = total || totalSize || 1;
-        const pct = Math.min(100, Math.round((done / t) * 100));
+    const res = await downloadTelegramFile(client, tg, file, {
+      isCancelled: () => isTaskCancelled(taskId),
+      onProgress: (done, total, pct, speedStr, etaStr) => {
+        const detailStr = speedStr ? ` · ${speedStr}${etaStr ? ` · Restante: ${etaStr}` : ''}` : '';
+        const statusText = `${formatBytes(done)} / ${formatBytes(total || totalSize)} (${pct}%)${detailStr}`;
         setProgressBar(bar, {
           id: taskId,
           title: `Descargando: ${filename}`,
-          status: `${formatBytes(done)} / ${formatBytes(t)} (${pct}%)`,
+          status: statusText,
+          percent: pct,
+        });
+        updateUploadTask(taskId, {
+          status: statusText,
           percent: pct,
         });
       },
     });
 
-    if (writableStream) {
-      await writableStream.write(bytes);
-      await writableStream.close();
-    } else {
-      const doc = msg.document || msg.media?.document;
-      const blob = new Blob([bytes], { type: doc?.mimeType || 'video/mp4' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1000);
+    if (res?.cancelled) {
+      updateUploadTask(taskId, { status: 'Descarga cancelada por el usuario', done: true });
+      return;
     }
 
-    const savedBytes = Number(bytes?.byteLength || bytes?.length || totalSize) || 0;
+    const savedBytes = res?.downloadedBytes || totalSize;
     setProgressBar(bar, {
       id: taskId,
       title: `Descarga completada: ${filename}`,
@@ -163,10 +242,12 @@ async function triggerFileDownload(client, tg, file) {
       percent: 100,
       done: true,
     });
+    updateUploadTask(taskId, {
+      title: `Descarga completada: ${filename}`,
+      status: `Guardado en tu equipo (${formatBytes(savedBytes)})`,
+      percent: 100,
+    });
   } catch (err) {
-    if (writableStream) {
-      try { await writableStream.abort(); } catch (_) {}
-    }
     console.error('[contextMenu] Error descargando archivo', err);
     setProgressBar(bar, {
       id: taskId,
@@ -174,6 +255,98 @@ async function triggerFileDownload(client, tg, file) {
       status: err.message || String(err),
       percent: 0,
       error: true,
+    });
+    updateUploadTask(taskId, {
+      title: `Error al descargar: ${filename}`,
+      status: err.message || String(err),
+      percent: 0,
+    });
+  }
+}
+
+/**
+ * Descarga secuencialmente una lista de archivos (temporada completa o serie completa)
+ * con reporte de progreso unificado en la barra de tareas.
+ */
+async function triggerBatchDownload(client, tg, files, batchTitle) {
+  if (!client) {
+    alert('Cliente de Telegram no disponible para descargar.');
+    return;
+  }
+  if (!Array.isArray(files) || files.length === 0) {
+    alert('No hay archivos para descargar.');
+    return;
+  }
+
+  const count = files.length;
+  const bar = ensureProgressBar();
+  const taskId = startUploadTask(`Descargando: ${batchTitle} (1/${count})`, 'Iniciando cola de descargas…', 0);
+
+  alert(`Se ha iniciado la descarga en cola de ${count} episodios.\nSe guardarán uno a uno en tu dispositivo.`);
+
+  try {
+    for (let i = 0; i < count; i++) {
+      if (isTaskCancelled(taskId)) {
+        throw new Error('Descarga cancelada por el usuario');
+      }
+
+      const file = files[i];
+      const filename = file.fileName || file.captionFileName || file.label || `video_${file.messageId}.mp4`;
+      const prefix = `[${i + 1}/${count}] ${filename}`;
+
+      setProgressBar(bar, {
+        id: taskId,
+        title: `Descargando: ${batchTitle} (${i + 1}/${count})`,
+        status: `Iniciando ${prefix}…`,
+        percent: Math.round((i / count) * 100),
+      });
+
+      await downloadTelegramFile(client, tg, file, {
+        isCancelled: () => isTaskCancelled(taskId),
+        onProgress: (done, total, pct, speedStr, etaStr) => {
+          const detailStr = speedStr ? ` · ${speedStr}${etaStr ? ` · Restante: ${etaStr}` : ''}` : '';
+          const overallPct = Math.min(99, Math.round(((i + (pct / 100)) / count) * 100));
+          const statusText = `${prefix} · ${formatBytes(done)} / ${formatBytes(total || file.size || 0)} (${pct}%)${detailStr}`;
+          setProgressBar(bar, {
+            id: taskId,
+            title: `Descargando: ${batchTitle} (${i + 1}/${count})`,
+            status: statusText,
+            percent: overallPct,
+          });
+          updateUploadTask(taskId, {
+            title: `Descargando: ${batchTitle} (${i + 1}/${count})`,
+            status: statusText,
+            percent: overallPct,
+          });
+        },
+      });
+    }
+
+    setProgressBar(bar, {
+      id: taskId,
+      title: `Descarga completada: ${batchTitle}`,
+      status: `Se han descargado los ${count} episodios con éxito.`,
+      percent: 100,
+      done: true,
+    });
+    updateUploadTask(taskId, {
+      title: `Descarga completada: ${batchTitle}`,
+      status: `Se han descargado los ${count} episodios con éxito.`,
+      percent: 100,
+    });
+  } catch (err) {
+    console.error('[contextMenu] Error en descarga en bloque', err);
+    setProgressBar(bar, {
+      id: taskId,
+      title: `Error en descarga: ${batchTitle}`,
+      status: err.message || String(err),
+      percent: 0,
+      error: true,
+    });
+    updateUploadTask(taskId, {
+      title: `Error en descarga: ${batchTitle}`,
+      status: err.message || String(err),
+      percent: 0,
     });
   }
 }
@@ -578,35 +751,20 @@ export function showContextMenuForElement(sourceEl, coords = null) {
         <strong style="color: #e2e8f0; display: block; overflow: hidden; text-overflow: ellipsis;">${esc(displayName)}</strong>
         <span>${esc(sizeStr)}</span>
       </div>
-      <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-forward" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s;">
-        <span style="font-size: 1.1rem;">⚡</span>
-        <span>${targetTitle?.tipo === 'serie' && (targetTitle?.archivos?.length || 1) > 1 ? 'Enviar serie completa / episodio a tgstorage' : 'Enviar / Subir archivo a canal tgstorage'}</span>
-      </div>
-      <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-identify" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s;">
-        <span style="font-size: 1.1rem; color: #c084fc;">✨</span>
-        <span>Identificar / Corregir en TMDB</span>
-      </div>
-      <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-clear-meta" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s; color: #fca5a5;">
-        <span style="font-size: 1.1rem;">🗑️</span>
-        <span>Borrar identificación guardada</span>
-      </div>
+      <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-forward" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s;"><span style="font-size: 1.1rem;">⚡</span><span>${targetTitle?.tipo === 'serie' && (targetTitle?.archivos?.length || 1) > 1 ? 'Enviar serie completa / episodio a tgstorage' : 'Enviar / Subir archivo a canal tgstorage'}</span></div>
+      <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-identify" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s;"><span style="font-size: 1.1rem; color: #c084fc;">✨</span><span>Identificar / Corregir en TMDB</span></div>
+      <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-clear-meta" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s; color: #fca5a5;"><span style="font-size: 1.1rem;">🗑️</span><span>Borrar identificación guardada</span></div>
       ${(() => {
         if (isEpClick) {
           const isSeries = targetTitle?.tipo === 'serie';
           const singleLabel = isSeries ? 'Editar caption/datos de este episodio' : 'Editar caption/datos de esta versión';
           let html = `
-            <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-edit-caption-single" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s; color: #38bdf8;">
-              <span style="font-size: 1.1rem;">📝</span>
-              <span>${singleLabel}</span>
-            </div>
+      <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-edit-caption-single" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s; color: #38bdf8;"><span style="font-size: 1.1rem;">📝</span><span>${singleLabel}</span></div>
           `;
           if (allMovieFiles.length > 1) {
             const commonLabel = isSeries ? 'Editar datos comunes de la serie' : 'Editar datos comunes (todas las versiones)';
             html += `
-              <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-edit-caption-common" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s; color: #7dd3fc;">
-                <span style="font-size: 1.1rem;">📋</span>
-                <span>${commonLabel}</span>
-              </div>
+      <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-edit-caption-common" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s; color: #7dd3fc;"><span style="font-size: 1.1rem;">📋</span><span>${commonLabel}</span></div>
             `;
           }
           return html;
@@ -617,51 +775,54 @@ export function showContextMenuForElement(sourceEl, coords = null) {
               ? `Editar datos comunes de la serie (${allMovieFiles.length} eps)`
               : `Editar datos comunes (${allMovieFiles.length} versiones)`;
             return `
-              <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-edit-caption-common" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s; color: #38bdf8;">
-                <span style="font-size: 1.1rem;">📝</span>
-                <span>${commonLabel}</span>
-              </div>
+      <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-edit-caption-common" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s; color: #38bdf8;"><span style="font-size: 1.1rem;">📝</span><span>${commonLabel}</span></div>
             `;
           } else {
             return `
-              <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-edit-caption-single" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s; color: #38bdf8;">
-                <span style="font-size: 1.1rem;">📝</span>
-                <span>Editar caption/datos Telegram</span>
-              </div>
+      <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-edit-caption-single" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s; color: #38bdf8;"><span style="font-size: 1.1rem;">📝</span><span>Editar caption/datos Telegram</span></div>
             `;
           }
         }
       })()}
-      <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-download" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s;">
-        <span style="font-size: 1.1rem;">⬇️</span>
-        <span>Descargar archivo</span>
-      </div>
-      <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-telegram" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s;">
-        <span style="font-size: 1.1rem;">✈️</span>
-        <span>Mostrar en Telegram</span>
-      </div>
+      ${(() => {
+        if (targetTitle?.tipo === 'serie') {
+          const epParsed = parseEpisode(targetFile?.captionFileName || targetFile?.fileName || targetFile?.label || '');
+          const seasonNum = (epParsed && Number.isInteger(epParsed.season) && epParsed.season > 0) ? epParsed.season : 1;
+          const seasonFiles = (targetTitle?.archivos || []).filter(f => {
+            const p = parseEpisode(f.captionFileName || f.fileName || f.label || '');
+            return (p && Number.isInteger(p.season) && p.season > 0 ? p.season : 1) === seasonNum;
+          });
+          const allSeriesFiles = targetTitle?.archivos || [];
+
+          return `
+            <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-download" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s;"><span style="font-size: 1.1rem;">⬇️</span><span>Descargar este episodio</span></div>
+            ${seasonFiles.length > 1 ? `
+              <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-download-season" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s; color: #38bdf8;"><span style="font-size: 1.1rem;">📦</span><span>Descargar Temporada ${seasonNum} (${seasonFiles.length} eps)</span></div>
+            ` : ''}
+            ${allSeriesFiles.length > 1 ? `
+              <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-download-series" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s; color: #a78bfa;"><span style="font-size: 1.1rem;">🗂️</span><span>Descargar Serie Completa (${allSeriesFiles.length} eps)</span></div>
+            ` : ''}
+          `;
+        } else {
+          return `
+            <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-download" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s;"><span style="font-size: 1.1rem;">⬇️</span><span>Descargar archivo</span></div>
+          `;
+        }
+      })()}
+      <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-telegram" style="display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.9rem; cursor: pointer; font-size: 0.9rem; transition: background 0.15s;"><span style="font-size: 1.1rem;">✈️</span><span>Mostrar en Telegram</span></div>
       ${isExt ? (() => {
         if (hasMultipleVersions && isEpClick) {
           const hidden = isExternalFileHiddenSync(targetFile);
           const allHidden = allMovieFiles.every(f => isExternalFileHiddenSync(f));
           return `
-            <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-toggle-hidden-single" style="display:flex;align-items:center;gap:.6rem;padding:.6rem .9rem;cursor:pointer;font-size:.9rem;color:${hidden ? '#86efac' : '#fca5a5'};">
-              <span style="font-size:1.1rem;">${hidden ? '👁️' : '🙈'}</span>
-              <span>${hidden ? 'Mostrar esta versión' : 'Ocultar solo esta versión'}</span>
-            </div>
-            <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-toggle-hidden-all" style="display:flex;align-items:center;gap:.6rem;padding:.6rem .9rem;cursor:pointer;font-size:.9rem;color:${allHidden ? '#86efac' : '#f87171'};border-top:1px solid rgba(255,255,255,.08);">
-              <span style="font-size:1.1rem;">${allHidden ? '👁️' : '🙈'}</span>
-              <span>${allHidden ? 'Mostrar película completa' : 'Ocultar película completa'}</span>
-            </div>
+      <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-toggle-hidden-single" style="display:flex;align-items:center;gap:.6rem;padding:.6rem .9rem;cursor:pointer;font-size:.9rem;color:${hidden ? '#86efac' : '#fca5a5'};"><span style="font-size:1.1rem;">${hidden ? '👁️' : '🙈'}</span><span>${hidden ? 'Mostrar esta versión' : 'Ocultar solo esta versión'}</span></div>
+      <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-toggle-hidden-all" style="display:flex;align-items:center;gap:.6rem;padding:.6rem .9rem;cursor:pointer;font-size:.9rem;color:${allHidden ? '#86efac' : '#f87171'};border-top:1px solid rgba(255,255,255,.08);"><span style="font-size:1.1rem;">${allHidden ? '👁️' : '🙈'}</span><span>${allHidden ? 'Mostrar película completa' : 'Ocultar película completa'}</span></div>
           `;
         }
         if (hasMultipleVersions) {
           const allHidden = allMovieFiles.every(f => isExternalFileHiddenSync(f));
           return `
-            <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-toggle-hidden-all" style="display:flex;align-items:center;gap:.6rem;padding:.6rem .9rem;cursor:pointer;font-size:.9rem;color:${allHidden ? '#86efac' : '#fca5a5'};">
-              <span style="font-size:1.1rem;">${allHidden ? '👁️' : '🙈'}</span>
-              <span>${allHidden ? 'Mostrar película completa' : 'Ocultar película completa'}</span>
-            </div>
+      <div class="pc-menu-item" data-focusable tabindex="0" role="button" id="pc-menu-toggle-hidden-all" style="display:flex;align-items:center;gap:.6rem;padding:.6rem .9rem;cursor:pointer;font-size:.9rem;color:${allHidden ? '#86efac' : '#fca5a5'};"><span style="font-size:1.1rem;">${allHidden ? '👁️' : '🙈'}</span><span>${allHidden ? 'Mostrar película completa' : 'Ocultar película completa'}</span></div>
             <div style="padding:.35rem .9rem .2rem;font-size:.72rem;text-transform:uppercase;color:#94a3b8;font-weight:700;border-top:1px solid rgba(255,255,255,.08);margin-top:.25rem;">Ocultar solo una versión:</div>
             ${allMovieFiles.map((f, index) => {
               const hidden = isExternalFileHiddenSync(f);
@@ -1019,6 +1180,30 @@ export function showContextMenuForElement(sourceEl, coords = null) {
       const currentTg = currentConfig.tg;
       const currentClient = currentConfig.client || currentTg?.getClient?.();
       triggerFileDownload(currentClient, currentTg, targetFile);
+    });
+
+    menu.querySelector('#pc-menu-download-season')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      removeActiveMenu();
+      const currentConfig = activeContextConfig || {};
+      const currentTg = currentConfig.tg;
+      const currentClient = currentConfig.client || currentTg?.getClient?.();
+      const epParsed = parseEpisode(targetFile?.captionFileName || targetFile?.fileName || targetFile?.label || '');
+      const seasonNum = (epParsed && Number.isInteger(epParsed.season) && epParsed.season > 0) ? epParsed.season : 1;
+      const seasonFiles = (targetTitle?.archivos || []).filter(f => {
+        const p = parseEpisode(f.captionFileName || f.fileName || f.label || '');
+        return (p && Number.isInteger(p.season) && p.season > 0 ? p.season : 1) === seasonNum;
+      });
+      triggerBatchDownload(currentClient, currentTg, seasonFiles, `${displayName} - Temporada ${seasonNum}`);
+    });
+
+    menu.querySelector('#pc-menu-download-series')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      removeActiveMenu();
+      const currentConfig = activeContextConfig || {};
+      const currentTg = currentConfig.tg;
+      const currentClient = currentConfig.client || currentTg?.getClient?.();
+      triggerBatchDownload(currentClient, currentTg, targetTitle?.archivos || [targetFile], `${displayName} - Serie Completa`);
     });
 
     menu.querySelector('#pc-menu-telegram')?.addEventListener('click', (ev) => {

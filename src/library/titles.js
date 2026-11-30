@@ -13,9 +13,9 @@ export function needsTmdbEnrichment(t) {
   if (!t) return false;
   if (!t.metadata) return true;
   if (t.metadata.fromCaption) return true;
-  if (!t.metadata.poster && !t.metadata.tmdbEnriched) return true;
+  if (!t.metadata.poster) return true;
   if (t.isSaga && Array.isArray(t.archivos)) {
-    return t.archivos.some(f => !f.metadata || f.metadata.fromCaption || (!f.metadata.poster && !f.metadata.tmdbEnriched));
+    return t.archivos.some(f => !f.metadata || f.metadata.fromCaption || !f.metadata.poster);
   }
   return false;
 }

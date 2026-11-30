@@ -590,7 +590,6 @@ function startBackgroundLibraryCheck(tg) {
       TITLES_CACHE = titles;
       CHECKED = true;
       const pendingTitles = titles.filter(t => !isExternalTitle(t) && needsTmdbEnrichment(t));
-      pendingTitles.forEach(t => TMDB_ATTEMPTED.add(t.id));
       if (pendingTitles.length > 0) {
         updateBackgroundProgress(`Identificando vídeos con TMDB (0/${pendingTitles.length})…`);
         metadataController?.abort();
@@ -604,9 +603,11 @@ function startBackgroundLibraryCheck(tg) {
             updateBackgroundProgress(`Identificando vídeos con TMDB (${d}/${total})…`);
           },
           onUpdate: (title) => {
+            if (title?.metadata?.poster) TMDB_ATTEMPTED.add(title.id);
             updateCardPosterInDom(title, window.currentProfile || curProfile);
           },
         });
+        pendingTitles.forEach(t => { if (t.metadata?.poster) TMDB_ATTEMPTED.add(t.id); });
         persistTitlesMetadata();
         titles = attachAutoCollections(mergeMoviesByTmdb(titles));
         TITLES_CACHE = titles;
@@ -1230,24 +1231,25 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
       }
     }, 2500);
   };
-  const pendingBg = titles.filter(t => !isExternalTitle(t) && !TMDB_ATTEMPTED.has(t.id) && needsTmdbEnrichment(t));
+  const pendingBg = titles.filter(t => !isExternalTitle(t) && (!TMDB_ATTEMPTED.has(t.id) || !t.metadata?.poster) && needsTmdbEnrichment(t));
   if (BG_ENRICH && BG_ENRICH.profileId === profile.id) {
     if (pendingBg.length) perfLog(`TMDB en segundo plano ya en curso; ${pendingBg.length} pendientes nuevos esperan`);
   } else if (pendingBg.length > 0) {
     metadataController?.abort();
     metadataController = new AbortController();
-    pendingBg.forEach(t => TMDB_ATTEMPTED.add(t.id));
     const bgRun = { profileId: profile.id };
     BG_ENRICH = bgRun;
     const tEnrich = perfNow();
     perfLog(`TMDB segundo plano: ${pendingBg.length} títulos`);
     enrichTitles(pendingBg, { signal: metadataController.signal, onUpdate: title => {
+      if (title?.metadata?.poster) TMDB_ATTEMPTED.add(title.id);
       saveMetaDebounced();
       if (title.metadata?.collection || (title.isSaga && title.archivos?.some(f => f.metadata))) {
         scheduleReattach();
       }
       updateCardPosterInDom(title, profile);
     } }).then(() => {
+      pendingBg.forEach(t => { if (t.metadata?.poster) TMDB_ATTEMPTED.add(t.id); });
       // Tras enriquecer, re-agrupar películas con el mismo TMDB y colecciones automáticas
       if (!metadataController.signal.aborted && TITLES_CACHE) {
         const before = TITLES_CACHE.length;

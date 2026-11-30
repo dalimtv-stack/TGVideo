@@ -249,16 +249,24 @@ export function hasLibraryChanges(prevTitles, newTitles) {
     const nt = newTitles[i];
     const pt = prevMap.get(String(nt.id));
     if (!pt) return true;
-    if ((nt.ultimoMensajeFecha || 0) !== (pt.ultimoMensajeFecha || 0)) return true;
-    const nFiles = nt.archivos?.length || 0;
-    const pFiles = pt.archivos?.length || 0;
+    const nDate = nt.ultimoMensajeFecha || nt.date || 0;
+    const pDate = pt.ultimoMensajeFecha || pt.date || 0;
+    if (nDate !== pDate) return true;
+    const nFiles = nt.archivos?.length ?? nt.filesCount ?? 0;
+    const pFiles = pt.archivos?.length ?? pt.filesCount ?? 0;
     if (nFiles !== pFiles) return true;
-    if (Boolean(nt.metadata) !== Boolean(pt.metadata)) return true;
-    if (nt.metadata && pt.metadata) {
-      if (nt.metadata.id !== pt.metadata.id) return true;
-      if (nt.metadata.poster !== pt.metadata.poster) return true;
-      if ((nt.metadata.name || nt.nombre || "") !== (pt.metadata.name || pt.nombre || "")) return true;
-    }
+
+    const nPoster = nt.poster || nt.metadata?.poster || "";
+    const pPoster = pt.poster || pt.metadata?.poster || "";
+    if (nPoster !== pPoster) return true;
+
+    const nMetaId = nt.metaId || nt.metadata?.id || "";
+    const pMetaId = pt.metaId || pt.metadata?.id || "";
+    if (nMetaId !== pMetaId) return true;
+
+    const nName = nt.name || nt.metadata?.name || nt.nombre || "";
+    const pName = pt.name || pt.metadata?.name || pt.nombre || "";
+    if (nName !== pName) return true;
   }
 
   return false;
@@ -313,6 +321,8 @@ export function smoothUpdateHomeRows({
         const posterUrl = item.metadata?.poster;
         const posterEl = cardEl.querySelector('.lib-card-poster');
         if (posterEl && posterUrl) {
+          const curUrl = posterEl.querySelector('img.poster-image')?.getAttribute('data-poster-url');
+          if (curUrl !== posterUrl) anyUpdated = true;
           posterEl.classList.add('has-poster');
           let img = posterEl.querySelector('img.poster-image');
           if (!img) {

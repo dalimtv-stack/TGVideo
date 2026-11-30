@@ -691,7 +691,7 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
     const multiMediaType = document.getElementById('upload-multi-media-type')?.value || 'video';
     const forceDocument = multiMediaType === 'document';
 
-    alert(`Se ha iniciado la subida de ${files.length} archivos en segundo plano con control de concurrencia.\nPuedes seguir navegando mientras se procesan.`);
+    alert(`Se han encolado ${files.length} archivos para subida secuencial (uno a uno a velocidad máxima).\nPuedes seguir navegando mientras se procesan en la barra inferior.`);
 
     let episodesBySeason = new Map();
     if (tmdbId) {
@@ -706,8 +706,8 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
       }));
     }
 
-    // Subida concurrente en paralelo (máx 2 tareas simultáneas para proteger Telegram y memoria)
-    startConcurrentUploads({
+    // Encolar en la cola global FIFO secuencial de subidas (uno a uno a máxima velocidad)
+    enqueueBatchUpload({
       files,
       seriesName,
       defaultSeason,
@@ -911,8 +911,8 @@ async function populateChannelSelect(selectId, client, preferredCat = 'Película
   }
 }
 
-/** Ejecuta subidas concurrentes en paralelo */
-async function startConcurrentUploads({
+/** Encola un lote de archivos en la cola global FIFO secuencial */
+function enqueueBatchUpload({
   files,
   seriesName,
   defaultSeason,
@@ -931,18 +931,13 @@ async function startConcurrentUploads({
   client,
   tg
 }) {
-  const concurrency = 2; // 2 subidas simultáneas
-  let nextIdx = 0;
-
-  // Pre-registrar de inmediato todas las tareas en la barra inferior para que se vean al instante en cola
-  const queuedTasks = files.map((file, idx) => {
+  files.forEach((file, idx) => {
     const epInfo = parseEpisodeHelper(file.name, idx + 1);
     const s = epInfo.season || defaultSeason;
     const e = epInfo.episode;
     const extMatch = file.name.match(/\.([a-zA-Z0-9]{2,5})$/);
     const ext = extMatch ? `.${extMatch[1]}` : '.mp4';
     const finalFilename = `${seriesName} - ${s}x${String(e).padStart(2, '0')}${ext}`;
-    const isMp4 = isMp4File(file, finalFilename);
 
     const seasonEps = episodesBySeason?.get?.(s) || [];
     const epData = seasonEps.find(x => x.episode_number === e);
@@ -968,34 +963,18 @@ async function startConcurrentUploads({
     const isVid = isVideoFile(file, finalFilename);
     const taskId = startUploadTask(`Subiendo: ${finalFilename}`, 'En cola (esperando turno)…', 0);
 
-    return {
-      taskId,
+    startBackgroundUpload({
+      existingTaskId: taskId,
       file,
       finalFilename,
       caption,
+      targetChannelId,
+      targetTitle,
       videoAsDocument: forceDocument || !isVid,
-    };
+      client,
+      tg
+    });
   });
-
-  async function worker() {
-    while (nextIdx < queuedTasks.length) {
-      const item = queuedTasks[nextIdx++];
-      await startBackgroundUpload({
-        existingTaskId: item.taskId,
-        file: item.file,
-        finalFilename: item.finalFilename,
-        caption: item.caption,
-        targetChannelId,
-        targetTitle,
-        videoAsDocument: item.videoAsDocument,
-        client,
-        tg
-      });
-    }
-  }
-
-  const workers = Array.from({ length: Math.min(concurrency, queuedTasks.length) }, () => worker());
-  await Promise.allSettled(workers);
 }
 
 /**
@@ -1291,8 +1270,53 @@ async function publishMediaSafe({
   return sentMsg;
 }
 
-export async function startBackgroundUpload({
-  existingTaskId = null,
+const GLOBAL_UPLOAD_QUEUE = [];
+let isGlobalUploadRunning = false;
+
+async function processGlobalUploadQueue() {
+  if (isGlobalUploadRunning) return;
+  isGlobalUploadRunning = true;
+  try {
+    while (GLOBAL_UPLOAD_QUEUE.length > 0) {
+      const taskItem = GLOBAL_UPLOAD_QUEUE[0];
+      if (isTaskCancelled(taskItem.taskId)) {
+        failUploadTask(taskItem.taskId, "Subida cancelada por el usuario");
+        GLOBAL_UPLOAD_QUEUE.shift();
+        continue;
+      }
+      try {
+        await executeUploadTask(taskItem);
+      } catch (err) {
+        console.error("[uploadQueue] Error ejecutando subida:", err);
+      } finally {
+        GLOBAL_UPLOAD_QUEUE.shift();
+      }
+    }
+  } finally {
+    isGlobalUploadRunning = false;
+  }
+}
+
+export async function startBackgroundUpload(params) {
+  const {
+    existingTaskId = null,
+    finalFilename,
+    targetTitle,
+  } = params;
+
+  const taskId = existingTaskId || startUploadTask(`Subiendo: ${finalFilename}`, `En cola (esperando turno)…`, 0);
+
+  GLOBAL_UPLOAD_QUEUE.push({
+    ...params,
+    taskId,
+  });
+
+  processGlobalUploadQueue();
+  return taskId;
+}
+
+async function executeUploadTask({
+  taskId,
   file,
   finalFilename,
   caption,
@@ -1312,7 +1336,6 @@ export async function startBackgroundUpload({
   }
 
   let currentPercent = 0;
-  const taskId = existingTaskId || startUploadTask(`Subiendo: ${finalFilename}`, `Preparando subida a ${targetTitle}…`, 0);
   const setTaskStatus = (status, percent = currentPercent) => {
     currentPercent = Math.max(0, Math.min(100, Number(percent) || 0));
     updateUploadTask(taskId, { title: `Subiendo: ${finalFilename}`, status, percent: currentPercent });
