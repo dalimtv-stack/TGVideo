@@ -310,13 +310,16 @@ export function createTelegramSync({ getClient, peerOf }) {
     }
     const client = await getClient();
     const peer = peerOf(await findOrCreateSyncChannel());
-    const msgs = await Promise.race([
-      client.getMessages(peer, { ids: [latest.messageId] }),
-      new Promise(r => setTimeout(() => r([]), 3500))
-    ]);
-    const msg = msgs?.[0];
-    if (!msg?.media) return null;
-    const buffer = await safeDownloadMedia(client, msg.media, 4000);
+    let media = latest.media;
+    if (!media) {
+      const msgs = await Promise.race([
+        client.getMessages(peer, { ids: [latest.messageId] }),
+        new Promise(r => setTimeout(() => r([]), 3500))
+      ]);
+      media = msgs?.[0]?.media;
+    }
+    if (!media) return null;
+    const buffer = await safeDownloadMedia(client, media, 4000);
     if (!buffer) return null;
     try {
       const data = JSON.parse(new TextDecoder().decode(buffer));
@@ -383,13 +386,16 @@ export function createTelegramSync({ getClient, peerOf }) {
     }
     const client = await getClient();
     const peer = peerOf(await findOrCreateSyncChannel());
-    const msgs = await Promise.race([
-      client.getMessages(peer, { ids: [latest.messageId] }),
-      new Promise(r => setTimeout(() => r([]), 3500))
-    ]);
-    const msg = msgs?.[0];
-    if (!msg?.media) return null;
-    const buffer = await safeDownloadMedia(client, msg.media, 4000);
+    let media = latest.media;
+    if (!media) {
+      const msgs = await Promise.race([
+        client.getMessages(peer, { ids: [latest.messageId] }),
+        new Promise(r => setTimeout(() => r([]), 3500))
+      ]);
+      media = msgs?.[0]?.media;
+    }
+    if (!media) return null;
+    const buffer = await safeDownloadMedia(client, media, 4000);
     if (!buffer) return null;
     try {
       const data = JSON.parse(new TextDecoder().decode(buffer));
@@ -468,9 +474,15 @@ export function createTelegramSync({ getClient, peerOf }) {
       const pKey = normalizeName(f.profileId);
       const existing = cachedMap.get(pKey);
 
-      // Si ya tenemos este perfil en caché local con el MISMO messageId exacto,
-      // reutilizarlo de inmediato sin volver a descargarlo de Telegram
-      if (existing && existing.messageId === f.messageId) {
+      // Si ya tenemos este perfil en caché local, reutilizarlo de inmediato
+      // para mostrar el selector en 0 ms sin bloquear por descargas de red
+      if (existing) {
+        if (f.caption) {
+          const capName = f.caption.replace(/^Sync\s+/i, "").trim();
+          if (capName && capName !== "perfil") existing.name = capName;
+        }
+        existing.lastSync = f.timestamp || existing.lastSync;
+        existing.messageId = f.messageId || existing.messageId;
         profiles.push(existing);
         continue;
       }
@@ -648,14 +660,17 @@ export function createTelegramSync({ getClient, peerOf }) {
     if (!ch) return null;
     const peer = peerOf(ch);
 
-    const msgs = await Promise.race([
-      client.getMessages(peer, { ids: [latest.messageId] }),
-      new Promise(r => setTimeout(() => r([]), 3500))
-    ]);
-    const msg = msgs?.[0];
-    if (!msg?.media) return null;
+    let media = latest.media;
+    if (!media) {
+      const msgs = await Promise.race([
+        client.getMessages(peer, { ids: [latest.messageId] }),
+        new Promise(r => setTimeout(() => r([]), 3500))
+      ]);
+      media = msgs?.[0]?.media;
+    }
+    if (!media) return null;
 
-    const buffer = await safeDownloadMedia(client, msg.media, 4000);
+    const buffer = await safeDownloadMedia(client, media, 4000);
     if (!buffer) return null;
     try {
       const text = new TextDecoder().decode(buffer);

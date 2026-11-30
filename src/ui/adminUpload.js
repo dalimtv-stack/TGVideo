@@ -1396,10 +1396,7 @@ export async function startBackgroundUpload({
         finishUploadTask(taskId, `✅ Subida completada con éxito en ${targetTitle}`);
         console.log("[upload] Subida finalizada:", { finalFilename, messageId, targetTitle });
 
-        try {
-          await kv.del(LIB_KEY);
-        } catch (_) {}
-
+        // No borrar LIB_KEY: preserva la caché de la biblioteca para arranque en 0 ms.
         uploadSuccess = true;
       } catch (err) {
         if (err?.message === "RESTART_REQUESTED" || isTaskRestartRequested(taskId)) {

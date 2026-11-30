@@ -19,47 +19,54 @@ import { splitBySection } from './macro.js';
 import { parseChannelTitle } from './channels.js';
 import { extractTitleAndYear, extractTitlesFromCaption } from '../metadata/tmdb.js';
 
-async function scanFiles(client, peer, ch) {
+async function scanFiles(client, peer, ch, prevTop = 0) {
+  if (!client) return [];
   const files = [];
-  for await (const msg of client.iterMessages(peer, { waitTime: 0.1 })) {
-    if (!isVideoMessage(msg)) continue;
-    const rawCaption = msg.message || '';
-    const cap = parseCaption(rawCaption);
-    // Telegram habitualmente trunca los nombres largos en DocumentAttributeFilename.
-    // Si el caption incluye "Nombre de archivo: ", se respeta escrupulosamente.
-    const captionFileName = cap.fileName ? cap.fileName.trim() : null;
-    const rawFileName = getFileName(msg) || '';
-    const fileName = captionFileName || rawFileName || `video_${msg.id}`;
-    const parsedFromName = parseEpisode(fileName);
-    const parsedFromCaption = parseEpisode(rawCaption);
-    const captionHasEpisode = Number.isInteger(cap.season) && Number.isInteger(cap.episode);
-    const ep = captionHasEpisode
-      ? { season: cap.season, episode: cap.episode }
-      : ((parsedFromName?.season || parsedFromName?.episode) ? parsedFromName : parsedFromCaption);
-    const doc = msg.document || msg.media?.document;
-    const durAttr = doc?.attributes?.find(a => a.className === 'DocumentAttributeVideo');
-    files.push({
-      key: `${ch.id}:${msg.id}`, channelId: String(ch.id), messageId: msg.id,
-      channel: ch,
-      fileName,
-      captionFileName,
-      rawFileName,
-      rawCaption,
-      caption: rawCaption,
-      label: prettyName(fileName), section: cap.section || null,
-      synopsis: (!isSeriesSynopsis(cap.synopsis) ? cap.synopsis : null),
-      episodeTitle: (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : null),
-      tmdbId: cap.tmdbId ? String(cap.tmdbId).trim() : null, imdbId: cap.imdbId ? String(cap.imdbId).trim() : null, rating: cap.rating ? Number(cap.rating) : null,
-      season: ep?.season, episode: ep?.episode, captionEpisodeOverride: captionHasEpisode,
-      size: Number(doc?.size?.toString?.() || doc?.size || 0),
-      duration: durAttr?.duration || 0, mimeType: doc?.mimeType || 'video/mp4', date: msg.date,
-      metadata: ((cap.episodeTitle && !isGenericEpisodeTitle(cap.episodeTitle)) || (cap.synopsis && !isSeriesSynopsis(cap.synopsis))) ? {
-        name: (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : undefined),
-        overview: (!isSeriesSynopsis(cap.synopsis) ? cap.synopsis : undefined),
-      } : undefined,
-    });
+  try {
+    for await (const msg of client.iterMessages(peer, { waitTime: 0.25 })) {
+      if (prevTop && msg.id <= prevTop) {
+        // Parada anticipada: ya alcanzamos mensajes existentes en la caché previa
+        break;
+      }
+      if (!isVideoMessage(msg)) continue;
+      const rawCaption = msg.message || "";
+      const cap = parseCaption(rawCaption);
+      const captionFileName = cap.fileName ? cap.fileName.trim() : null;
+      const rawFileName = getFileName(msg) || "";
+      const fileName = captionFileName || rawFileName || `video_${msg.id}`;
+      const parsedFromName = parseEpisode(fileName);
+      const parsedFromCaption = parseEpisode(rawCaption);
+      const captionHasEpisode = Number.isInteger(cap.season) && Number.isInteger(cap.episode);
+      const ep = captionHasEpisode
+        ? { season: cap.season, episode: cap.episode }
+        : ((parsedFromName?.season || parsedFromName?.episode) ? parsedFromName : parsedFromCaption);
+      const doc = msg.document || msg.media?.document;
+      const durAttr = doc?.attributes?.find(a => a.className === "DocumentAttributeVideo");
+      files.push({
+        key: `${ch.id}:${msg.id}`, channelId: String(ch.id), messageId: msg.id,
+        channel: ch,
+        fileName,
+        captionFileName,
+        rawFileName,
+        rawCaption,
+        caption: rawCaption,
+        label: prettyName(fileName), section: cap.section || null,
+        synopsis: (!isSeriesSynopsis(cap.synopsis) ? cap.synopsis : null),
+        episodeTitle: (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : null),
+        tmdbId: cap.tmdbId ? String(cap.tmdbId).trim() : null, imdbId: cap.imdbId ? String(cap.imdbId).trim() : null, rating: cap.rating ? Number(cap.rating) : null,
+        season: ep?.season, episode: ep?.episode, captionEpisodeOverride: captionHasEpisode,
+        size: Number(doc?.size?.toString?.() || doc?.size || 0),
+        duration: durAttr?.duration || 0, mimeType: doc?.mimeType || "video/mp4", date: msg.date,
+        metadata: ((cap.episodeTitle && !isGenericEpisodeTitle(cap.episodeTitle)) || (cap.synopsis && !isSeriesSynopsis(cap.synopsis))) ? {
+          name: (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : undefined),
+          overview: (!isSeriesSynopsis(cap.synopsis) ? cap.synopsis : undefined),
+        } : undefined,
+      });
+    }
+  } catch (err) {
+    console.warn("[titles] Error escaneando canal", ch.title, err?.message || err);
   }
-  if (ch.category === 'Series') {
+  if (ch.category === "Series") {
     const numberedMap = detectNumberedSeriesMap(files);
     for (const f of files) {
       if (!f.season && !f.episode) {
@@ -576,19 +583,36 @@ export async function buildTitles(client, channels, peerOf, onProgress, cache = 
       return;
     }
     Object.assign(ch, { name: parsed.name, group: parsed.group, category: parsed.category, macro: !!parsed.macro, isYearContainer: !!parsed.isYearContainer, isSaga: !!parsed.isSaga });
-    const prev = cache[ch.id];
+    const prev = cache[String(ch.id)] || cache[ch.id];
     let files = [];
-    if (prev && (!client || (prev.top === ch.top && prev.title === ch.title && ch.top))) {
-      files = prev.files.map(f => ({ ...f, channel: f.channel || ch }));
+    const prevTop = prev?.top != null ? Number(prev.top) : null;
+    const curTop = ch.top != null ? Number(ch.top) : null;
+
+    if (prev && (!client || (prevTop != null && curTop != null && prevTop === curTop && prev.title === ch.title))) {
+      files = (prev.files || []).map(f => ({ ...f, channel: f.channel || ch }));
+    } else if (!client) {
+      files = (prev?.files || []).map(f => ({ ...f, channel: f.channel || ch }));
+    } else if (prev && prev.files && prev.files.length > 0 && prevTop != null && curTop != null && curTop > prevTop) {
+      try {
+        const newFiles = await scanFiles(client, peerOf(ch), ch, prevTop);
+        const newKeys = new Set(newFiles.map(f => `${ch.id}:${f.messageId}`));
+        const keptPrev = prev.files.filter(f => !newKeys.has(`${ch.id}:${f.messageId}`));
+        files = [...newFiles, ...keptPrev].map(f => ({ ...f, channel: f.channel || ch }));
+        await new Promise(r => setTimeout(r, 80));
+      } catch (e) {
+        console.warn("[titles] escaneo incremental falló, usando caché previa:", ch.title, e);
+        files = (prev.files || []).map(f => ({ ...f, channel: f.channel || ch }));
+      }
     } else {
       try {
-        files = await scanFiles(client, peerOf(ch), ch);
-        // Pequeño retardo entre canales no cacheados para respetar el limitador de peticiones de Telegram
-        await new Promise(r => setTimeout(r, 60));
+        files = await scanFiles(client, peerOf(ch), ch, 0);
+        await new Promise(r => setTimeout(r, 120));
+      } catch (e) {
+        console.warn("[titles] no se pudo leer:", ch.title, e);
+        if (prev?.files) files = (prev.files || []).map(f => ({ ...f, channel: f.channel || ch }));
       }
-      catch (e) { console.warn('[titles] no se pudo leer', ch.title, e); }
     }
-    newCache[ch.id] = { top: ch.top, title: ch.title, files: files.map(f => ({ ...f })) };
+    newCache[String(ch.id)] = { top: ch.top, title: ch.title, files: files.map(f => ({ ...f })) };
 
     // Filtro: NO mostrar canales vacíos en TGVideo
     if (!files || files.length === 0) {
@@ -884,12 +908,11 @@ export async function buildTitles(client, channels, peerOf, onProgress, cache = 
     }
   };
 
-  // Concurrencia controlada para escanear canales en Telegram (máximo 2 a la vez)
-  // evitando saturar messages.GetHistory y previniendo bloqueos por FLOOD_WAIT
-  const CHANNEL_CONCURRENCY = 2;
+  // Concurrencia 1 (secuencial) para canales Telegram:
+  // evita saturar messages.GetHistory y elimina por completo los bloqueos por FLOOD_WAIT
+  const CHANNEL_CONCURRENCY = 1;
   let nextChannelIndex = 0;
-  const channelWorkers = Array.from({ length: Math.min(CHANNEL_CONCURRENCY, channels.length) }, async (_, workerIdx) => {
-    if (workerIdx > 0) await new Promise(r => setTimeout(r, 450 * workerIdx));
+  const channelWorkers = Array.from({ length: Math.min(CHANNEL_CONCURRENCY, channels.length) }, async () => {
     while (nextChannelIndex < channels.length) {
       const rawChannel = channels[nextChannelIndex++];
       await processChannel(rawChannel);

@@ -229,6 +229,12 @@ async function persistTitlesMetadata() {
         }
       }
     }
+    if (Array.isArray(TITLES_CACHE) && TITLES_CACHE.length > 0) {
+      saved.titles = TITLES_CACHE.map(t => ({
+        ...t,
+        channel: t.channel ? { id: t.channel.id, name: t.channel.name, title: t.channel.title, category: t.channel.category, group: t.channel.group } : null,
+      }));
+    }
     await kv.set(LIB_KEY, saved);
   } catch (_) {}
 }
@@ -242,17 +248,28 @@ const libraryViews = createLibraryViews({
 });
 
 // Carga instantánea de la biblioteca desde IndexedDB en el arranque para navegación en 0 ms
+let LOCAL_LIBRARY_PROMISE = null;
 async function loadLocalLibraryCache() {
   if (TITLES_CACHE && TITLES_CACHE.length > 0) return TITLES_CACHE;
-  const res = await restoreLocalLibraryCache(kv, LIB_KEY, {
-    buildTitles, getEpisodeOverride, applyOverridesAndUnbundle, attachAutoCollections, mergeMoviesByTmdb,
-  });
-  if (res?.titles?.length > 0) {
-    TITLES_CACHE = res.titles;
-    CHANNELS_CACHE = res.channels || [];
-    return TITLES_CACHE;
-  }
-  return null;
+  if (LOCAL_LIBRARY_PROMISE) return LOCAL_LIBRARY_PROMISE;
+  LOCAL_LIBRARY_PROMISE = (async () => {
+    try {
+      const res = await restoreLocalLibraryCache(kv, LIB_KEY, {
+        buildTitles, getEpisodeOverride, applyOverridesAndUnbundle, attachAutoCollections, mergeMoviesByTmdb,
+      });
+      if (res?.titles?.length > 0) {
+        TITLES_CACHE = res.titles;
+        CHANNELS_CACHE = res.channels || [];
+        return TITLES_CACHE;
+      }
+    } catch (e) {
+      console.warn("[cache] Error cargando biblioteca local:", e);
+    } finally {
+      LOCAL_LIBRARY_PROMISE = null;
+    }
+    return null;
+  })();
+  return LOCAL_LIBRARY_PROMISE;
 }
 
 // Lee los canales y solo vuelve a escanear los que han cambiado (o todos si force)
@@ -760,7 +777,7 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
     setBackHandler(() => showProfileSelector(tg, sync));
   }
   const tStart = perfNow();
-  if (reload || !TITLES_CACHE) {
+  if (reload || !TITLES_CACHE || TITLES_CACHE.length === 0) {
     TMDB_ATTEMPTED.clear();
     HOME_PROCESSED = { ref: null, profileId: null };
     await loadAndSyncAll(tg, sync, profile, { force });
@@ -1311,7 +1328,7 @@ async function showProfileSelector(tg, sync) {
           if (!TITLES_CACHE) {
             await loadLocalLibraryCache();
           }
-          if (!TITLES_CACHE && BG_LIBRARY_PROMISE && !BG_LIBRARY_DONE) {
+          if ((!TITLES_CACHE || TITLES_CACHE.length === 0) && BG_LIBRARY_PROMISE && !BG_LIBRARY_DONE) {
             if (BG_LIBRARY_STATUS) {
               showLoading(BG_LIBRARY_STATUS);
             }
@@ -1427,6 +1444,7 @@ async function start() {
   });
   try {
     await tg.ready();
+    await localLibPreload.catch(() => {});
     const sync = createTelegramSync({
       getClient: async () => {
         await tg.ready();
