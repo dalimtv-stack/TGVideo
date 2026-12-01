@@ -16,6 +16,7 @@
     "@capacitor/core": "^8.6.3",
     "artplayer": "^5.4.0",
     "big-integer": "^1.6.52",
+    "hls.js": "^1.7.4",
     "telegram": "^2.26.22"
   },
   "devDependencies": {
