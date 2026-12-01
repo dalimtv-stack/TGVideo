@@ -8,7 +8,7 @@
 import { registerPlayerController, unregisterPlayerController } from '../ui/dpad.js';
 import { keepScreenOn } from '../player/wakeLock.js';
 import { isSnifferAvailable, resolveStream, cancelSniffer } from './streamSniffer.js';
-import { prepareCleanPage } from './adShield.js';
+import { prepareCleanPage, findPlayerEmbedUrl } from './adShield.js';
 import { fetchPageHtml } from './webExtractor.js';
 
 function esc(str) {
@@ -28,12 +28,22 @@ function isTrustedEmbed(url) {
   try { return TRUSTED_EMBED_RE.test(new URL(url).hostname); } catch (_) { return false; }
 }
 
-// Preferencia recordada: modo limpio (sin publicidad) activado por defecto
-function getCleanPref() {
-  try { return localStorage.getItem('tgv_live_clean_mode') !== '0'; } catch (_) { return true; }
+// Modo de carga de webs recordado:
+//  'player'   → Solo reproductor (por defecto): si la web envuelve un reproductor embebido se carga
+//               solo ese reproductor con su origen real; si no, la web original. Popups bloqueados.
+//  'original' → Web original tal cual (popups y redirecciones bloqueados por el sandbox).
+//  'strong'   → Limpieza fuerte (experimental): HTML reescrito en iframe aislado. Puede romper webs.
+const WEB_MODES = ['player', 'original', 'strong'];
+const WEB_MODE_LABEL = { player: '🎯 Solo reproductor', original: '🌐 Web original', strong: '🧹 Limpieza fuerte' };
+const WEB_MODE_BADGE = { player: '● SOLO REPRODUCTOR', original: '● WEB ORIGINAL', strong: '● LIMPIEZA FUERTE' };
+function getWebModePref() {
+  try {
+    const v = localStorage.getItem('tgv_live_web_mode');
+    return WEB_MODES.includes(v) ? v : 'player';
+  } catch (_) { return 'player'; }
 }
-function setCleanPref(on) {
-  try { localStorage.setItem('tgv_live_clean_mode', on ? '1' : '0'); } catch (_) {}
+function setWebModePref(mode) {
+  try { localStorage.setItem('tgv_live_web_mode', mode); } catch (_) {}
 }
 const SNIFF_TIMEOUT_MS = 15000;
 
@@ -175,7 +185,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
             <div class="live-player-title">${esc(title)}</div>
             ${subtitle ? `<div class="live-player-subtitle">${esc(subtitle)}</div>` : ''}
           </div>
-          ${isIframe && !isTrustedEmbed(url) ? '<button type="button" class="player-osd-action-btn" id="pl-btn-clean" data-focusable title="Alternar entre web limpia (sin publicidad) y web original">🛡 Limpia</button>' : ''}
+          ${isIframe && !isTrustedEmbed(url) ? '<button type="button" class="player-osd-action-btn" id="pl-btn-clean" data-focusable title="Cambiar modo: solo reproductor / web original / limpieza fuerte">🎯 Solo reproductor</button>' : ''}
           <span class="live-player-badge ${isIframe ? 'is-web' : ''}" id="live-badge">${isIframe ? '● REPRODUCTOR WEB' : '● EN DIRECTO'}</span>
         </div>
         <div class="live-player-status" id="live-status">Conectando…</div>
@@ -419,20 +429,51 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       });
     }
 
-    const loadOriginal = () => {
-      if (!ifr || closed) return;
-      ifr.removeAttribute('srcdoc');
-      ifr.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
-      ifr.src = url;
-      if (cleanBtn) cleanBtn.textContent = '🛡 Limpia';
-      if (badge) badge.textContent = '● WEB ORIGINAL';
+    const SAFE_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-presentation';
+    let currentMode = 'original';
+    let loadSeq = 0;
+
+    const showMode = (mode) => {
+      currentMode = mode;
+      if (cleanBtn) cleanBtn.textContent = WEB_MODE_LABEL[mode];
+      if (badge) badge.textContent = WEB_MODE_BADGE[mode];
     };
 
-    let cleanSeq = 0;
-    const loadClean = async () => {
-      if (!ifr || closed) return false;
-      const seq = ++cleanSeq;
-      setStatus('Preparando la web sin publicidad…');
+    const loadSrc = (src, mode) => {
+      if (!ifr || closed) return;
+      ifr.removeAttribute('srcdoc');
+      ifr.setAttribute('sandbox', SAFE_SANDBOX);
+      ifr.src = src;
+      showMode(mode);
+    };
+
+    const loadOriginal = () => loadSrc(url, 'original');
+
+    const loadPlayerOnly = async () => {
+      const seq = ++loadSeq;
+      setStatus('Buscando el reproductor de la web…');
+      let embed = null;
+      try {
+        embed = await Promise.race([
+          findPlayerEmbedUrl(url, (u) => fetchPageHtml(u)),
+          new Promise((resolve) => setTimeout(() => resolve(null), 9000)),
+        ]);
+      } catch (_) {}
+      if (closed || seq !== loadSeq) return;
+      if (embed) {
+        loadSrc(embed, 'player');
+        setStatus('Cargando solo el reproductor…');
+      } else {
+        // La web tiene su propio reproductor: se carga entera (con popups bloqueados)
+        loadSrc(url, 'player');
+        setStatus('Esta web tiene el reproductor integrado; se carga completa sin ventanas emergentes.');
+        setTimeout(() => setStatus(''), 4000);
+      }
+    };
+
+    const loadStrong = async () => {
+      const seq = ++loadSeq;
+      setStatus('Preparando limpieza fuerte (experimental)…');
       let prepared = null;
       try {
         prepared = await Promise.race([
@@ -440,50 +481,46 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
           new Promise((resolve) => setTimeout(() => resolve(null), CLEAN_TIMEOUT_MS)),
         ]);
       } catch (err) {
-        console.warn('[livePlayer] Modo limpio no disponible:', err);
+        console.warn('[livePlayer] Limpieza fuerte no disponible:', err);
       }
-      if (closed || seq !== cleanSeq) return false;
-      if (!prepared?.srcdoc) return false;
-      // Sandbox estricto: sin allow-same-origin, sin popups y sin poder redirigir la app
+      if (closed || seq !== loadSeq) return;
+      if (!prepared?.srcdoc) {
+        setStatus('No se pudo limpiar esta web; se muestra la original.');
+        setTimeout(() => setStatus(''), 3500);
+        loadOriginal();
+        return;
+      }
       ifr.setAttribute('sandbox', 'allow-scripts allow-forms allow-presentation');
       ifr.removeAttribute('src');
       ifr.srcdoc = prepared.srcdoc;
-      if (cleanBtn) cleanBtn.textContent = '🌐 Web original';
-      if (badge) badge.textContent = '● WEB LIMPIA';
-      return true;
+      showMode('strong');
+      setStatus('Si no se ve bien, pulsa el botón para cambiar de modo.');
+      setTimeout(() => setStatus(''), 4000);
+    };
+
+    const loadMode = async (mode) => {
+      started = false;
+      if (mode === 'strong') return loadStrong();
+      if (mode === 'original') { loadSeq++; setStatus('Cargando la web original…'); loadOriginal(); return; }
+      return loadPlayerOnly();
     };
 
     if (cleanBtn) {
-      cleanBtn.onclick = async () => {
-        const goingClean = !ifr?.hasAttribute('srcdoc');
-        setCleanPref(goingClean);
-        started = false;
-        if (goingClean) {
-          const ok = await loadClean();
-          if (!ok && !closed) {
-            setStatus('No se pudo limpiar esta web; se muestra la original.');
-            setTimeout(() => setStatus(''), 3500);
-            loadOriginal();
-          }
-        } else {
-          cleanSeq++;
-          setStatus('Cargando la web original…');
-          loadOriginal();
-        }
+      cleanBtn.onclick = () => {
+        const next = WEB_MODES[(WEB_MODES.indexOf(currentMode) + 1) % WEB_MODES.length];
+        setWebModePref(next);
+        loadMode(next);
       };
     }
 
-    const wantClean = cleanBtn && getCleanPref();
-    let usedClean = false;
-    if (wantClean) usedClean = await loadClean();
-    if (closed) return close;
-    if (!usedClean) {
-      if (wantClean) console.warn('[livePlayer] No se pudo preparar la web limpia; se carga la original');
-      setStatus(sniffFailed ? 'No se pudo extraer la señal directa. Cargando reproductor web…' : 'Cargando reproductor web integrado…');
-      loadOriginal();
+    if (sniffFailed) setStatus('No se pudo extraer la señal directa. Cargando reproductor web…');
+    if (cleanBtn) {
+      await loadMode(getWebModePref());
     } else {
-      setStatus('Cargando la web sin publicidad…');
+      setStatus('Cargando reproductor web integrado…');
+      loadOriginal();
     }
+    if (closed) return close;
 
     // Fallback si el iframe no dispara el evento 'load' o tarda en cargar assets
     setTimeout(() => {
