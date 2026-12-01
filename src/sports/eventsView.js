@@ -322,6 +322,8 @@ async function launchLink(lnk, ev, ctx) {
       url: candidate.url,
       mime: candidate.mime || (candidate.kind === 'hls' ? 'application/x-mpegURL' : (candidate.kind === 'iframe' ? 'iframe' : 'text/html')),
       rawUrl: lnk.url,
+      // La web original del evento: "Web original" y "Limpieza fuerte" la usan en lugar del embed extraído
+      pageUrl: (candidate.kind === 'iframe' || candidate.mime === 'iframe') ? lnk.url : '',
       title,
       subtitle,
       isWebPage: candidate.kind === 'iframe' || candidate.mime === 'iframe',
