@@ -3,8 +3,8 @@
 // APK: ExoPlayer nativo (Media3 + HLS). Web: <video> con hls.js.
 // Webs de retransmisión (mime iframe/text/html) en el APK: primero se intenta extraer la señal real con un
 // WebView oculto (StreamSniffer) y reproducirla con ExoPlayer a pantalla completa y con el mando.
-// Solo si no se encuentra señal se usa como último recurso el <iframe> con aislamiento de anuncios,
-// modo zoom/maximizado y navegación completa con el mando a distancia (D-Pad).
+// Solo si no se encuentra señal se usa como último recurso el <iframe> con un puntero virtual en pantalla
+// manejado con el mando a distancia (D-Pad) para pulsar Play / Pantalla completa, y solo el botón VOLVER.
 import { registerPlayerController, unregisterPlayerController } from '../ui/dpad.js';
 import { keepScreenOn } from '../player/wakeLock.js';
 import { isSnifferAvailable, resolveStream, cancelSniffer } from './streamSniffer.js';
@@ -19,28 +19,6 @@ function isNativeAndroid() {
 
 const START_TIMEOUT_MS = 20000;
 const SNIFF_TIMEOUT_MS = 15000;
-const PREFS_KEY = 'tgvideo_webplayer_prefs';
-
-function loadWebPlayerPrefs() {
-  try {
-    const raw = localStorage.getItem(PREFS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        isMaximized: parsed.isMaximized !== false,
-        zoom: typeof parsed.zoom === 'number' ? Math.min(Math.max(parsed.zoom, 1.0), 2.2) : 1.45,
-        offsetY: typeof parsed.offsetY === 'number' ? Math.min(Math.max(parsed.offsetY, -30), 25) : -8,
-      };
-    }
-  } catch (_) {}
-  return { isMaximized: true, zoom: 1.45, offsetY: -8 };
-}
-
-function saveWebPlayerPrefs(prefs) {
-  try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-  } catch (_) {}
-}
 
 /**
  * Fase previa para webs de retransmisión: busca la señal real con el WebView oculto nativo.
@@ -52,7 +30,7 @@ function sniffPhase({ url, title, subtitle, mount }) {
     <div class="player live-player player-sniffing" style="background:#000">
       <div class="live-player-osd" id="live-osd">
         <div class="live-player-top">
-          <button class="player-osd-back-btn" id="pl-btn-back" data-focusable title="Volver a la agenda (Atrás)">←</button>
+          <button class="player-osd-back-btn" id="pl-btn-back" data-focusable title="Volver a la agenda (Atrás)">← VOLVER</button>
           <div class="live-player-titles">
             <div class="live-player-title">${esc(title)}</div>
             ${subtitle ? `<div class="live-player-subtitle">${esc(subtitle)}</div>` : ''}
@@ -137,16 +115,9 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
   let isPlaying = false;
   let startTimer = null;
   let osdTimer = null;
-  let hintTimer = null;
   let hls = null;
   let originalWindowOpen = null;
   const listeners = [];
-
-  // Preferencias de zoom y posición para webs embebidas
-  const webPrefs = loadWebPlayerPrefs();
-  let isMaximized = webPrefs.isMaximized;
-  let currentZoom = webPrefs.zoom;
-  let currentOffsetY = webPrefs.offsetY;
 
   // Bloqueo estricto de ventanas emergentes / popups en el contexto de la aplicación
   if (isIframe && typeof window !== 'undefined') {
@@ -161,51 +132,40 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
     <div class="player live-player ${isIframe ? 'player-iframe' : (useExo ? 'player-exoplayer' : 'player-native')}">
       ${isIframe
         ? `<div class="live-player-iframe-viewport" id="live-iframe-viewport">
-            <div class="live-player-iframe-scaler ${isMaximized ? 'is-maximized' : ''}" id="live-iframe-scaler">
-              <iframe
-                class="live-player-video live-player-iframe"
-                id="live-iframe"
-                src="${esc(url)}"
-                sandbox="allow-scripts allow-same-origin allow-forms"
-                allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-                allowfullscreen
-                tabindex="-1"
-              ></iframe>
-            </div>
+            <iframe
+              class="live-player-video live-player-iframe"
+              id="live-iframe"
+              src="${esc(url)}"
+              sandbox="allow-scripts allow-same-origin allow-forms"
+              allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+              allowfullscreen
+              tabindex="-1"
+            ></iframe>
+           </div>
+           <div class="virtual-cursor" id="virtual-cursor">
+             <div class="virtual-cursor-ring"></div>
+             <div class="virtual-cursor-dot"></div>
+           </div>
+           <div class="virtual-cursor-hint" id="virtual-cursor-hint">
+             Mueve el puntero con el mando y pulsa OK para interactuar (Play / Pantalla completa)
            </div>`
         : (useExo ? '' : '<video class="live-player-video" id="live-video" playsinline autoplay></video>')
       }
       <div class="live-player-osd" id="live-osd">
         <div class="live-player-top">
-          <button class="player-osd-back-btn" id="pl-btn-back" data-focusable title="Volver a la agenda (Atrás)">←</button>
+          <button class="player-osd-back-btn" id="pl-btn-back" data-focusable title="Volver a la agenda (Atrás)">← VOLVER</button>
           <div class="live-player-titles">
             <div class="live-player-title">${esc(title)}</div>
             ${subtitle ? `<div class="live-player-subtitle">${esc(subtitle)}</div>` : ''}
           </div>
-          ${isIframe ? `
-            <div class="live-player-iframe-controls" id="live-iframe-controls">
-              <button class="player-osd-action-btn is-primary" id="pl-btn-zoom" data-focusable title="Alternar entre vídeo maximizado y web normal">
-                ${isMaximized ? '🌐 Ver web completa' : '⛶ Maximizar vídeo'}
-              </button>
-              <button class="player-osd-action-btn" id="pl-btn-pan-up" data-focusable title="Subir posición del vídeo">▲ Subir</button>
-              <button class="player-osd-action-btn" id="pl-btn-pan-down" data-focusable title="Bajar posición del vídeo">▼ Bajar</button>
-              <button class="player-osd-action-btn" id="pl-btn-zoom-in" data-focusable title="Aumentar zoom">+ Zoom</button>
-              <button class="player-osd-action-btn" id="pl-btn-zoom-out" data-focusable title="Reducir zoom">- Zoom</button>
-              <button class="player-osd-action-btn" id="pl-btn-reload" data-focusable title="Recargar reproductor">↻ Recargar</button>
-              <button class="player-osd-action-btn" id="pl-btn-ext" data-focusable title="Abrir en navegador externo">↗ Navegador</button>
-            </div>
-          ` : ''}
           <span class="live-player-badge ${isIframe ? 'is-web' : ''}">${isIframe ? '● REPRODUCTOR WEB' : '● EN DIRECTO'}</span>
         </div>
-        <div class="live-player-zoom-hint" id="live-zoom-hint" style="display: none;"></div>
         <div class="live-player-status" id="live-status">Conectando…</div>
       </div>
     </div>`;
 
   const osd = mount.querySelector('#live-osd');
   const statusEl = mount.querySelector('#live-status');
-  const scalerEl = mount.querySelector('#live-iframe-scaler');
-  const zoomHintEl = mount.querySelector('#live-zoom-hint');
 
   const setStatus = (txt) => {
     if (!statusEl) return;
@@ -213,41 +173,10 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
     statusEl.style.display = txt ? 'block' : 'none';
   };
 
-  const showHint = (msg) => {
-    if (!zoomHintEl) return;
-    zoomHintEl.textContent = msg;
-    zoomHintEl.style.display = 'block';
-    clearTimeout(hintTimer);
-    hintTimer = setTimeout(() => {
-      if (zoomHintEl) zoomHintEl.style.display = 'none';
-    }, 2800);
-  };
-
-  const applyScalerTransform = () => {
-    if (!scalerEl) return;
-    if (isMaximized) {
-      scalerEl.classList.add('is-maximized');
-      scalerEl.style.transform = `scale(${currentZoom}) translateY(${currentOffsetY}%)`;
-    } else {
-      scalerEl.classList.remove('is-maximized');
-      scalerEl.style.transform = 'none';
-    }
-    const zoomBtn = mount.querySelector('#pl-btn-zoom');
-    if (zoomBtn) {
-      zoomBtn.textContent = isMaximized ? '🌐 Ver web completa' : '⛶ Maximizar vídeo';
-    }
-    saveWebPlayerPrefs({ isMaximized, zoom: currentZoom, offsetY: currentOffsetY });
-  };
-
-  if (isIframe) {
-    applyScalerTransform();
-  }
-
   const showOsd = () => {
     osd?.classList.remove('is-hidden');
     clearTimeout(osdTimer);
     osdTimer = setTimeout(() => {
-      // Ocultar OSD tras 4.5 segundos para dejar el reproductor despejado
       if (started) osd?.classList.add('is-hidden');
     }, 4500);
   };
@@ -262,7 +191,6 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
   const cleanup = async () => {
     clearTimeout(startTimer);
     clearTimeout(osdTimer);
-    clearTimeout(hintTimer);
     unregisterPlayerController();
     keepScreenOn(false);
 
@@ -316,175 +244,86 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
 
   // Navegación con mando a distancia (D-Pad)
   if (isIframe) {
-    const getFocusableButtons = () => {
-      const container = mount.querySelector('.live-player-top');
-      if (!container) return [];
-      return Array.from(container.querySelectorAll('[data-focusable]')).filter(el => el.offsetParent !== null && !el.disabled);
+    const cursorEl = mount.querySelector('#virtual-cursor');
+    const hintEl = mount.querySelector('#virtual-cursor-hint');
+    const backBtn = mount.querySelector('#pl-btn-back');
+
+    let cursorX = Math.round(window.innerWidth / 2);
+    let cursorY = Math.round(window.innerHeight / 2);
+    let speed = 28;
+    let lastMoveTime = 0;
+
+    const updateCursor = () => {
+      if (cursorEl) {
+        cursorEl.style.transform = `translate3d(${cursorX}px, ${cursorY}px, 0)`;
+      }
+    };
+    updateCursor();
+
+    // Auto-ocultar sugerencia a los 6 segundos
+    setTimeout(() => {
+      hintEl?.classList.add('is-faded');
+      setTimeout(() => hintEl?.remove(), 600);
+    }, 6000);
+
+    const moveCursor = (dx, dy) => {
+      const now = Date.now();
+      if (now - lastMoveTime < 140) {
+        speed = Math.min(speed + 3, 52);
+      } else {
+        speed = 28;
+      }
+      lastMoveTime = now;
+
+      cursorX = Math.max(12, Math.min(window.innerWidth - 12, cursorX + dx * speed));
+      cursorY = Math.max(12, Math.min(window.innerHeight - 12, cursorY + dy * speed));
+      updateCursor();
+      showOsd();
     };
 
-    const moveOsdFocus = (delta) => {
-      const btns = getFocusableButtons();
-      if (!btns.length) return;
-      const active = document.activeElement;
-      let idx = btns.indexOf(active);
-      if (idx === -1) {
-        // Si ningún botón tiene foco, enfocar el botón de maximizar o volver
-        const preferred = mount.querySelector('#pl-btn-zoom') || btns[0];
-        preferred?.focus();
-        return;
+    const clickAtCursor = () => {
+      if (cursorEl) {
+        cursorEl.classList.add('is-clicking');
+        setTimeout(() => cursorEl.classList.remove('is-clicking'), 180);
       }
-      idx = (idx + delta + btns.length) % btns.length;
-      btns[idx]?.focus();
+
+      // 1. Si el puntero está sobre el botón VOLVER, cerrar
+      if (backBtn) {
+        const r = backBtn.getBoundingClientRect();
+        if (cursorX >= r.left && cursorX <= r.right && cursorY >= r.top && cursorY <= r.bottom) {
+          close();
+          return;
+        }
+      }
+
+      // 2. APK nativo Android TV: simular toque físico en pantalla para pulsar Play / Pantalla completa
+      if (isNativeAndroid() && ExoPlayerPlugin?.simulateClick) {
+        ExoPlayerPlugin.simulateClick({
+          normalizedX: cursorX / window.innerWidth,
+          normalizedY: cursorY / window.innerHeight,
+          x: cursorX,
+          y: cursorY,
+        }).catch?.(() => {});
+      }
+
+      // 3. Fallback web / DOM
+      try {
+        const el = document.elementFromPoint(cursorX, cursorY);
+        if (el && el !== cursorEl && !cursorEl.contains(el)) {
+          el.click?.();
+        }
+      } catch (_) {}
     };
 
     registerPlayerController({
       close,
-      onLeft: () => {
-        showOsd();
-        moveOsdFocus(-1);
-      },
-      onRight: () => {
-        showOsd();
-        moveOsdFocus(1);
-      },
-      onUp: () => {
-        showOsd();
-        // Si el foco no está en los botones, enfocar el botón de maximizar
-        const active = document.activeElement;
-        const btns = getFocusableButtons();
-        if (!btns.includes(active)) {
-          (mount.querySelector('#pl-btn-zoom') || btns[0])?.focus();
-        } else {
-          // Si ya está enfocado, ajustar posición hacia arriba
-          currentOffsetY = Math.max(currentOffsetY - 3, -30);
-          isMaximized = true;
-          applyScalerTransform();
-          showHint(`Posición ajustada: ${currentOffsetY}% (Zoom: ${Math.round(currentZoom * 100)}%)`);
-        }
-      },
-      onDown: () => {
-        if (!osd?.classList.contains('is-hidden')) {
-          const active = document.activeElement;
-          const btns = getFocusableButtons();
-          if (btns.includes(active)) {
-            // Ajustar posición hacia abajo
-            currentOffsetY = Math.min(currentOffsetY + 3, 25);
-            isMaximized = true;
-            applyScalerTransform();
-            showHint(`Posición ajustada: ${currentOffsetY}% (Zoom: ${Math.round(currentZoom * 100)}%)`);
-          } else {
-            osd.classList.add('is-hidden');
-          }
-        } else {
-          showOsd();
-        }
-      },
-      onSelect: () => {
-        if (osd?.classList.contains('is-hidden')) {
-          showOsd();
-          (mount.querySelector('#pl-btn-zoom') || getFocusableButtons()[0])?.focus();
-          return;
-        }
-        const active = document.activeElement;
-        if (active && active.hasAttribute('data-focusable')) {
-          active.click();
-        } else {
-          (mount.querySelector('#pl-btn-zoom') || getFocusableButtons()[0])?.click();
-        }
-      },
-      onPlayPause: () => {
-        showOsd();
-        // Alternar modo maximizado
-        isMaximized = !isMaximized;
-        applyScalerTransform();
-        showHint(isMaximized ? `Vídeo maximizado (${Math.round(currentZoom * 100)}%)` : 'Vista web completa (100%)');
-      },
+      onLeft: () => moveCursor(-1, 0),
+      onRight: () => moveCursor(1, 0),
+      onUp: () => moveCursor(0, -1),
+      onDown: () => moveCursor(0, 1),
+      onSelect: () => clickAtCursor(),
+      onPlayPause: () => clickAtCursor(),
     });
-
-    // Eventos de los botones OSD para iframe
-    const zoomToggleBtn = mount.querySelector('#pl-btn-zoom');
-    if (zoomToggleBtn) {
-      zoomToggleBtn.onclick = (e) => {
-        e.stopPropagation();
-        isMaximized = !isMaximized;
-        applyScalerTransform();
-        showHint(isMaximized ? `Vídeo maximizado (${Math.round(currentZoom * 100)}%)` : 'Vista web normal (100%)');
-        showOsd();
-      };
-    }
-
-    const panUpBtn = mount.querySelector('#pl-btn-pan-up');
-    if (panUpBtn) {
-      panUpBtn.onclick = (e) => {
-        e.stopPropagation();
-        currentOffsetY = Math.max(currentOffsetY - 3, -30);
-        isMaximized = true;
-        applyScalerTransform();
-        showHint(`Posición: ${currentOffsetY}% (Zoom: ${Math.round(currentZoom * 100)}%)`);
-        showOsd();
-      };
-    }
-
-    const panDownBtn = mount.querySelector('#pl-btn-pan-down');
-    if (panDownBtn) {
-      panDownBtn.onclick = (e) => {
-        e.stopPropagation();
-        currentOffsetY = Math.min(currentOffsetY + 3, 25);
-        isMaximized = true;
-        applyScalerTransform();
-        showHint(`Posición: ${currentOffsetY}% (Zoom: ${Math.round(currentZoom * 100)}%)`);
-        showOsd();
-      };
-    }
-
-    const zoomInBtn = mount.querySelector('#pl-btn-zoom-in');
-    if (zoomInBtn) {
-      zoomInBtn.onclick = (e) => {
-        e.stopPropagation();
-        currentZoom = Math.min(Math.round((currentZoom + 0.1) * 100) / 100, 2.2);
-        isMaximized = true;
-        applyScalerTransform();
-        showHint(`Zoom: ${Math.round(currentZoom * 100)}% · Desp: ${currentOffsetY}%`);
-        showOsd();
-      };
-    }
-
-    const zoomOutBtn = mount.querySelector('#pl-btn-zoom-out');
-    if (zoomOutBtn) {
-      zoomOutBtn.onclick = (e) => {
-        e.stopPropagation();
-        currentZoom = Math.max(Math.round((currentZoom - 0.1) * 100) / 100, 1.0);
-        isMaximized = true;
-        applyScalerTransform();
-        showHint(`Zoom: ${Math.round(currentZoom * 100)}% · Desp: ${currentOffsetY}%`);
-        showOsd();
-      };
-    }
-
-    const reloadBtn = mount.querySelector('#pl-btn-reload');
-    if (reloadBtn) {
-      reloadBtn.onclick = (e) => {
-        e.stopPropagation();
-        const ifr = mount.querySelector('#live-iframe');
-        if (ifr) {
-          setStatus('Recargando reproductor web…');
-          ifr.src = url;
-        }
-        showOsd();
-      };
-    }
-
-    const extBtn = mount.querySelector('#pl-btn-ext');
-    if (extBtn) {
-      extBtn.onclick = (e) => {
-        e.stopPropagation();
-        if (originalWindowOpen) {
-          originalWindowOpen(url, '_blank', 'noopener,noreferrer');
-        } else if (typeof window !== 'undefined') {
-          window.open(url, '_blank', 'noopener,noreferrer');
-        }
-      };
-    }
   } else {
     registerPlayerController({
       close,
@@ -516,27 +355,19 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
 
   keepScreenOn(true);
 
-  // Último recurso: reproductor embebido mediante <iframe>
+  // Reproductor embebido mediante <iframe>
   if (isIframe) {
     const ifr = mount.querySelector('#live-iframe');
     if (ifr) {
       ifr.addEventListener('load', () => {
         isPlaying = true;
         markStarted();
-        if (isMaximized) {
-          showHint(`Vídeo maximizado (${Math.round(currentZoom * 100)}%). Pulsa OK o flechas para controles.`);
-        }
-        // Enfocar el botón de maximizar en el OSD para tener control inmediato con el mando
-        setTimeout(() => {
-          mount.querySelector('#pl-btn-zoom')?.focus();
-        }, 100);
       });
       // Fallback si el origen del iframe no dispara el evento 'load' o tarda en cargar assets
       setTimeout(() => {
         if (!started && !closed) {
           isPlaying = true;
           markStarted();
-          mount.querySelector('#pl-btn-zoom')?.focus();
         }
       }, 2500);
     }
