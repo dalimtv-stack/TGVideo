@@ -1,30 +1,55 @@
 /* src/styles/sports.css 
 — Pestaña Deportes: sección Eventos, agenda del día y reproductor de directos */
-.sports-section { margin: 0 0 1.8rem; }
-.sports-section-row { display: flex; gap: 1rem; align-items: stretch; flex-wrap: wrap; }
+.sports-section {
+  /* Mismo margen lateral que las filas/cuadrícula: la tarjeta ya no toca el borde de la ventana */
+  margin: 0 0 1.2rem;
+  padding: .4rem max(1.5rem, calc(var(--sal, 0px) + 1rem)) 0 max(1.5rem, calc(var(--sal, 0px) + 1rem));
+  box-sizing: border-box;
+  max-width: 100%;
+}
+.sports-section-row { display: flex; gap: .8rem; align-items: stretch; flex-wrap: wrap; }
+/* Tarjeta compacta: ancho acotado (antes crecía hasta ocupar toda la fila) */
 .sports-events-banner {
-  flex: 1 1 340px; display: flex; align-items: center; gap: 1rem; text-align: left; cursor: pointer;
-  padding: 1.1rem 1.4rem; border-radius: 14px; color: #fff; font: inherit;
+  flex: 0 1 auto; width: min(460px, 100%); max-width: 100%; box-sizing: border-box;
+  display: flex; align-items: center; gap: .8rem; text-align: left; cursor: pointer;
+  padding: .7rem 1rem; border-radius: 12px; color: #fff; font: inherit;
   background: linear-gradient(135deg, rgba(34,197,94,0.22), rgba(255,255,255,0.03));
-  border: 1px solid rgba(255,255,255,0.14); transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease;
+  border: 2px solid rgba(255,255,255,0.14); transition: border-color .18s ease, box-shadow .18s ease, background .18s ease;
 }
-.sports-events-banner-icon { font-size: 2.2rem; }
+.sports-events-banner-icon { font-size: calc(1.6rem * var(--ui-font-scale, 1)); line-height: 1; }
 .sports-events-banner-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
-.sports-events-banner-title { font-size: 1.35rem; font-weight: 800; }
-.sports-events-banner-sub { font-size: .88rem; color: var(--theme-text-muted, #aaa); }
-.sports-events-banner-go { font-size: 1.3rem; color: var(--theme-accent, #e50914); }
-.sports-config-btn {
-  flex: 0 0 auto; padding: .8rem 1.2rem; border-radius: 14px; font: inherit; font-weight: 700; color: #e2e8f0; cursor: pointer;
-  background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14);
+.sports-events-banner-title { font-size: calc(1.1rem * var(--ui-font-scale, 1)); font-weight: 800; }
+.sports-events-banner-sub {
+  font-size: calc(.8rem * var(--ui-font-scale, 1)); color: var(--theme-text-muted, #aaa);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.sports-events-banner-go { font-size: calc(1.1rem * var(--ui-font-scale, 1)); color: var(--theme-accent, #e50914); }
+.sports-config-btn {
+  flex: 0 0 auto; padding: .55rem 1rem; border-radius: 12px; font: inherit; font-size: calc(.9rem * var(--ui-font-scale, 1));
+  font-weight: 700; color: #e2e8f0; cursor: pointer;
+  background: rgba(255,255,255,0.06); border: 2px solid rgba(255,255,255,0.14);
+  transition: border-color .18s ease, box-shadow .18s ease, background .18s ease;
+}
+/* Foco de la sección Eventos SIN escalado ni outline exterior: no invade el botón vecino */
 .sports-events-banner:focus, .sports-events-banner.dpad-focused,
-.sports-config-btn:focus, .sports-config-btn.dpad-focused,
+.sports-config-btn:focus, .sports-config-btn.dpad-focused {
+  outline: none; transform: none;
+  border-color: var(--theme-accent, #e50914);
+  box-shadow: inset 0 0 0 1px var(--theme-accent, #e50914), 0 6px 18px rgba(0,0,0,.45);
+}
+.sports-events-banner:focus, .sports-events-banner.dpad-focused {
+  background: linear-gradient(135deg, rgba(34,197,94,0.32), rgba(255,255,255,0.06));
+}
+.sports-config-btn:focus, .sports-config-btn.dpad-focused { background: rgba(255,255,255,0.12); }
 .sports-event-card:focus, .sports-event-card.dpad-focused,
 .sports-link-item:focus, .sports-link-item.dpad-focused,
 .sports-config-item:focus, .sports-config-item.dpad-focused,
 .player-osd-action-btn:focus, .player-osd-action-btn.dpad-focused {
   outline: 3px solid var(--theme-accent, #e50914); outline-offset: 2px; transform: scale(1.02);
   box-shadow: 0 8px 28px rgba(0,0,0,.55);
+}
+@media (max-width: 600px) {
+  .sports-events-banner { width: 100%; }
 }
 .sports-section-hint { margin: .8rem 0 0; color: var(--theme-text-muted, #888); font-size: .9rem; }
 

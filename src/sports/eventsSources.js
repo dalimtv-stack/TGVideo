@@ -7,6 +7,7 @@
 import { Api } from 'telegram';
 import { createKV } from '../core/kv.js';
 import { expandMessageText, parseEventsFromText } from './eventsParser.js';
+import { getGlobalEventSources, refreshGlobalConfigIfStale, saveGlobalEventSources } from '../settings/global.js';
 
 const kv = createKV();
 export const EVENTS_SOURCES_KEY = 'sports_events_sources_v1';
@@ -81,14 +82,15 @@ export function sourceKey(src) {
   return src?.topicId ? `${src.id}_top_${src.topicId}` : String(src?.id ?? '');
 }
 
-export async function loadEventSources() {
-  const list = await kv.get(EVENTS_SOURCES_KEY).catch(() => null);
-  return Array.isArray(list) ? list.filter(s => s && s.id && s.title !== EVENTS_STORAGE_CHANNEL_TITLE) : [];
+const EVENTS_SOURCES_AT_KEY = 'sports_events_sources_updated_at_v1';
+
+function syncInstance() {
+  return typeof window !== 'undefined' ? window.sync || null : null;
 }
 
-export async function saveEventSources(list) {
-  const clean = (Array.isArray(list) ? list : [])
-    .filter(s => s && s.title !== EVENTS_STORAGE_CHANNEL_TITLE)
+function normalizeSources(list) {
+  return (Array.isArray(list) ? list : [])
+    .filter(s => s && s.id && s.title !== EVENTS_STORAGE_CHANNEL_TITLE)
     .map(s => ({
       id: String(s.id),
       title: String(s.title || ''),
@@ -98,8 +100,69 @@ export async function saveEventSources(list) {
       topicId: s.topicId ? Number(s.topicId) : null,
       topicTitle: s.topicTitle ? String(s.topicTitle) : '',
     }));
+}
+
+function unionSources(a, b) {
+  const map = new Map();
+  [...normalizeSources(a), ...normalizeSources(b)].forEach(s => { if (!map.has(sourceKey(s))) map.set(sourceKey(s), s); });
+  return [...map.values()];
+}
+
+/**
+ * Fuentes de Eventos sincronizadas entre dispositivos.
+ * Gana la lista más reciente entre la local y la guardada en la configuración global (Telegram).
+ * Las listas antiguas solo locales (sin fecha) se fusionan con la remota y se suben una vez.
+ */
+export async function loadEventSources() {
+  const local = normalizeSources(await kv.get(EVENTS_SOURCES_KEY).catch(() => null));
+  const localAt = Number(await kv.get(EVENTS_SOURCES_AT_KEY).catch(() => 0)) || 0;
+  const sync = syncInstance();
+  if (sync) {
+    await Promise.race([
+      refreshGlobalConfigIfStale(sync).catch(() => null),
+      new Promise(r => setTimeout(r, 4000)),
+    ]);
+  }
+  const remote = getGlobalEventSources();
+  const remoteAt = Number(remote?.updated_at) || 0;
+
+  // Migración: fuentes locales de antes de la sincronización → fusionar y subir
+  if (!localAt && local.length) {
+    const merged = unionSources(local, remote?.sources);
+    const at = Date.now();
+    await kv.set(EVENTS_SOURCES_KEY, merged).catch(() => {});
+    await kv.set(EVENTS_SOURCES_AT_KEY, at).catch(() => {});
+    if (sync) saveGlobalEventSources(sync, merged, at).catch(e => console.warn('[eventos] No se pudieron subir las fuentes', e));
+    return merged;
+  }
+  if (remote && remoteAt > localAt) {
+    const list = normalizeSources(remote.sources);
+    await kv.set(EVENTS_SOURCES_KEY, list).catch(() => {});
+    await kv.set(EVENTS_SOURCES_AT_KEY, remoteAt).catch(() => {});
+    if (JSON.stringify(list) !== JSON.stringify(local)) invalidateEventsCache();
+    return list;
+  }
+  // Lo local es más nuevo que la nube (p. ej. se guardó sin conexión): subirlo
+  if (sync && localAt > remoteAt) {
+    saveGlobalEventSources(sync, local, localAt).catch(e => console.warn('[eventos] No se pudieron subir las fuentes', e));
+  }
+  return local;
+}
+
+export async function saveEventSources(list) {
+  const clean = normalizeSources(list);
+  const at = Date.now();
   await kv.set(EVENTS_SOURCES_KEY, clean);
+  await kv.set(EVENTS_SOURCES_AT_KEY, at);
   invalidateEventsCache();
+  const sync = syncInstance();
+  if (sync) {
+    try {
+      await saveGlobalEventSources(sync, clean, at);
+    } catch (e) {
+      console.warn('[eventos] Fuentes guardadas en este dispositivo; falló la subida a Telegram', e);
+    }
+  }
   return clean;
 }
 

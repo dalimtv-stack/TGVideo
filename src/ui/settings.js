@@ -692,7 +692,12 @@ async function accountSettings(sync, onGlobalChanged) {
     }
   } catch (_) {}
 
-  const currentType = getTelegramAccountType();
+  // Lo que dice la propia sesión de Telegram manda: si la cuenta es Premium, se marca Premium
+  // (y se guarda para todos los dispositivos si lo guardado no coincidía).
+  if (detectedType && detectedType !== getTelegramAccountType()) {
+    await setTelegramAccountType(detectedType, sync).catch(() => {});
+  }
+  const currentType = detectedType || getTelegramAccountType();
   const userName = meInfo ? (meInfo.firstName || meInfo.username || 'Usuario conectado') : '';
   const detectedBadge = detectedType
     ? `<div style="background:${detectedType === 'premium' ? 'rgba(168,85,247,0.15)' : 'rgba(56,189,248,0.12)'};border:1px solid ${detectedType === 'premium' ? 'rgba(168,85,247,0.35)' : 'rgba(56,189,248,0.25)'};color:${detectedType === 'premium' ? '#d8b4fe' : '#7dd3fc'};padding:0.65rem 0.95rem;border-radius:8px;font-size:0.86rem;margin-bottom:1rem;display:flex;align-items:center;gap:0.5rem;">
@@ -762,7 +767,6 @@ function deviceSettings(profile, sync, onChanged) {
   const isAndroidApp = typeof window !== 'undefined' &&
     (window.Capacitor?.isNativePlatform?.() || window.Capacitor?.platform === 'android');
   const currentPlayer = (!isAndroidApp && devSettings.player === 'exoplayer') ? 'artplayer' : devSettings.player;
-  const currentAccountType = getTelegramAccountType();
   const currentSkip = devSettings.skipSeconds;
   const currentScale = devSettings.uiScale;
   const currentPixelZoomIdx = devSettings.pixelZoomIndex;
@@ -818,27 +822,6 @@ function deviceSettings(profile, sync, onChanged) {
             </div>
             <div class="settings-field-row" style="margin-top:0.65rem;">
               <button type="button" class="btn-ghost" data-focusable id="btn-device-skin" style="width:100%;text-align:center;font-weight:600;padding:0.65rem 1rem;">Skin</button>
-            </div>
-          </fieldset>
-
-          <fieldset class="settings-section">
-            <legend class="settings-legend">Cuenta Telegram (Subidas)</legend>
-            <div class="settings-radios">
-              <label class="settings-radio-label ${currentAccountType === "normal" ? "is-checked" : ""}" data-focusable tabindex="0" role="radio" aria-checked="${currentAccountType === "normal"}">
-                <input type="radio" name="tgAccountType" value="normal" ${currentAccountType === "normal" ? "checked" : ""}>
-                <div class="settings-radio-info">
-                  <strong>Cuenta Normal (2 GB)</strong>
-                  <small>Archivos mayores se dividen en partes de ~1.95 GB</small>
-                </div>
-              </label>
-
-              <label class="settings-radio-label ${currentAccountType === "premium" ? "is-checked" : ""}" data-focusable tabindex="0" role="radio" aria-checked="${currentAccountType === "premium"}">
-                <input type="radio" name="tgAccountType" value="premium" ${currentAccountType === "premium" ? "checked" : ""}>
-                <div class="settings-radio-info">
-                  <strong>Cuenta Premium ★ (4 GB)</strong>
-                  <small>Archivos mayores se dividen en partes de ~3.95 GB</small>
-                </div>
-              </label>
             </div>
           </fieldset>
 
@@ -902,8 +885,6 @@ function deviceSettings(profile, sync, onChanged) {
       const posterSize = Number(form?.elements.posterSize?.value) || 480;
       const posterQuality = Number(form?.elements.posterQuality?.value) || 0.72;
       setDevicePosterSettings(posterSize, posterQuality);
-    const tgAccountType = form.elements.tgAccountType?.value || 'normal';
-    setTelegramAccountType(tgAccountType);
       await clearPosterCache();
       // Recargar las portadas visibles: se descargan de nuevo y se guardan convertidas
       const imgs = [...document.querySelectorAll('img[data-poster-url]')];

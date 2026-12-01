@@ -48,7 +48,8 @@ export async function promptTelegramAccountType({ client, fileName = '', fileSiz
   }
 
   const currentSaved = getTelegramAccountType();
-  const initialPick = currentSaved || detected || 'normal';
+  // La detección real de la sesión manda sobre lo guardado (antes lo guardado, siempre 'normal', tapaba Premium)
+  const initialPick = detected || currentSaved || 'normal';
 
   return new Promise((resolve) => {
     let resolved = false;

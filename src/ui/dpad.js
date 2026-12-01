@@ -4,6 +4,7 @@ import { App } from '@capacitor/app';
 import { removeActiveMenu, openContextMenuForFocusedElement, isMenuKey } from './contextMenu.js';
 import { openSelectPicker, closeSelectPicker, isSelectPickerOpen } from './tvSelect.js';
 import { isShown, isFocusableShown } from './visibility.js';
+import { getSportsBanner, handleSportsSectionNav } from './dpadSports.js';
 
 let onBack = null;
 let initialized = false;
@@ -316,6 +317,9 @@ function move(dir) {
   }
 
   function getSubheaderOrContent() {
+    // Pestaña Deportes: la tarjeta de Eventos es lo primero bajo la cabecera
+    const sportsBanner = getSportsBanner();
+    if (sportsBanner) return sportsBanner;
     const stage = document.querySelector('.home-main .carousel-stage');
     if (isShown(stage)) return stage;
     const sortToggle = document.querySelector('.category-sort-bar .category-sort-btn.active') || document.querySelector('.category-sort-bar [data-focusable], .category-sort-toggle');
@@ -457,6 +461,9 @@ function move(dir) {
     }
   }
 
+  // 2.3b Sección Eventos de la pestaña Deportes (módulo dpadSports.js)
+  if (handleSportsSectionNav(cur, dir, getBottomUploadBarTarget)) return;
+
   // 2.4 Si está en la barra de ordenación de categorías (.category-sort-bar)
   const curSortBar = cur.closest('.category-sort-bar');
   if (curSortBar) {
@@ -502,6 +509,8 @@ function move(dir) {
       }
     }
     if (dir === 'down') {
+      const sportsBanner = getSportsBanner();
+      if (sportsBanner) { focusAndReveal(sportsBanner); return; }
       // Vista carrusel: el foco pasa al carrusel
       const stage = document.querySelector('.home-main .carousel-stage');
       if (stage) { stage.focus({ preventScroll: true }); return; }
@@ -546,6 +555,8 @@ function move(dir) {
       }
     }
     if (dir === 'down') {
+      const sportsBanner = getSportsBanner();
+      if (sportsBanner) { focusAndReveal(sportsBanner); return; }
       const stage = document.querySelector('.home-main .carousel-stage');
       if (stage) { stage.focus({ preventScroll: true }); return; }
       const gridCards = [...document.querySelectorAll('.home-main .category-grid .lib-card[data-focusable]')].filter(isFocusableShown);
@@ -616,6 +627,8 @@ function move(dir) {
           // primer candidato realmente visible.
           const screen = cur.closest('.grid-screen, .home-screen') || document;
           const isVisible = (el) => isFocusableShown(el);
+          const sportsBanner = curGrid.closest('.home-main') ? getSportsBanner() : null;
+          if (sportsBanner) { focusAndReveal(sportsBanner); return; }
           const selectors = [
             '.grid-sort-bar [data-focusable].active',
             '.category-sort-bar [data-focusable].active',

@@ -539,6 +539,7 @@ function updateBackgroundProgress(statusText) {
   }
 }
 
+const refreshHomePosters = (p) => (TITLES_CACHE || []).forEach(t => { if (applyImagePrefs(t, p)) updateCardPosterInDom(t); });
 function updateCardPosterInDom(title, profile = null) {
   if (!title) return;
   if (profile) applyImagePrefs(title, profile);
@@ -614,6 +615,7 @@ function startBackgroundLibraryCheck(tg) {
         titles = attachAutoCollections(mergeMoviesByTmdb(titles));
         TITLES_CACHE = titles;
       }
+      if (window.currentProfile) titles.forEach(t => applyImagePrefs(t, window.currentProfile)); // conservar portadas elegidas
       updateBackgroundProgress('Cargando carátulas…');
       await prewarmPosterCache(titles);
       BG_LIBRARY_STATUS = '';
@@ -696,10 +698,10 @@ async function syncProfileOnly(sync, profile) {
         profile.favorites = mergedFavs;
         const remoteImg = { ...(remote.image_prefs || {}), ...(remote.profile?.image_prefs || {}) };
         const mergedImg = syncImagePrefsWithRemote(profile, remoteImg);
-        profile.image_prefs = mergedImg;
+        profile.image_prefs = mergedImg; refreshHomePosters(profile);
         if (sync?.pullImagePrefs) {
           sync.pullImagePrefs(profile.id).then(dedicated => {
-            if (dedicated) profile.image_prefs = syncImagePrefsWithRemote(profile, dedicated);
+            if (dedicated) { profile.image_prefs = syncImagePrefsWithRemote(profile, dedicated); refreshHomePosters(profile); }
           }).catch(() => {});
         }
         if (remote.profile?.devices) {
@@ -808,6 +810,7 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
   let titles = TITLES_CACHE || [];
   const canReuse = !reload && HOME_PROCESSED.ref === TITLES_CACHE && HOME_PROCESSED.profileId === profile.id;
   if (canReuse) {
+    titles.forEach(t => applyImagePrefs(t, profile)); // las elegidas pueden haber llegado después (sync)
     perfLog(`showHome(${selectedSection}): procesado reutilizado (${titles.length} títulos)`);
   } else {
     const tProc = perfNow();
@@ -1018,9 +1021,7 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
       e.stopPropagation();
     });
     sortBar.addEventListener('focusout', (e) => {
-      // Solo colapsar si el foco realmente se movió a otro elemento interactivo fuera de sortBar.
-      // En dispositivos táctiles (iOS/iPhone) e.relatedTarget es null al tocar un botón,
-      // lo que causaba que el menú se cerrara antes de procesar el evento click.
+      // Solo colapsar si el foco salió a otro elemento fuera de sortBar (en iOS relatedTarget es null al tocar).
       if (e.relatedTarget && !sortBar.contains(e.relatedTarget)) {
         collapseSort();
       }

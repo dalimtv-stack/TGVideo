@@ -659,6 +659,13 @@ export function mountCarousel(host, { items: rawItems, mode = 'posters', initial
       }
       case 'ArrowUp': {
         stop();
+        // Pestaña Deportes: encima del carrusel está la tarjeta de Eventos
+        const sportsBanner = document.querySelector('.home-main .sports-section #sports-open-events');
+        if (sportsBanner && sportsBanner.offsetParent !== null) {
+          sportsBanner.focus({ preventScroll: true });
+          sportsBanner.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+          break;
+        }
         const activeTab = document.querySelector('.home-nav-item.active')
           || document.querySelector('.home-nav [data-focusable].active')
           || document.querySelector('.home-nav [data-focusable]');
