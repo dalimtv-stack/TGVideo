@@ -15,7 +15,15 @@ const STORAGE_CHANNEL_KEY = 'tgvideo_events_storage_channel_v1';
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_MESSAGES_PER_SOURCE = 600;
-const MAX_STORAGE_SCAN_MESSAGES = 400;
+// Se lee el canal central hasta el inicio del día (corta por fecha); el límite solo es una red de seguridad.
+const MAX_STORAGE_SCAN_MESSAGES = 3000;
+// Anti-flood: máximo de copias por sincronización y pausa entre envíos.
+const MAX_COPIES_PER_SYNC = 15;
+const COPY_PAUSE_MS = 1500;
+// Bloqueo entre pestañas/ventanas del mismo navegador para no sincronizar dos veces a la vez.
+const SYNC_LOCK_KEY = 'tgvideo_events_sync_lock_v1';
+const SYNC_LOCK_TTL_MS = 3 * 60 * 1000;
+let inFlightSync = null;
 
 // ============================================================================
 // CONFIGURACIÓN RÁPIDA DE PRUEBAS / DEBUG DE FECHAS
@@ -275,17 +283,55 @@ async function saveCopiedRefs(map) {
   await kv.set(COPIED_REFS_KEY, Object.fromEntries(map)).catch(() => {});
 }
 
-async function sendWithFloodRetry(client, peer, payload) {
-  for (let attempt = 0; attempt < 3; attempt++) {
+function floodSeconds(err) {
+  const txt = `${err?.errorMessage || ''} ${err?.message || ''}`;
+  const secs = Number(err?.seconds || (txt.match(/FLOOD_WAIT_?(\d+)/i) || [])[1] || 0);
+  if (secs) return secs;
+  return /FLOOD|SLOWMODE/i.test(txt) ? 30 : 0;
+}
+
+function isFloodError(err) {
+  return floodSeconds(err) > 0;
+}
+
+async function sendWithFloodRetry(client, peer, payload, { maxWaitSec = 60 } = {}) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
       return await client.sendMessage(peer, payload);
     } catch (err) {
-      const secs = Number(err?.seconds || (String(err?.message || '').match(/FLOOD_WAIT_(\d+)/) || [])[1] || 0);
-      if (secs && secs <= 60 && attempt < 2) { await wait((secs + 1) * 1000); continue; }
+      const secs = floodSeconds(err);
+      if (secs && secs <= maxWaitSec && attempt < 1) { await wait((secs + 1) * 1000); continue; }
       throw err;
     }
   }
   return null;
+}
+
+/** Huella del contenido (sin etiquetas ni cabecera) para no copiar dos veces el mismo texto. */
+function contentFingerprint(text) {
+  const norm = String(text || '')
+    .replace(/#tgsrc_[a-zA-Z0-9_\-]+/gi, '')
+    .replace(/^🏟️?\s*[^\r\n]*\r?\n/, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  let h = 5381;
+  for (let i = 0; i < norm.length; i++) h = ((h * 33) ^ norm.charCodeAt(i)) >>> 0;
+  return `${norm.length}_${h.toString(36)}`;
+}
+
+function acquireSyncLock() {
+  try {
+    const now = Date.now();
+    const raw = localStorage.getItem(SYNC_LOCK_KEY);
+    if (raw && now - Number(raw) < SYNC_LOCK_TTL_MS) return false;
+    localStorage.setItem(SYNC_LOCK_KEY, String(now));
+  } catch (_) {}
+  return true;
+}
+
+function releaseSyncLock() {
+  try { localStorage.removeItem(SYNC_LOCK_KEY); } catch (_) {}
 }
 
 function sortEvents(list) {
@@ -364,7 +410,19 @@ export async function addManualEventToStorage(tg, text) {
 export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
   const cached = getCachedEvents();
   if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS) return cached;
+  // Una sola sincronización a la vez: si ya hay una en marcha (↻ pulsado varias veces,
+  // volver del reproductor…) se espera a esa en lugar de lanzar otra que copiaría lo mismo.
+  if (inFlightSync) return inFlightSync;
+  const canCopy = acquireSyncLock();
+  inFlightSync = runSync(tg, { onProgress, canCopy })
+    .finally(() => {
+      inFlightSync = null;
+      if (canCopy) releaseSyncLock();
+    });
+  return inFlightSync;
+}
 
+async function runSync(tg, { onProgress, canCopy = true } = {}) {
   const client = tg?.getClient?.() || tg?.client;
   if (!client) throw new Error('Cliente de Telegram no disponible');
   const sources = await loadEventSources();
@@ -375,9 +433,13 @@ export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
   const errors = [];
   const copiedRefs = new Set();
   const localRefs = await loadCopiedRefs();
+  const storageFingerprints = new Set();
   let copiedCount = 0;
   let copyFailures = 0;
   let lastCopyError = '';
+  let copyStopped = !canCopy;
+  let copyStopReason = canCopy ? '' : 'Otra ventana está sincronizando; esta solo lee.';
+  let skippedForLimit = 0;
 
   onProgress?.({ index: 0, total, name: EVENTS_STORAGE_CHANNEL_TITLE });
 
@@ -414,6 +476,7 @@ export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
         if (!rawText) continue;
 
         // Registrar SIEMPRE la etiqueta (aunque este trozo no tenga enlaces) para no duplicar
+        storageFingerprints.add(contentFingerprint(rawText));
         const refMatch = rawText.match(/#tgsrc_([a-zA-Z0-9_\-]+)/i);
         const srcTag = refMatch ? refMatch[1].replace(/_p\d+$/, '') : null;
         if (srcTag) copiedRefs.add(srcTag);
@@ -470,26 +533,48 @@ export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
         if (!events.length) continue;
 
         const refTag = `${sourceKey(src)}_${msg.id}`;
-        const alreadyCopied = copiedRefs.has(refTag);
+        const fp = contentFingerprint(text);
+        // Ya copiado si está su etiqueta en el canal/registro o si el canal ya tiene ese mismo texto
+        const alreadyCopied = copiedRefs.has(refTag) || copiedRefs.has(`fp_${fp}`) || storageFingerprints.has(fp);
+        if (alreadyCopied) {
+          copiedRefs.add(refTag);
+          copiedRefs.add(`fp_${fp}`);
+        }
 
         if (!alreadyCopied) {
           let copied = false;
-          if (storagePeer) {
+          if (storagePeer && !copyStopped && copiedCount >= MAX_COPIES_PER_SYNC) {
+            skippedForLimit++;
+          } else if (storagePeer && !copyStopped) {
             try {
               const chunks = chunkText(`🏟️ ${name}\n\n${text}`, 3800);
               for (let i = 0; i < chunks.length; i++) {
                 const tag = chunks.length > 1 ? `#tgsrc_${refTag}_p${i + 1}` : `#tgsrc_${refTag}`;
                 await sendWithFloodRetry(client, storagePeer, { message: `${chunks[i]}\n\n${tag}`, linkPreview: false });
-                await wait(250);
+                // Se registra en cuanto sale el primer trozo: aunque falle el resto no se volverá a copiar
+                if (i === 0) {
+                  copiedRefs.add(refTag);
+                  copiedRefs.add(`fp_${fp}`);
+                  storageFingerprints.add(fp);
+                  if (localPrefix) {
+                    localRefs.set(localPrefix + refTag, Date.now());
+                    localRefs.set(`${localPrefix}fp_${fp}`, Date.now());
+                    await saveCopiedRefs(localRefs);
+                  }
+                }
+                await wait(COPY_PAUSE_MS);
               }
               copied = true;
               copiedCount++;
-              copiedRefs.add(refTag);
-              if (localPrefix) localRefs.set(localPrefix + refTag, Date.now());
             } catch (copyErr) {
               copyFailures++;
               lastCopyError = copyErr?.errorMessage || copyErr?.message || String(copyErr);
               console.warn('[eventos] No se pudo copiar mensaje a storage:', copyErr);
+              // Ante un FLOOD se dejan de copiar mensajes en esta sincronización (no insistir)
+              if (isFloodError(copyErr)) {
+                copyStopped = true;
+                copyStopReason = `Telegram ha limitado los envíos (${lastCopyError}). Se reanudará en la próxima sincronización.`;
+              }
             }
           }
           // Si no se pudo copiar, se muestran igualmente desde la fuente
@@ -520,11 +605,14 @@ export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
   }
 
   if (copiedCount) await saveCopiedRefs(localRefs);
-  if (copyFailures) {
+  if (copyFailures || copyStopReason) {
     errors.push({
       name: `Copia a ${EVENTS_STORAGE_CHANNEL_TITLE}`,
-      message: `${copyFailures} mensaje(s) no se pudieron copiar: ${lastCopyError}`,
+      message: copyStopReason || `${copyFailures} mensaje(s) no se pudieron copiar: ${lastCopyError}`,
     });
+  }
+  if (skippedForLimit) {
+    console.info(`[eventos] ${skippedForLimit} mensaje(s) se copiarán en la próxima sincronización (límite anti-flood de ${MAX_COPIES_PER_SYNC}).`);
   }
 
   memoryCache = {
@@ -536,4 +624,56 @@ export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
     storageChannel: storage,
   };
   return memoryCache;
+}
+
+/**
+ * Borra TODOS los mensajes del canal Eventos::Deportes::tgstorage (copias y eventos manuales)
+ * y limpia el registro local de copias. Pensado para limpiar duplicados y hacer pruebas.
+ * Borra en lotes de 100 con pausa y respeta los FLOOD_WAIT de Telegram.
+ * @returns {Promise<{deleted: number, total: number}>}
+ */
+export async function clearEventsStorageChannel(tg, { onProgress } = {}) {
+  const client = tg?.getClient?.() || tg?.client;
+  if (!client) throw new Error('Cliente de Telegram no disponible');
+  if (inFlightSync) { try { await inFlightSync; } catch (_) {} }
+
+  const storage = await findOrCreateEventsStorageChannel(tg, client);
+  if (!storage) throw new Error(`No se pudo acceder al canal ${EVENTS_STORAGE_CHANNEL_TITLE}`);
+  const peer = cachedStorageEntity ? await client.getInputEntity(cachedStorageEntity) : await resolvePeer(tg, client, storage);
+
+  onProgress?.({ phase: 'scan', deleted: 0, total: 0 });
+  const ids = [];
+  for await (const msg of client.iterMessages(peer, { limit: 100000 })) {
+    if (!msg?.id) continue;
+    // El mensaje de servicio de creación del canal no se puede borrar
+    if (msg.className === 'MessageService' && msg.action?.className === 'MessageActionChannelCreate') continue;
+    ids.push(msg.id);
+    if (ids.length % 200 === 0) onProgress?.({ phase: 'scan', deleted: 0, total: ids.length });
+  }
+
+  let deleted = 0;
+  for (let i = 0; i < ids.length; i += 100) {
+    const batch = ids.slice(i, i + 100);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        await client.deleteMessages(peer, batch, { revoke: true });
+        break;
+      } catch (err) {
+        const secs = floodSeconds(err);
+        if (secs && attempt < 3) {
+          onProgress?.({ phase: 'flood', deleted, total: ids.length, wait: secs });
+          await wait((secs + 1) * 1000);
+          continue;
+        }
+        throw err;
+      }
+    }
+    deleted += batch.length;
+    onProgress?.({ phase: 'delete', deleted, total: ids.length });
+    await wait(1000);
+  }
+
+  await kv.set(COPIED_REFS_KEY, {}).catch(() => {});
+  invalidateEventsCache();
+  return { deleted, total: ids.length };
 }
