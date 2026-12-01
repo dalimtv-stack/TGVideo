@@ -1,9 +1,13 @@
 // src/sports/livePlayer.js
 // Reproductor de directos por URL (HLS .m3u8, vídeo directo o reproductor web embebido) para la sección Eventos.
-// APK: ExoPlayer nativo (Media3 + HLS). Web: <video> con hls.js. Embebidos: <iframe> con aislamiento de anuncios,
-// modo zoom/maximizado para ajustar el vídeo en pantalla y navegación completa con el mando a distancia (D-Pad).
+// APK: ExoPlayer nativo (Media3 + HLS). Web: <video> con hls.js.
+// Webs de retransmisión (mime iframe/text/html) en el APK: primero se intenta extraer la señal real con un
+// WebView oculto (StreamSniffer) y reproducirla con ExoPlayer a pantalla completa y con el mando.
+// Solo si no se encuentra señal se usa como último recurso el <iframe> con aislamiento de anuncios,
+// modo zoom/maximizado y navegación completa con el mando a distancia (D-Pad).
 import { registerPlayerController, unregisterPlayerController } from '../ui/dpad.js';
 import { keepScreenOn } from '../player/wakeLock.js';
+import { isSnifferAvailable, resolveStream, cancelSniffer } from './streamSniffer.js';
 
 function esc(str) {
   return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -14,6 +18,7 @@ function isNativeAndroid() {
 }
 
 const START_TIMEOUT_MS = 20000;
+const SNIFF_TIMEOUT_MS = 15000;
 const PREFS_KEY = 'tgvideo_webplayer_prefs';
 
 function loadWebPlayerPrefs() {
@@ -38,16 +43,94 @@ function saveWebPlayerPrefs(prefs) {
 }
 
 /**
+ * Fase previa para webs de retransmisión: busca la señal real con el WebView oculto nativo.
+ * Muestra una pantalla mínima "Buscando señal…" con botón Atrás operativo con el mando.
+ * Devuelve { status: 'ok', stream } | { status: 'failed', message } | { status: 'closed' }.
+ */
+function sniffPhase({ url, title, subtitle, mount }) {
+  mount.innerHTML = `
+    <div class="player live-player player-sniffing" style="background:#000">
+      <div class="live-player-osd" id="live-osd">
+        <div class="live-player-top">
+          <button class="player-osd-back-btn" id="pl-btn-back" data-focusable title="Volver a la agenda (Atrás)">←</button>
+          <div class="live-player-titles">
+            <div class="live-player-title">${esc(title)}</div>
+            ${subtitle ? `<div class="live-player-subtitle">${esc(subtitle)}</div>` : ''}
+          </div>
+          <span class="live-player-badge is-web">● BUSCANDO SEÑAL</span>
+        </div>
+        <div class="live-player-status" id="live-status">Buscando la señal del directo…</div>
+      </div>
+    </div>`;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      unregisterPlayerController();
+      resolve(result);
+    };
+    const abort = () => {
+      cancelSniffer();
+      finish({ status: 'closed' });
+    };
+
+    registerPlayerController({ close: abort, onSelect: () => {}, onPlayPause: () => {} });
+    const backBtn = mount.querySelector('#pl-btn-back');
+    if (backBtn) {
+      backBtn.onclick = abort;
+      backBtn.focus();
+    }
+
+    resolveStream({ url, timeoutMs: SNIFF_TIMEOUT_MS })
+      .then((stream) => finish({ status: 'ok', stream }))
+      .catch((err) => {
+        if (err?.code === 'CANCELLED') finish({ status: 'closed' });
+        else finish({ status: 'failed', message: err?.message || 'No se encontró señal' });
+      });
+  });
+}
+
+/**
  * Reproduce una URL en directo dentro de `mount`.
+ * - headers: cabeceras HTTP (Referer, Origin, User-Agent, Cookie) para ExoPlayer (señal capturada).
+ * - skipSniff: no intentar extraer la señal con el WebView oculto (uso interno).
  * - onClose(): el usuario cierra el reproductor.
  * - onError(message): fallo al arrancar o durante la reproducción (permite probar otro enlace).
  * Devuelve una función close().
  */
-export async function playLiveUrl({ url, mime = '', title = 'Directo', subtitle = '', mount, onClose, onError }) {
+export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = false, title = 'Directo', subtitle = '', mount, onClose, onError }) {
   if (!mount) mount = document.getElementById('app');
   const isIframe = mime === 'iframe' || mime === 'text/html';
   const ExoPlayerPlugin = window.Capacitor?.Plugins?.ExoPlayerPlugin;
   const useExo = !isIframe && isNativeAndroid() && Boolean(ExoPlayerPlugin);
+
+  // Webs de retransmisión en el APK: extraer primero la señal real (sin web visible, sin anuncios)
+  let sniffFailed = false;
+  if (isIframe && !skipSniff && isNativeAndroid() && ExoPlayerPlugin && isSnifferAvailable()) {
+    const result = await sniffPhase({ url, title, subtitle, mount });
+    if (result.status === 'closed') {
+      mount.innerHTML = '';
+      onClose?.();
+      return () => {};
+    }
+    if (result.status === 'ok') {
+      return playLiveUrl({
+        url: result.stream.url,
+        mime: result.stream.mime || 'application/x-mpegURL',
+        headers: result.stream.headers,
+        skipSniff: true,
+        title,
+        subtitle,
+        mount,
+        onClose,
+        onError,
+      });
+    }
+    console.warn('[livePlayer] Sin señal directa, se usa el reproductor web:', result.message);
+    sniffFailed = true;
+  }
 
   let closed = false;
   let started = false;
@@ -433,7 +516,7 @@ export async function playLiveUrl({ url, mime = '', title = 'Directo', subtitle 
 
   keepScreenOn(true);
 
-  // Reproductor embebido mediante <iframe>
+  // Último recurso: reproductor embebido mediante <iframe>
   if (isIframe) {
     const ifr = mount.querySelector('#live-iframe');
     if (ifr) {
@@ -457,7 +540,7 @@ export async function playLiveUrl({ url, mime = '', title = 'Directo', subtitle 
         }
       }, 2500);
     }
-    setStatus('Cargando reproductor web integrado…');
+    setStatus(sniffFailed ? 'No se pudo extraer la señal directa. Cargando reproductor web…' : 'Cargando reproductor web integrado…');
     return close;
   }
 
@@ -471,7 +554,7 @@ export async function playLiveUrl({ url, mime = '', title = 'Directo', subtitle 
         showOsd();
       }));
       listeners.push(await ExoPlayerPlugin.addListener('onPlayerError', (ev) => fail(ev?.message)));
-      await ExoPlayerPlugin.play({ url, mime, resumeAt: 0, title, live: true });
+      await ExoPlayerPlugin.play({ url, mime, resumeAt: 0, title, live: true, headers: headers || {} });
       setStatus('Cargando directo…');
     } catch (err) {
       fail(err?.message || String(err));
