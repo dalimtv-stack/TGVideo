@@ -432,7 +432,9 @@ export function mergeMoviesByTmdb(titles) {
           }
         }
         existing.ultimoMensajeFecha = Math.max(existing.ultimoMensajeFecha || 0, t.ultimoMensajeFecha || 0);
-        if (!existing.metadata && t.metadata) existing.metadata = t.metadata;
+        if (!existing.metadata || (!existing.metadata.poster && t.metadata?.poster) || (existing.metadata.fromCaption && !t.metadata?.fromCaption)) {
+          existing.metadata = { ...(existing.metadata || {}), ...(t.metadata || {}) };
+        }
         if (!existing.tmdbId && (rawTmdb || t.tmdbId)) {
           existing.tmdbId = rawTmdb || t.tmdbId;
         }
@@ -478,8 +480,9 @@ export function mergeMoviesByTmdb(titles) {
         }
       }
       existing.ultimoMensajeFecha = Math.max(existing.ultimoMensajeFecha || 0, t.ultimoMensajeFecha || 0);
-      if (!existing.metadata && t.metadata) existing.metadata = t.metadata;
-      else if (existing.metadata && t.metadata?.collection && !existing.metadata.collection) {
+      if (!existing.metadata || (!existing.metadata.poster && t.metadata?.poster) || (existing.metadata.fromCaption && !t.metadata?.fromCaption)) {
+        existing.metadata = { ...(existing.metadata || {}), ...(t.metadata || {}) };
+      } else if (existing.metadata && t.metadata?.collection && !existing.metadata.collection) {
         existing.metadata.collection = t.metadata.collection;
       }
       if (!existing.tmdbId && tmdbKey) existing.tmdbId = tmdbKey;
