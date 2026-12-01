@@ -146,7 +146,9 @@ export function buildCleanDocument(html, pageUrl) {
   // 4. Quitar <base> propio para usar el nuestro
   doc = doc.replace(/<base\b[^>]*>/gi, '');
 
-  const inject = `<base href="${escAttr(pageUrl)}"><meta name="referrer" content="no-referrer-when-downgrade"><style>${CLEAN_CSS}</style><script>${CLEANER_SCRIPT}</script>`;
+  // Sin imágenes de la web externa (banners, carteles de apuestas…): solo se permiten las incrustadas
+  const noImages = `<meta http-equiv="Content-Security-Policy" content="img-src data: blob:"><style>img,picture,svg image{visibility:hidden!important}*{background-image:none!important}</style>`;
+  const inject = `<base href="${escAttr(pageUrl)}"><meta name="referrer" content="no-referrer-when-downgrade">${noImages}<style>${CLEAN_CSS}</style><script>${CLEANER_SCRIPT}</script>`;
   if (/<head\b[^>]*>/i.test(doc)) return doc.replace(/<head\b[^>]*>/i, (h) => h + inject);
   if (/<html\b[^>]*>/i.test(doc)) return doc.replace(/<html\b[^>]*>/i, (h) => `${h}<head>${inject}</head>`);
   return `<!doctype html><html><head>${inject}</head><body>${doc}</body></html>`;
@@ -216,4 +218,121 @@ export async function findPlayerEmbedUrl(url, fetchHtml) {
 /** ¿La web es una aplicación JS de una sola página que no sobrevive a la limpieza fuerte? */
 export function isSpaPage(html) {
   return /window\.__NUXT__|__NEXT_DATA__|data-n-head|data-reactroot|ng-version=|window\.__INITIAL_STATE__|id=["']__nuxt["']|id=["']__next["']/i.test(String(html || ''));
+}
+
+// ============================================================================
+// Visor nativo limpio (APK): script que se inyecta al inicio de CADA marco de la web
+// (también en los iframes de otros dominios), con el origen real de la web, así que el
+// reproductor funciona y aun así se pueden quitar las capas de publicidad.
+// ============================================================================
+const VIEWER_SCRIPT = String.raw`
+(function(){
+  if (window.__tgvClean) return; window.__tgvClean = 1;
+  var FOCUS = __FOCUS__;
+  var AD = __AD__;
+  function isAd(u){ u = String(u || '').toLowerCase(); if (!u) return false; for (var i=0;i<AD.length;i++){ if (u.indexOf(AD[i]) !== -1) return true; } return false; }
+  try { var noop = function(){ return null; }; window.open = noop; Object.defineProperty(window, 'open', { value: noop, writable: false }); } catch(e){}
+  try { window.alert = function(){}; window.confirm = function(){ return false; }; window.print = function(){}; } catch(e){}
+  try {
+    var oa = Node.prototype.appendChild, oi = Node.prototype.insertBefore;
+    var bad = function(n){ try { return n && n.tagName && /^(SCRIPT|IFRAME)$/.test(n.tagName) && isAd(n.src || n.getAttribute('src')); } catch(e){ return false; } };
+    Node.prototype.appendChild = function(n){ return bad(n) ? n : oa.call(this, n); };
+    Node.prototype.insertBefore = function(n, r){ return bad(n) ? n : oi.call(this, n, r); };
+  } catch(e){}
+  document.addEventListener('click', function(ev){
+    var a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+    if (a && (a.target === '_blank' || isAd(a.href))) { ev.preventDefault(); ev.stopImmediatePropagation(); }
+  }, true);
+
+  var PLAYER_SEL = 'video, iframe, object, embed, [class*="jwplayer"], [class*="video-js"], [class*="plyr"], [class*="clappr"], [id*="player"], [class*="player"]';
+  function hasPlayer(el){ try { return !!(el.matches(PLAYER_SEL) || el.querySelector(PLAYER_SEL)); } catch(e){ return false; } }
+  function adText(t){ return /anuncio|publicidad|advert|sponsor|patrocin|casino|apuesta|\bbet|bono|bonus|download|descarga|vpn|adblock|registr|telegram/.test(t); }
+  function isOverlay(el){
+    if (!el || el === document.body || el === document.documentElement || el.hasAttribute('data-tgv-player') || el.hasAttribute('data-tgv-keep')) return false;
+    var cs; try { cs = getComputedStyle(el); } catch(e){ return false; }
+    if (cs.position !== 'fixed' && cs.position !== 'sticky' && cs.position !== 'absolute') return false;
+    var r = el.getBoundingClientRect(); if (r.width < 40 || r.height < 24) return false;
+    if (hasPlayer(el)) return false;
+    var z = parseInt(cs.zIndex, 10) || 0;
+    var vw = window.innerWidth || 1, vh = window.innerHeight || 1;
+    var cover = (Math.min(r.width, vw) * Math.min(r.height, vh)) / (vw * vh);
+    var txt = (el.innerText || '').slice(0, 400).toLowerCase();
+    var cls = String(el.className && el.className.baseVal != null ? el.className.baseVal : el.className) + ' ' + el.id;
+    var closeLike = /(^|\s)(x|×|✕|✖|cerrar|close|skip|saltar|omitir)(\s|$)/.test(txt) || !!el.querySelector('[class*="close"],[id*="close"],[aria-label*="lose"],[aria-label*="errar"]');
+    var adLike = adText(txt) || /(^|[-_\s])(ad|ads|adv|banner|popup|pop|modal|overlay|interstitial|sticky|promo)([-_\s]|$)/i.test(cls);
+    try { if (el.closest('[class*="player"],[id*="player"],[class*="jw-"],[class*="vjs"],[class*="video-js"],[class*="plyr"],[class*="clappr"]') && !adText(txt)) return false; } catch(e){}
+    if (cs.position === 'absolute') return adLike && z >= 10;
+    return (z >= 10 && (cover > 0.25 || adLike || closeLike)) || adLike || closeLike;
+  }
+
+  // "Solo reproductor": el reproductor ocupa todo el visor y el resto de la web se oculta
+  function area(el){ var r = el.getBoundingClientRect(); return r.width * r.height; }
+  function findPlayer(){
+    var best = null, bestA = 0;
+    document.querySelectorAll('video, iframe, object, embed').forEach(function(el){
+      var src = String(el.src || el.getAttribute('data-src') || '');
+      if (el.tagName === 'IFRAME' && (isAd(src) || /chat|comment|banner|cookie|consent|captcha|login|share|social|widget/i.test(src))) return;
+      var r = el.getBoundingClientRect(); if (r.width < 200 || r.height < 110) return;
+      var a = r.width * r.height + (el.tagName === 'VIDEO' ? 1e9 : 0);
+      if (a > bestA) { best = el; bestA = a; }
+    });
+    if (!best) return null;
+    // Subir al contenedor del reproductor (controles incluidos) mientras tenga casi el mismo tamaño
+    var el = best, a0 = area(best);
+    while (el.parentElement && el.parentElement !== document.body && el.parentElement !== document.documentElement) {
+      var p = el.parentElement, pa = area(p);
+      if (pa > a0 * 1.6 || pa <= 0) break;
+      el = p;
+    }
+    return el;
+  }
+  var STYLE = '[data-tgv-player]{position:fixed!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;min-width:0!important;margin:0!important;padding:0!important;z-index:2147483646!important;transform:none!important;background:#000!important;border:0!important}'
+    + '[data-tgv-player] video,[data-tgv-player] iframe{width:100%!important;height:100%!important;max-height:none!important}'
+    + '[data-tgv-keep]{transform:none!important;filter:none!important;contain:none!important;will-change:auto!important;perspective:none!important}'
+    + 'html,body{overflow:hidden!important;background:#000!important}'
+    + 'body *:not([data-tgv-keep]):not([data-tgv-player]):not([data-tgv-player] *){visibility:hidden!important;pointer-events:none!important}';
+  var focused = null;
+  function applyFocus(){
+    if (!FOCUS || !document.body) return;
+    if (focused && document.contains(focused)) return;
+    var el = findPlayer(); if (!el) return;
+    document.querySelectorAll('[data-tgv-keep],[data-tgv-player]').forEach(function(n){ n.removeAttribute('data-tgv-keep'); n.removeAttribute('data-tgv-player'); });
+    el.setAttribute('data-tgv-player', '');
+    for (var p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) p.setAttribute('data-tgv-keep', '');
+    if (!document.getElementById('tgv-focus-style')) { var st = document.createElement('style'); st.id = 'tgv-focus-style'; st.textContent = STYLE; (document.head || document.documentElement).appendChild(st); }
+    focused = el;
+  }
+  function sweep(){
+    try {
+      document.querySelectorAll('script[src], iframe[src], img[src], a[href]').forEach(function(n){
+        var u = n.src || n.href; if (!isAd(u)) return;
+        if (n.tagName === 'A') { if (!hasPlayer(n)) n.remove(); } else n.remove();
+      });
+      if (document.body) document.body.querySelectorAll('*').forEach(function(el){ if (isOverlay(el)) el.style.setProperty('display', 'none', 'important'); });
+      applyFocus();
+    } catch(e){}
+  }
+  var css = '[class*="adsbygoogle"],ins.adsbygoogle,[id^="google_ads"],[id*="taboola"],[class*="taboola"],[id*="outbrain"],[class*="cookie-banner"],[id*="cookie-banner"],[class*="cookie-consent"],[id*="cookie-consent"],[class*="cc-window"],[class*="gdpr"],[id*="gdpr"]{display:none!important}';
+  function addBaseCss(){ if (document.getElementById('tgv-base-style')) return; var s = document.createElement('style'); s.id = 'tgv-base-style'; s.textContent = css; (document.head || document.documentElement).appendChild(s); }
+  try { addBaseCss(); } catch(e){}
+  var pending = false;
+  try { new MutationObserver(function(){ if (pending) return; pending = true; setTimeout(function(){ pending = false; sweep(); }, 200); }).observe(document.documentElement, { childList: true, subtree: true }); } catch(e){}
+  document.addEventListener('DOMContentLoaded', function(){ addBaseCss(); sweep(); });
+  window.addEventListener('load', function(){ sweep(); setTimeout(sweep, 1500); });
+  setInterval(sweep, 2500);
+})();
+`;
+
+/**
+ * Script para el visor nativo de la APK.
+ * mode 'player': quita publicidad y deja solo el reproductor a pantalla completa.
+ * mode 'original': solo bloquea ventanas emergentes y scripts de publicidad conocidos.
+ */
+export function buildViewerScript(mode = 'player') {
+  if (mode === 'original') {
+    return `(function(){try{var n=function(){return null};window.open=n;Object.defineProperty(window,'open',{value:n,writable:false});}catch(e){}})();`;
+  }
+  return VIEWER_SCRIPT
+    .replace('__FOCUS__', 'true')
+    .replace('__AD__', JSON.stringify(AD_HOST_PATTERNS));
 }
