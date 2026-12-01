@@ -1,6 +1,6 @@
 // src/sports/livePlayer.js
-// Reproductor de directos por URL (HLS .m3u8 o vídeo directo) para la sección Eventos.
-// APK: ExoPlayer nativo (Media3 + HLS). Web: <video> con hls.js cuando el navegador no soporta HLS.
+// Reproductor de directos por URL (HLS .m3u8, vídeo directo o reproductor web embebido) para la sección Eventos.
+// APK: ExoPlayer nativo (Media3 + HLS). Web: <video> con hls.js. Embebidos: <iframe> con controles OSD.
 import { registerPlayerController, unregisterPlayerController } from '../ui/dpad.js';
 import { keepScreenOn } from '../player/wakeLock.js';
 
@@ -22,8 +22,9 @@ const START_TIMEOUT_MS = 20000;
  */
 export async function playLiveUrl({ url, mime = '', title = 'Directo', subtitle = '', mount, onClose, onError }) {
   if (!mount) mount = document.getElementById('app');
+  const isIframe = mime === 'iframe' || mime === 'text/html';
   const ExoPlayerPlugin = window.Capacitor?.Plugins?.ExoPlayerPlugin;
-  const useExo = isNativeAndroid() && Boolean(ExoPlayerPlugin);
+  const useExo = !isIframe && isNativeAndroid() && Boolean(ExoPlayerPlugin);
 
   let closed = false;
   let started = false;
@@ -34,8 +35,11 @@ export async function playLiveUrl({ url, mime = '', title = 'Directo', subtitle 
   const listeners = [];
 
   mount.innerHTML = `
-    <div class="player live-player ${useExo ? 'player-exoplayer' : 'player-native'}">
-      ${useExo ? '' : '<video class="live-player-video" id="live-video" playsinline autoplay></video>'}
+    <div class="player live-player ${isIframe ? 'player-iframe' : (useExo ? 'player-exoplayer' : 'player-native')}">
+      ${isIframe
+        ? `<iframe class="live-player-video live-player-iframe" id="live-iframe" src="${esc(url)}" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen style="width: 100%; height: 100%; border: 0; background: #000;"></iframe>`
+        : (useExo ? '' : '<video class="live-player-video" id="live-video" playsinline autoplay></video>')
+      }
       <div class="live-player-osd" id="live-osd">
         <div class="live-player-top">
           <button class="player-osd-back-btn" id="pl-btn-back" data-focusable title="Volver">←</button>
@@ -81,6 +85,11 @@ export async function playLiveUrl({ url, mime = '', title = 'Directo', subtitle 
       document.body.classList.remove('exoplayer-active');
       document.documentElement.style.backgroundColor = '';
       document.body.style.backgroundColor = '';
+    } else if (isIframe) {
+      const ifr = mount.querySelector('#live-iframe');
+      if (ifr) {
+        try { ifr.src = 'about:blank'; } catch (_) {}
+      }
     } else {
       try { hls?.destroy(); } catch (_) {}
       const v = mount.querySelector('#live-video');
@@ -105,7 +114,7 @@ export async function playLiveUrl({ url, mime = '', title = 'Directo', subtitle 
 
   const togglePlay = () => {
     if (useExo) ExoPlayerPlugin.togglePlay();
-    else {
+    else if (!isIframe) {
       const v = mount.querySelector('#live-video');
       if (v) (v.paused ? v.play() : v.pause())?.catch?.(() => {});
     }
@@ -140,6 +149,27 @@ export async function playLiveUrl({ url, mime = '', title = 'Directo', subtitle 
 
   keepScreenOn(true);
 
+  // Reproductor embebido mediante <iframe>
+  if (isIframe) {
+    const ifr = mount.querySelector('#live-iframe');
+    if (ifr) {
+      ifr.addEventListener('load', () => {
+        isPlaying = true;
+        markStarted();
+      });
+      // Fallback si el origen del iframe no dispara el evento 'load' o tarda
+      setTimeout(() => {
+        if (!started && !closed) {
+          isPlaying = true;
+          markStarted();
+        }
+      }, 3000);
+    }
+    setStatus('Cargando reproductor web…');
+    return close;
+  }
+
+  // APK: ExoPlayer nativo
   if (useExo) {
     try {
       listeners.push(await ExoPlayerPlugin.addListener('onReady', markStarted));
@@ -157,7 +187,7 @@ export async function playLiveUrl({ url, mime = '', title = 'Directo', subtitle 
     return close;
   }
 
-  // Web
+  // Web: <video> nativo o hls.js
   const video = mount.querySelector('#live-video');
   video.addEventListener('playing', () => { isPlaying = true; markStarted(); showOsd(); });
   video.addEventListener('pause', () => { isPlaying = false; showOsd(); });
