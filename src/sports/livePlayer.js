@@ -30,7 +30,7 @@ function sniffPhase({ url, title, subtitle, mount }) {
     <div class="player live-player player-sniffing" style="background:#000">
       <div class="live-player-osd" id="live-osd">
         <div class="live-player-top">
-          <button class="player-osd-back-btn" id="pl-btn-back" data-focusable title="Volver a la agenda (Atrás)">← VOLVER</button>
+          <button class="player-osd-back-btn live-player-back-btn" id="pl-btn-back" data-focusable title="Volver a la agenda (Atrás)"><span class="live-player-back-icon">←</span><span class="live-player-back-label">VOLVER</span></button>
           <div class="live-player-titles">
             <div class="live-player-title">${esc(title)}</div>
             ${subtitle ? `<div class="live-player-subtitle">${esc(subtitle)}</div>` : ''}
@@ -153,7 +153,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       }
       <div class="live-player-osd" id="live-osd">
         <div class="live-player-top">
-          <button class="player-osd-back-btn" id="pl-btn-back" data-focusable title="Volver a la agenda (Atrás)">← VOLVER</button>
+          <button class="player-osd-back-btn live-player-back-btn" id="pl-btn-back" data-focusable title="Volver a la agenda (Atrás)"><span class="live-player-back-icon">←</span><span class="live-player-back-label">VOLVER</span></button>
           <div class="live-player-titles">
             <div class="live-player-title">${esc(title)}</div>
             ${subtitle ? `<div class="live-player-subtitle">${esc(subtitle)}</div>` : ''}
@@ -176,9 +176,12 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
   const showOsd = () => {
     osd?.classList.remove('is-hidden');
     clearTimeout(osdTimer);
-    osdTimer = setTimeout(() => {
-      if (started) osd?.classList.add('is-hidden');
-    }, 4500);
+    // En modo iframe web, mantenemos la barra superior visible para no quedar atrapados
+    if (!isIframe) {
+      osdTimer = setTimeout(() => {
+        if (started) osd?.classList.add('is-hidden');
+      }, 4500);
+    }
   };
 
   if (useExo) {

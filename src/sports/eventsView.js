@@ -314,14 +314,17 @@ async function launchLink(lnk, ev, ctx) {
     console.warn('[eventos] Error extrayendo señal de la web', err);
   }
 
-  if (extracted?.videoUrl) {
-    showNotice(`Señal encontrada (${extracted.kind.toUpperCase()})`);
+  const candidate = Array.isArray(extracted) ? extracted[0] : (extracted?.url ? extracted : null);
+  if (candidate?.url) {
+    const kindLabel = (candidate.kind || 'directo').toUpperCase();
+    showNotice(`Señal encontrada (${kindLabel})`);
     playLiveUrl({
-      url: extracted.videoUrl,
-      mime: extracted.mime,
+      url: candidate.url,
+      mime: candidate.mime || (candidate.kind === 'hls' ? 'application/x-mpegURL' : (candidate.kind === 'iframe' ? 'iframe' : 'text/html')),
       rawUrl: lnk.url,
       title,
       subtitle,
+      isWebPage: candidate.kind === 'iframe' || candidate.mime === 'iframe',
       onClose: () => ctx?.rerender?.(),
     });
     return;
