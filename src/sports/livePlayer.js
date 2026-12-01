@@ -297,7 +297,12 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
 
     const updateCursor = () => {
       if (cursorEl) {
-        cursorEl.style.transform = `translate3d(${cursorX}px, ${cursorY}px, 0)`;
+        if (nativeViewerActive) {
+          cursorEl.style.display = 'none';
+        } else {
+          cursorEl.style.display = '';
+          cursorEl.style.transform = `translate3d(${cursorX}px, ${cursorY}px, 0)`;
+        }
       }
       // El visor nativo tapa el puntero de la web: se dibuja también encima del visor
       if (nativeViewerActive && nativeCursorShown) setCleanViewerCursor(cursorX, cursorY, true);
@@ -335,7 +340,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       // 1. Si el puntero está sobre el botón VOLVER, cerrar
       if (backBtn) {
         const r = backBtn.getBoundingClientRect();
-        if (cursorX >= r.left && cursorX <= r.right && cursorY >= r.top && cursorY <= r.bottom) {
+        if (cursorX >= r.left - 20 && cursorX <= r.right + 20 && cursorY >= r.top - 20 && cursorY <= r.bottom + 20) {
           close();
           return;
         }
@@ -345,7 +350,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       const cleanBtnEl = mount.querySelector('#pl-btn-clean');
       if (cleanBtnEl) {
         const r = cleanBtnEl.getBoundingClientRect();
-        if (cursorX >= r.left && cursorX <= r.right && cursorY >= r.top && cursorY <= r.bottom) {
+        if (cursorX >= r.left - 20 && cursorX <= r.right + 20 && cursorY >= r.top - 20 && cursorY <= r.bottom + 20) {
           cleanBtnEl.click();
           return;
         }
@@ -384,6 +389,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       onDown: () => moveCursor(0, 1),
       onSelect: () => clickAtCursor(),
       onPlayPause: () => clickAtCursor(),
+      onMenu: () => mount.querySelector('#pl-btn-clean')?.click(),
     });
   } else {
     registerPlayerController({

@@ -806,7 +806,7 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
     perfLog(`loadAndSyncAll ${Math.round(perfNow() - tStart)} ms`);
   }
   let titles = TITLES_CACHE || [];
-  const canReuse = fast && !reload && HOME_PROCESSED.ref === TITLES_CACHE && HOME_PROCESSED.profileId === profile.id;
+  const canReuse = !reload && HOME_PROCESSED.ref === TITLES_CACHE && HOME_PROCESSED.profileId === profile.id;
   if (canReuse) {
     perfLog(`showHome(${selectedSection}): procesado reutilizado (${titles.length} títulos)`);
   } else {
@@ -818,9 +818,9 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
     TITLES_CACHE = titles;
     titles.forEach(t => applyImagePrefs(t, profile));
     const tPrewarm = perfNow();
-    // Precalentar carátulas cacheadas en memoria para que se muestren en 0 ms
-    await prewarmPosterCache(titles);
-    perfLog(`showHome(${selectedSection}): procesado ${Math.round(tPrewarm - tProc)} ms, prewarm carátulas ${Math.round(perfNow() - tPrewarm)} ms (${titles.length} títulos)`);
+    // Precalentar carátulas cacheadas en memoria en segundo plano sin bloquear la UI
+    prewarmPosterCache(titles).catch(() => {});
+    perfLog(`showHome(${selectedSection}): procesado ${Math.round(tPrewarm - tProc)} ms (${titles.length} títulos)`);
     HOME_PROCESSED = { ref: titles, profileId: profile.id };
   }
   const tBuild = perfNow();
@@ -1484,8 +1484,6 @@ if (typeof document !== 'undefined') {
       if (window.sync && window.currentProfile) syncProfileOnly(window.sync, window.currentProfile);
     }
   });
-  // Tras una subida: relanzar la comprobación (agrupando ráfagas). La promesa anterior ya
-  // resuelta no se reutiliza; si hay una en curso, se repite al terminar.
   let uploadRecheckTimer = null;
   window.addEventListener('tgvideo:new-upload-completed', () => {
     clearTimeout(uploadRecheckTimer);

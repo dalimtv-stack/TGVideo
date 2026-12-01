@@ -657,13 +657,19 @@ export async function buildTitles(client, channels, peerOf, onProgress, cache = 
     const prev = cache[String(ch.id)] || cache[ch.id];
     let files = [];
     const prevTop = prev?.top != null ? Number(prev.top) : null;
-    const curTop = ch.top != null ? Number(ch.top) : null;
+    let curTop = ch.top != null ? Number(ch.top) : null;
+    if ((curTop == null || curTop <= 0) && client) {
+      try {
+        const lastMsgs = await client.getMessages(peerOf(ch), { limit: 1 });
+        if (lastMsgs && lastMsgs[0]?.id) curTop = Number(lastMsgs[0].id);
+      } catch (_) {}
+    }
 
     if (prev && prev.files && prev.files.length > 0) {
-      if (!client || prev.title !== ch.title || curTop == null || curTop <= 0 || (prevTop != null && curTop <= prevTop)) {
+      if (!client || prev.title !== ch.title || (prevTop != null && curTop != null && curTop <= prevTop)) {
         // Reusar caché previa si no hay novedades conocidas: evita RPC innecesarias y elimina bloqueos por FloodWait
         files = prev.files.map(f => ({ ...f, channel: f.channel || ch }));
-      } else if (curTop > prevTop) {
+      } else if (curTop != null && prevTop != null && curTop > prevTop) {
         // Escaneo incremental SOLO de mensajes nuevos
         try {
           const newFiles = await scanFiles(client, peerOf(ch), ch, prevTop);

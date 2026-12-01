@@ -4,10 +4,12 @@
 // Se engancha al contenedor y detiene la propagación, de modo que el manejador genérico del diálogo
 // (que solo avanza/retrocede de uno en uno) no interfiera.
 
+import { isFocusableShown } from './visibility.js';
+
 const DIRS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
 
 function visibleItems(root, selector) {
-  return [...root.querySelectorAll(selector)].filter((el) => !el.disabled && el.offsetParent !== null);
+  return [...root.querySelectorAll(selector)].filter(isFocusableShown);
 }
 
 export function findNeighbor(root, current, dir, selector = '[data-focusable]') {
@@ -39,6 +41,20 @@ export function findNeighbor(root, current, dir, selector = '[data-focusable]') 
       score = Math.abs(dy) + Math.abs(dx) * 4 + (sameCol ? 0 : 5000);
     }
     if (score < bestScore) { bestScore = score; best = el; }
+  }
+  if (!best) {
+    for (const el of items) {
+      if (el === current) continue;
+      const r = el.getBoundingClientRect();
+      const dx = r.left + r.width / 2 - c.x;
+      const dy = r.top + r.height / 2 - c.y;
+      if (dir === 'left' && dx >= -4) continue;
+      if (dir === 'right' && dx <= 4) continue;
+      if (dir === 'up' && dy >= -4) continue;
+      if (dir === 'down' && dy <= 4) continue;
+      const score = Math.abs(dx) + Math.abs(dy);
+      if (score < bestScore) { bestScore = score; best = el; }
+    }
   }
   return best;
 }

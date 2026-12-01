@@ -8,6 +8,11 @@ function getPlugin() {
   return window.Capacitor?.Plugins?.CleanWebViewPlugin || null;
 }
 
+function getZoom() {
+  if (typeof document === 'undefined') return 1.0;
+  return parseFloat(document.documentElement.style.zoom) || 1.0;
+}
+
 /** true si estamos en la APK y el plugin nativo está registrado (requiere APK nueva). */
 export function isCleanViewerAvailable() {
   const isNative = typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.() || window.Capacitor?.platform === 'android');
@@ -26,9 +31,10 @@ export async function openCleanViewer({ url, top = 0, mode = 'player', onLoaded 
   if (onLoaded && plugin.addListener) {
     try { handle = await plugin.addListener('loaded', (ev) => onLoaded(ev)); } catch (_) {}
   }
+  const z = getZoom();
   await plugin.open({
     url,
-    top: Math.max(0, Math.round(top)),
+    top: Math.max(0, Math.round(top * z)),
     script: buildViewerScript(mode),
     adHosts: AD_HOST_PATTERNS,
     // En "Solo reproductor" no se cargan imágenes de la web (banners, carteles de apuestas…)
@@ -38,15 +44,18 @@ export async function openCleanViewer({ url, top = 0, mode = 'player', onLoaded 
 }
 
 export function setCleanViewerTop(top) {
-  getPlugin()?.setBounds?.({ top: Math.max(0, Math.round(top)) })?.catch?.(() => {});
+  const z = getZoom();
+  getPlugin()?.setBounds?.({ top: Math.max(0, Math.round(top * z)) })?.catch?.(() => {});
 }
 
 export function setCleanViewerCursor(x, y, visible = true) {
-  getPlugin()?.setCursor?.({ x, y, visible })?.catch?.(() => {});
+  const z = getZoom();
+  getPlugin()?.setCursor?.({ x: Math.round(x * z), y: Math.round(y * z), visible })?.catch?.(() => {});
 }
 
 export function tapCleanViewer(x, y) {
-  getPlugin()?.tap?.({ x, y })?.catch?.(() => {});
+  const z = getZoom();
+  getPlugin()?.tap?.({ x: Math.round(x * z), y: Math.round(y * z) })?.catch?.(() => {});
 }
 
 export async function closeCleanViewer() {

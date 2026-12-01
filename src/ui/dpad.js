@@ -57,7 +57,7 @@ export function handleBack() {
   // 0.1 Modales de administración o diálogos
   const adminModal = document.querySelector('.admin-modal-overlay, .modal-overlay');
   if (adminModal) {
-    const cancelBtn = adminModal.querySelector('#modal-cancel-btn, #reupload-cancel, #bulk-id-cancel, #prog-cancel-btn, .btn-secondary, button');
+    const cancelBtn = adminModal.querySelector('#modal-cancel-btn, #reupload-cancel, #bulk-id-cancel, #prog-cancel-btn, #sports-links-close, [data-action="cancel"], .btn-cancel, .btn-close, .modal-close, [aria-label="Cerrar"], .btn-secondary');
     if (cancelBtn) cancelBtn.click();
     else adminModal.remove();
     return true;
@@ -115,15 +115,11 @@ export function handleBack() {
 
   return false;
 }
-
-// ---------------------------------------------------------------------------------------------
 // Desplazamiento de las filas de la home (carruseles)
 // Un único scroll por eje y por contenedor: antes se encadenaban varios scrollIntoView/scrollTo
 // "smooth" sobre el mismo contenedor y el último cancelaba al anterior (la fila quedaba sin centrar
 // y, al volver a la primera, con el título cortado). Además scrollIntoView arrastraba a los
 // contenedores ancestros (.home-screen), desplazando también la cabecera.
-// ---------------------------------------------------------------------------------------------
-
 /** Centra verticalmente una fila en el área desplazable de la home (la primera fila va al tope). */
 export function centerRowInView(row, behavior = 'smooth') {
   if (!row) return;
@@ -233,14 +229,11 @@ function move(dir) {
     return;
   }
 
-
-
   // 1. Si está dentro de un carrusel horizontal (.row-track)
   const curTrack = cur.closest('.row-track');
   if (curTrack) {
     const trackItems = [...curTrack.querySelectorAll('[data-focusable]')].filter(isFocusableShown);
     const idx = trackItems.indexOf(cur);
-
     if (dir === 'left') {
       if (idx > 0) {
         const target = trackItems[idx - 1];
@@ -248,7 +241,6 @@ function move(dir) {
       }
       return;
     }
-
     if (dir === 'right') {
       if (idx !== -1 && idx < trackItems.length - 1) {
         const target = trackItems[idx + 1];
@@ -256,7 +248,6 @@ function move(dir) {
       }
       return;
     }
-
     if (dir === 'up') {
       const curRow = cur.closest('.row');
       let prevRow = curRow?.previousElementSibling;
@@ -293,7 +284,6 @@ function move(dir) {
         }
       }
     }
-
     if (dir === 'down') {
       const curRow = cur.closest('.row');
       let nextRow = curRow?.nextElementSibling;
@@ -328,29 +318,22 @@ function move(dir) {
   function getSubheaderOrContent() {
     const stage = document.querySelector('.home-main .carousel-stage');
     if (isShown(stage)) return stage;
-
-    const firstGridCard = [...document.querySelectorAll('.home-main .category-grid .lib-card[data-focusable]')].find(isFocusableShown);
-    if (firstGridCard) return firstGridCard;
-
-    const firstRowCard = document.querySelector('.home-main .row-track .lib-card[data-title]');
-    if (firstRowCard) return firstRowCard;
-
     const sortToggle = document.querySelector('.category-sort-bar .category-sort-btn.active') || document.querySelector('.category-sort-bar [data-focusable], .category-sort-toggle');
     if (isFocusableShown(sortToggle)) return sortToggle;
-
     const viewBtn = document.querySelector('.category-views-bar [data-focusable], .category-view-btn');
     if (isFocusableShown(viewBtn)) return viewBtn;
-
+    const firstGridCard = [...document.querySelectorAll('.home-main .category-grid .lib-card[data-focusable]')].find(isFocusableShown);
+    if (firstGridCard) return firstGridCard;
+    const firstRowCard = document.querySelector('.home-main .row-track .lib-card[data-title]');
+    if (firstRowCard) return firstRowCard;
     // Pestaña Externo: banners de canales externos
     const extBanner = [...document.querySelectorAll('.home-main .ext-channel-banner[data-focusable], .ext-channel-banner[data-focusable]')]
       .find(isFocusableShown);
     if (extBanner) return extBanner;
-
     // Cualquier otra vista montada bajo la cabecera (futuras pestañas): primer elemento enfocable visible
     const anyContent = [...document.querySelectorAll('.home-main [data-focusable]')]
       .find(e => isFocusableShown(e) && !e.closest('.home-header'));
     if (anyContent) return anyContent;
-
     return null;
   }
 
@@ -361,7 +344,6 @@ function move(dir) {
     const nav = curHeader.querySelector('.home-nav');
     const reloadBtn = curHeader.querySelector('#btn-reload');
     const profileBtn = curHeader.querySelector('#btn-change-profile');
-
     // 2.0 En el logo TGVideo (especialmente en modo carrusel cuando la cabecera está colapsada)
     if (cur === homeLogo) {
       if (dir === 'right') {
@@ -381,7 +363,6 @@ function move(dir) {
       }
       if (dir === 'left' || dir === 'up') return;
     }
-
     // 2.1 En las pestañas de navegación (.home-nav)
     if (nav && nav.contains(cur)) {
       const tabs = [...nav.querySelectorAll('.home-nav-item[data-focusable]')].filter(isFocusableShown);
@@ -420,11 +401,8 @@ function move(dir) {
         focusAndReveal(target);
         return;
       }
-      if (dir === 'up') {
-        return;
-      }
+      if (dir === 'up') return;
     }
-
     // 2.2 En el botón Actualizar (#btn-reload)
     if (cur === reloadBtn) {
       if (dir === 'left') {
@@ -456,7 +434,6 @@ function move(dir) {
       }
       if (dir === 'up') return;
     }
-
     // 2.3 En el botón Perfil (#btn-change-profile)
     if (cur === profileBtn) {
       if (dir === 'left') {
@@ -516,10 +493,7 @@ function move(dir) {
     }
     if (dir === 'up') {
       const carouselLogo = document.querySelector('.home-screen--carousel #home-logo[data-focusable]');
-      if (carouselLogo) {
-        carouselLogo.focus();
-        return;
-      }
+      if (carouselLogo) { carouselLogo.focus(); return; }
       const activeNav = document.querySelector('.home-nav-item.active') || document.querySelector('.home-nav-item');
       if (activeNav) {
         activeNav.focus();
@@ -530,10 +504,7 @@ function move(dir) {
     if (dir === 'down') {
       // Vista carrusel: el foco pasa al carrusel
       const stage = document.querySelector('.home-main .carousel-stage');
-      if (stage) {
-        stage.focus({ preventScroll: true });
-        return;
-      }
+      if (stage) { stage.focus({ preventScroll: true }); return; }
       // Cuadrícula: SIEMPRE la primera tarjeta (antes se elegía la más cercana en horizontal, es decir, una del medio)
       const gridCards = [...document.querySelectorAll('.home-main .category-grid .lib-card[data-focusable]')].filter(isFocusableShown);
       if (gridCards.length) {
@@ -566,10 +537,7 @@ function move(dir) {
     }
     if (dir === 'up') {
       const carouselLogo = document.querySelector('.home-screen--carousel #home-logo[data-focusable]');
-      if (carouselLogo) {
-        carouselLogo.focus();
-        return;
-      }
+      if (carouselLogo) { carouselLogo.focus(); return; }
       const activeNav = document.querySelector('.home-nav-item.active') || document.querySelector('.home-nav-item');
       if (activeNav) {
         activeNav.focus();
@@ -579,10 +547,7 @@ function move(dir) {
     }
     if (dir === 'down') {
       const stage = document.querySelector('.home-main .carousel-stage');
-      if (stage) {
-        stage.focus({ preventScroll: true });
-        return;
-      }
+      if (stage) { stage.focus({ preventScroll: true }); return; }
       const gridCards = [...document.querySelectorAll('.home-main .category-grid .lib-card[data-focusable]')].filter(isFocusableShown);
       if (gridCards.length) {
         const first = gridCards[0];
@@ -605,10 +570,7 @@ function move(dir) {
   if (curTrailerBtn) {
     if (dir === 'up') {
       const stage = document.querySelector('.carousel-stage');
-      if (stage) {
-        stage.focus({ preventScroll: true });
-        return;
-      }
+      if (stage) { stage.focus({ preventScroll: true }); return; }
     }
     if (dir === 'left' || dir === 'right') {
       const navBtn = document.querySelector(`.carousel-stage .carousel-nav.${dir === 'left' ? 'prev' : 'next'}`);
@@ -625,15 +587,12 @@ function move(dir) {
     const idx = cards.indexOf(cur);
     if (idx !== -1) {
       const curRect = cur.getBoundingClientRect();
-
       // Mapear elementos de la misma fila visual (mismo centro vertical)
       const sameRowCards = cards.filter(c => {
         const r = c.getBoundingClientRect();
         return Math.abs((r.top + r.height / 2) - (curRect.top + curRect.height / 2)) < curRect.height * 0.45;
       }).sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-
       const colIdx = sameRowCards.indexOf(cur);
-
       if (dir === 'left') {
         if (colIdx > 0) {
           const target = sameRowCards[colIdx - 1];
@@ -745,7 +704,6 @@ function move(dir) {
     const seasonActive = detailScreen.querySelector('.seasons-track .season-btn.active') || detailScreen.querySelector('.seasons-track .season-btn');
     const curSeasonTrack = cur.closest('.seasons-track');
     const curEpList = cur.closest('#ep-list');
-
     // 3.1 Botón Volver (#d-back)
     if (cur === backBtn) {
       if (dir === 'right') {
@@ -758,7 +716,6 @@ function move(dir) {
       }
       return;
     }
-
     // 3.2 Botón Identificación TMDB (#d-fix-meta)
     if (cur === fixMetaBtn) {
       if (dir === 'left') {
@@ -773,7 +730,6 @@ function move(dir) {
       }
       return;
     }
-
     // 3.25 Botón Imágenes (#d-images)
     if (cur === imagesBtn) {
       if (dir === 'left') {
@@ -786,7 +742,6 @@ function move(dir) {
       }
       return;
     }
-
     // 3.3 Botón sinopsis "más" / "menos" (.btn-syn-toggle)
     if (cur === synToggle) {
       if (dir === 'up') {
@@ -806,7 +761,6 @@ function move(dir) {
       }
       return;
     }
-
     // 3.4 Botón Reproducir / Continuar (#d-play)
     if (cur === playBtn) {
       if (dir === 'up') {
@@ -826,7 +780,6 @@ function move(dir) {
       }
       return;
     }
-
     // 3.42 Botón Favoritos (#d-fav)
     if (cur === favBtn) {
       if (dir === 'left') {
@@ -847,7 +800,6 @@ function move(dir) {
       }
       return;
     }
-
     // 3.44 Botón Marcar como visto (#d-watched)
     if (cur === watchedBtn) {
       if (dir === 'left') {
@@ -868,7 +820,6 @@ function move(dir) {
       }
       return;
     }
-
     // 3.45 Botón Tráiler (#d-trailer)
     if (cur === trailerBtn) {
       if (dir === 'left') {
@@ -889,7 +840,6 @@ function move(dir) {
       }
       return;
     }
-
     // 3.5 Selector de temporadas (.seasons-track)
     if (curSeasonTrack) {
       const sItems = [...curSeasonTrack.querySelectorAll('[data-focusable]')].filter(isFocusableShown);
@@ -914,7 +864,6 @@ function move(dir) {
       }
       return;
     }
-
     // 3.6 Lista de episodios / archivos (#ep-list) y botones de acción (mover, identificar, TMDB)
     if (curEpList) {
       const isEpAction = cur.classList.contains('episode-move-btn') ||
@@ -923,11 +872,9 @@ function move(dir) {
       const curEp = isEpAction ? cur.closest('.ep') : cur;
       const epItems = [...curEpList.querySelectorAll('.ep[data-focusable]')].filter(isFocusableShown);
       const epIdx = epItems.indexOf(curEp);
-
       if (isEpAction) {
         const curActions = curEp ? [...curEp.querySelectorAll('.episode-move-btn, .episode-identification-btn, .saga-film-btn-meta')].filter(isFocusableShown) : [];
         const actionIdx = curActions.indexOf(cur);
-
         if (dir === 'left') {
           if (actionIdx > 0) {
             const prevAction = curActions[actionIdx - 1];
@@ -935,7 +882,6 @@ function move(dir) {
             prevAction.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
           } else focusCenter(curEp); return;
         }
-
         if (dir === 'right') {
           if (actionIdx !== -1 && actionIdx < curActions.length - 1) {
             const nextAction = curActions[actionIdx + 1];
@@ -944,7 +890,6 @@ function move(dir) {
           }
           return;
         }
-
         if (dir === 'up') {
           if (epIdx > 0) {
             const prevEp = epItems[epIdx - 1];
@@ -958,7 +903,6 @@ function move(dir) {
           }
           return;
         }
-
         if (dir === 'down') {
           if (epIdx !== -1 && epIdx < epItems.length - 1) {
             const nextEp = epItems[epIdx + 1];
@@ -971,7 +915,6 @@ function move(dir) {
         }
         return;
       }
-
       // Foco en el cuerpo del elemento de episodio (.ep)
       if (dir === 'right') {
         const firstAction = cur.querySelector?.('.episode-move-btn, .episode-identification-btn, .saga-film-btn-meta');
@@ -992,7 +935,6 @@ function move(dir) {
         }
         return;
       }
-
       if (dir === 'left') {
         if (seasonActive) {
           const sItems = [...detailScreen.querySelectorAll('.seasons-track [data-focusable]')].filter(isFocusableShown);
@@ -1006,7 +948,6 @@ function move(dir) {
         }
         return;
       }
-
       if (dir === 'up') {
         if (epIdx > 0) {
           epItems[epIdx - 1].focus();
@@ -1017,7 +958,6 @@ function move(dir) {
         }
         return;
       }
-
       if (dir === 'down') {
         if (epIdx !== -1 && epIdx < epItems.length - 1) {
           epItems[epIdx + 1].focus();
@@ -1025,10 +965,7 @@ function move(dir) {
           return;
         }
         const bottomBar = getBottomUploadBarTarget();
-        if (bottomBar) {
-          bottomBar.focus({ preventScroll: true });
-          return;
-        }
+        if (bottomBar) { bottomBar.focus({ preventScroll: true }); return; }
         return;
       }
       return;
@@ -1041,7 +978,6 @@ function move(dir) {
     const backBtn = adminScreen.querySelector('#admin-btn-back');
     const sidebar = adminScreen.querySelector('.admin-sidebar');
     const mainPanel = adminScreen.querySelector('.admin-main');
-
     // Botón Volver del Admin (#admin-btn-back)
     if (cur === backBtn) {
       if (dir === 'down') {
@@ -1062,12 +998,10 @@ function move(dir) {
       }
       return;
     }
-
     // Pestañas laterales del Admin (.admin-sidebar)
     if (sidebar && sidebar.contains(cur)) {
       const tabs = [...sidebar.querySelectorAll('.admin-tab-btn[data-focusable]')].filter(isFocusableShown);
       const tabIdx = tabs.indexOf(cur);
-
       if (dir === 'up') {
         if (tabIdx > 0) {
           tabs[tabIdx - 1].focus({ preventScroll: true });
@@ -1078,7 +1012,6 @@ function move(dir) {
         }
         return;
       }
-
       if (dir === 'down') {
         if (tabIdx !== -1 && tabIdx < tabs.length - 1) {
           tabs[tabIdx + 1].focus({ preventScroll: true });
@@ -1086,7 +1019,6 @@ function move(dir) {
         }
         return;
       }
-
       if (dir === 'right') {
         const mainItems = mainPanel ? [...mainPanel.querySelectorAll('[data-focusable]')].filter(isFocusableShown) : [];
         if (mainItems.length) {
@@ -1101,10 +1033,8 @@ function move(dir) {
         }
         return;
       }
-
       return;
     }
-
     // Dentro del panel principal (.admin-main)
     if (mainPanel && mainPanel.contains(cur)) {
       if (dir === 'left') {
@@ -1115,7 +1045,6 @@ function move(dir) {
           const r = el.getBoundingClientRect();
           return r.right <= curRect.left + 15 && Math.abs((r.top + r.height / 2) - (curRect.top + curRect.height / 2)) < curRect.height * 0.8;
         });
-
         if (!hasLeftSibling) {
           const activeTab = sidebar?.querySelector('.admin-tab-btn.is-active[data-focusable]') || sidebar?.querySelector('.admin-tab-btn[data-focusable]');
           if (activeTab) {
@@ -1144,7 +1073,6 @@ function move(dir) {
       else if (all.length > 1) all[dir === 'left' ? (i > 0 ? i - 1 : all.length - 1) : (i < all.length - 1 ? i + 1 : 0)]?.focus({ preventScroll: true });
       return;
     }
-
     if (dir === 'left' || dir === 'right') {
       const group = isInHeader ? headerBtns : isInBottom ? bottomBtns : listBtns;
       const idx = group.indexOf(cur);
@@ -1217,6 +1145,45 @@ function move(dir) {
     return;
   }
 
+  // 3.85 Pantalla de eventos deportivos (.sports-events-screen)
+  const sportsScreen = cur.closest('.sports-events-screen');
+  if (sportsScreen) {
+    const headerBtns = [...sportsScreen.querySelectorAll('.sports-events-header [data-focusable]')].filter(isFocusableShown);
+    const eventCards = [...sportsScreen.querySelectorAll('.sports-events-main .sports-event-card[data-focusable]')].filter(isFocusableShown);
+    const isInHeader = headerBtns.includes(cur);
+    if (isInHeader) {
+      const idx = headerBtns.indexOf(cur);
+      if (dir === 'left' && idx > 0) { headerBtns[idx - 1].focus({ preventScroll: true }); return; }
+      if (dir === 'right' && idx < headerBtns.length - 1) { headerBtns[idx + 1].focus({ preventScroll: true }); return; }
+      if (dir === 'down' && eventCards.length) {
+        eventCards[0].focus({ preventScroll: true });
+        eventCards[0].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        return;
+      }
+      return;
+    }
+    const cardIdx = eventCards.indexOf(cur);
+    if (cardIdx !== -1) {
+      if (dir === 'up') {
+        if (cardIdx > 0) {
+          eventCards[cardIdx - 1].focus({ preventScroll: true });
+          eventCards[cardIdx - 1].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          return;
+        }
+        const backBtn = sportsScreen.querySelector('#sports-back');
+        if (backBtn) { backBtn.focus({ preventScroll: true }); return; }
+        headerBtns[0]?.focus({ preventScroll: true });
+        return;
+      }
+      if (dir === 'down' && cardIdx < eventCards.length - 1) {
+        eventCards[cardIdx + 1].focus({ preventScroll: true });
+        eventCards[cardIdx + 1].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        return;
+      }
+      return;
+    }
+  }
+
   // 4. Navegación espacial general para modales y formularios
   const curRect = cur.getBoundingClientRect();
   const c = { x: curRect.left + curRect.width / 2, y: curRect.top + curRect.height / 2 };
@@ -1231,15 +1198,12 @@ function move(dir) {
     const p = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     const dx = p.x - c.x;
     const dy = p.y - c.y;
-
     if (dir === 'left' && dx >= -5) continue;
     if (dir === 'right' && dx <= 5) continue;
     if (dir === 'up' && dy >= -5) continue;
     if (dir === 'down' && dy <= 5) continue;
-
     const yOverlap = Math.max(0, Math.min(curRect.bottom, r.bottom) - Math.max(curRect.top, r.top));
     const xOverlap = Math.max(0, Math.min(curRect.right, r.right) - Math.max(curRect.left, r.left));
-
     let score;
     if (isHoriz) {
       const sameRow = yOverlap > Math.min(curRect.height, r.height) * 0.25;
@@ -1250,10 +1214,25 @@ function move(dir) {
       const colPenalty = sameCol ? 0 : 50000;
       score = Math.abs(dy) + Math.abs(dx) * 4 + colPenalty;
     }
-
     if (score < bestScore) {
       bestScore = score;
       best = el;
+    }
+  }
+
+  if (!best) {
+    for (const el of items) {
+      if (el === cur) continue;
+      const r = el.getBoundingClientRect();
+      const p = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      const dx = p.x - c.x;
+      const dy = p.y - c.y;
+      if (dir === 'left' && dx >= -5) continue;
+      if (dir === 'right' && dx <= 5) continue;
+      if (dir === 'up' && dy >= -5) continue;
+      if (dir === 'down' && dy <= 5) continue;
+      const score = Math.abs(dx) + Math.abs(dy);
+      if (score < bestScore) { bestScore = score; best = el; }
     }
   }
 
@@ -1324,7 +1303,6 @@ export function initDpad() {
       e.key === 'Back' ||
       e.keyCode === 4 ||
       (e.key === 'Backspace' && !['INPUT', 'TEXTAREA'].includes(e.target.tagName));
-
     if (isBackKey) {
       const handled = handleBack();
       if (handled) {
@@ -1333,7 +1311,6 @@ export function initDpad() {
         return;
       }
     }
-
     // Tecla Menú físico (tres rayas / ContextMenu / KEYCODE_MENU 82) en Android TV
     if (typeof isMenuKey === 'function' && isMenuKey(e)) {
       e.preventDefault();
@@ -1345,16 +1322,13 @@ export function initDpad() {
       }
       return;
     }
-
     if (e.defaultPrevented) return;
-
     // Si el reproductor de vídeo está abierto y no hay un modal encima, delegar control al reproductor
     if (activePlayerController && document.querySelector('.player') && !document.querySelector('.settings-overlay, .player-tracks-overlay, .player-next-up')) {
       // 1. Tecla PLAY / PAUSE física del mando a distancia
       const isPlayPauseKey = e.key === 'MediaPlayPause' || e.key === 'MediaPlay' || e.key === 'MediaPause' ||
         e.key === 'Play' || e.key === 'Pause' || e.key === 'ToggleMediaPlayPause' ||
         e.keyCode === 179 || e.keyCode === 85 || e.keyCode === 126 || e.keyCode === 127 || e.keyCode === 250 || e.keyCode === 19;
-
       if (isPlayPauseKey) {
         e.preventDefault();
         e.stopPropagation();
@@ -1365,12 +1339,10 @@ export function initDpad() {
         }
         return;
       }
-
       // 2. Tecla FORWARD física del mando (adelantar segundos configurados)
       const isForwardKey = e.key === 'MediaFastForward' || e.key === 'FastForward' ||
         e.key === 'MediaTrackNext' || e.key === 'MediaSkipForward' || e.key === 'MediaStepForward' ||
         e.keyCode === 228 || e.keyCode === 90 || e.keyCode === 178 || e.keyCode === 87 || e.keyCode === 176 || e.keyCode === 272 || e.keyCode === 274;
-
       if (isForwardKey) {
         e.preventDefault();
         e.stopPropagation();
@@ -1381,12 +1353,10 @@ export function initDpad() {
         }
         return;
       }
-
       // 3. Tecla REWIND física del mando (retroceder segundos configurados)
       const isRewindKey = e.key === 'MediaRewind' || e.key === 'Rewind' ||
         e.key === 'MediaTrackPrevious' || e.key === 'MediaSkipBackward' || e.key === 'MediaStepBackward' ||
         e.keyCode === 227 || e.keyCode === 89 || e.keyCode === 177 || e.keyCode === 88 || e.keyCode === 273 || e.keyCode === 275;
-
       if (isRewindKey) {
         e.preventDefault();
         e.stopPropagation();
@@ -1397,7 +1367,6 @@ export function initDpad() {
         }
         return;
       }
-
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         activePlayerController.onLeft?.();
@@ -1424,7 +1393,6 @@ export function initDpad() {
         return;
       }
     }
-
     // Fuera del reproductor, PLAY/PAUSE del mando actúa como OK
     const isPlayPauseOutside = e.key === 'MediaPlayPause' || e.key === 'MediaPlay' || e.key === 'MediaPause' ||
       e.key === 'Play' || e.key === 'Pause' || e.key === 'ToggleMediaPlayPause' ||
@@ -1438,18 +1406,14 @@ export function initDpad() {
       }
       return;
     }
-
     const isTextInput = e.target.tagName === 'TEXTAREA' || (e.target.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'range'].includes(e.target.type));
     const isRange = e.target.tagName === 'INPUT' && e.target.type === 'range';
     const isCheckOrRadio = e.target.tagName === 'INPUT' && (e.target.type === 'checkbox' || e.target.type === 'radio');
     const map = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
-
     if (map[e.key]) {
       if (document.activeElement?.tagName === 'VIDEO') return;
-
       // Si está en un input de texto o en un slider de tamaño, izquierda y derecha controlan el input
       if ((isTextInput && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) || (isRange && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))) return;
-
       e.preventDefault();
       move(map[e.key]);
     } else if (e.key === 'Enter' || e.key === 'Select' || e.keyCode === 13 || e.keyCode === 23) {

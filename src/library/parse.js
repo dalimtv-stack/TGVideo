@@ -34,6 +34,10 @@ export function isVideoMessage(msg) {
   if (isMultiPartChunkFileName(fileName)) return false;
   // Reconocer el archivo maestro JSON como vídeo reproducible
   if (isMultiPartMasterFileName(fileName)) return true;
+  // O si el caption o el mensaje indica que es un vídeo multiparte o manifiesto
+  const text = msg.message || '';
+  if (/(?:^|\n)\s*(?:Partes|Parts)\s*:\s*\d+/i.test(text)) return true;
+  if (/(?:^|\n)\s*(?:Nombre de archivo|Filename)\s*:\s*.*?\.(mkv|mp4|avi|mov|m4v|webm|ts|m2ts)/i.test(text)) return true;
   if (String(doc.mimeType || '').startsWith('video/')) return true;
   return VIDEO_EXT.test(fileName);
 }

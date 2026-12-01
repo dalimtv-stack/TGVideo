@@ -9,9 +9,11 @@ import { validateFanartKey } from '../metadata/fanart.js';
 import { loadProgress } from '../player/progress.js';
 import { getPosterCacheStats, optimizePosterCache, clearPosterCache, loadPoster } from '../metadata/posterCache.js';
 import { getDevicePosterSize, getDevicePosterQuality, setDevicePosterSettings } from '../settings/device.js';
-import { getTelegramAccountType, setTelegramAccountType, isTelegramPremium, detectTelegramAccountType } from '../settings/account.js';
+import { getTelegramAccountType, setTelegramAccountType } from '../settings/account.js';
 import { pruneOverrides, getOverridesSizeBytes } from '../metadata/overrides.js';
 import { patchRemoteProfile, saveDeviceEntry } from '../settings/profileSync.js';
+import { isFocusableShown } from './visibility.js';
+import { openSelectPicker } from './tvSelect.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -286,30 +288,125 @@ export function modal(title, body, subtitle = '', onClose = null) {
       }
     }
 
-    if (['ArrowUp', 'ArrowDown'].includes(e.key)) {
-      const items = [...overlay.querySelectorAll('[data-focusable]')].filter(el => !el.disabled && el.offsetParent);
-      const index = items.indexOf(document.activeElement);
-      const delta = e.key === 'ArrowUp' ? -1 : 1;
-      const next = items[Math.max(0, Math.min(items.length - 1, index + delta))];
-      if (next) {
+    const cur = document.activeElement;
+    const isRange = cur?.tagName === 'INPUT' && cur?.type === 'range';
+    const isOkKey = e.key === 'Enter' || e.key === ' ' || e.key === 'Select' || e.keyCode === 13 || e.keyCode === 23;
+
+    if (isOkKey) {
+      if (cur?.classList.contains('settings-radio-label')) {
         e.preventDefault();
         e.stopPropagation();
-        next.focus(); next.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      }
-    } else if (['ArrowLeft', 'ArrowRight'].includes(e.key) && !isTextInput) {
-      if (document.activeElement?.type === 'range') {
-        // En sliders permitir que las flechas izquierda/derecha muevan el nivel sin saltar de input
+        const radio = cur.querySelector('input[type="radio"]');
+        if (radio) {
+          radio.checked = true;
+          overlay.querySelectorAll('.settings-radio-label').forEach(l => {
+            const r = l.querySelector('input[type="radio"]');
+            const isCh = Boolean(r?.checked);
+            l.setAttribute('aria-checked', String(isCh));
+            l.classList.toggle('is-checked', isCh);
+          });
+          radio.dispatchEvent(new Event('change', { bubbles: true }));
+        }
         return;
       }
-      const items = [...overlay.querySelectorAll('[data-focusable]')].filter(el => !el.disabled && el.offsetParent);
-      const index = items.indexOf(document.activeElement);
-      const delta = e.key === 'ArrowLeft' ? -1 : 1;
-      const next = items[Math.max(0, Math.min(items.length - 1, index + delta))];
-      if (next) {
+      if (cur?.classList.contains('settings-checkbox-label')) {
         e.preventDefault();
         e.stopPropagation();
-        next.focus(); next.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        const cb = cur.querySelector('input[type="checkbox"]');
+        if (cb) {
+          cb.checked = !cb.checked;
+          cur.setAttribute('aria-checked', String(cb.checked));
+          cur.classList.toggle('is-checked', cb.checked);
+          cb.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        return;
       }
+      if (cur?.tagName === 'SELECT') {
+        e.preventDefault();
+        e.stopPropagation();
+        openSelectPicker(cur);
+        return;
+      }
+    }
+
+    const dirMap = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+    const dir = dirMap[e.key];
+    if (!dir) return;
+
+    if (isTextInput && (dir === 'left' || dir === 'right')) return;
+    if (isRange && (dir === 'left' || dir === 'right')) return;
+
+    const items = [...overlay.querySelectorAll('[data-focusable]')].filter(isFocusableShown);
+    if (!items.length) return;
+
+    const curRect = cur?.getBoundingClientRect?.();
+    if (!cur || !curRect || !items.includes(cur)) {
+      items[0].focus({ preventScroll: true });
+      return;
+    }
+
+    const c = { x: curRect.left + curRect.width / 2, y: curRect.top + curRect.height / 2 };
+    let best = null;
+    let bestScore = Infinity;
+    const isHoriz = dir === 'left' || dir === 'right';
+
+    for (const el of items) {
+      if (el === cur) continue;
+      const r = el.getBoundingClientRect();
+      const p = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      const dx = p.x - c.x;
+      const dy = p.y - c.y;
+
+      if (dir === 'left' && dx >= -4) continue;
+      if (dir === 'right' && dx <= 4) continue;
+      if (dir === 'up' && dy >= -4) continue;
+      if (dir === 'down' && dy <= 4) continue;
+
+      const yOverlap = Math.max(0, Math.min(curRect.bottom, r.bottom) - Math.max(curRect.top, r.top));
+      const xOverlap = Math.max(0, Math.min(curRect.right, r.right) - Math.max(curRect.left, r.left));
+
+      let score;
+      if (isHoriz) {
+        const sameRow = yOverlap > Math.min(curRect.height, r.height) * 0.2;
+        score = Math.abs(dx) + Math.abs(dy) * 2 + (sameRow ? 0 : 2500);
+      } else {
+        const sameCol = xOverlap > Math.min(curRect.width, r.width) * 0.2;
+        score = Math.abs(dy) + Math.abs(dx) * 2.5 + (sameCol ? 0 : 2500);
+      }
+
+      if (score < bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+
+    if (!best) {
+      if (dir === 'up') {
+        const above = items.filter(el => el.getBoundingClientRect().bottom <= curRect.top + 4);
+        if (above.length) {
+          best = above.reduce((cClosest, el) => {
+            const d = curRect.top - el.getBoundingClientRect().bottom;
+            return (!cClosest || d < cClosest.d) ? { el, d } : cClosest;
+          }, null)?.el;
+        } else {
+          best = overlay.querySelector('[aria-label="Cerrar"]');
+        }
+      } else if (dir === 'down') {
+        const below = items.filter(el => el.getBoundingClientRect().top >= curRect.bottom - 4);
+        if (below.length) {
+          best = below.reduce((cClosest, el) => {
+            const d = el.getBoundingClientRect().top - curRect.bottom;
+            return (!cClosest || d < cClosest.d) ? { el, d } : cClosest;
+          }, null)?.el;
+        }
+      }
+    }
+
+    if (best && best !== cur) {
+      e.preventDefault();
+      e.stopPropagation();
+      best.focus({ preventScroll: true });
+      best.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
     }
   });
 
@@ -580,6 +677,7 @@ function profileSettings(profile, sync, onChanged) {
   };
 }
 
+// 2. Ajustes de dispositivo: Reproductor, salto y tamaño de interfaz
 // Ajustes de cuenta: Configuración de la cuenta Telegram (Normal / Premium) compartida para todos los dispositivos y perfiles
 async function accountSettings(sync, onGlobalChanged) {
   let detectedType = null;
@@ -638,66 +736,33 @@ async function accountSettings(sync, onGlobalChanged) {
         <button class="btn" data-focusable type="submit">Guardar para todos los dispositivos</button>
       </div>
     </form>
-  `, 'Configuración global vinculada a tu cuenta de Telegram');
+  `);
 
-  overlay.querySelectorAll('.settings-radio-label').forEach(label => {
-    const radio = label.querySelector('input[type="radio"]');
-    const updateRadios = () => {
-      if (radio) {
-        radio.checked = true;
-        overlay.querySelectorAll('.settings-radio-label').forEach(l => {
-          const r = l.querySelector('input[type="radio"]');
-          const isCh = Boolean(r?.checked);
-          l.setAttribute('aria-checked', String(isCh));
-          l.classList.toggle('is-checked', isCh);
-        });
-      }
-    };
-    label.addEventListener('click', updateRadios);
-    label.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        updateRadios();
-      }
-    });
-  });
+  const form = overlay.querySelector('.account-settings-form');
+  const statusEl = overlay.querySelector('.settings-status');
 
-  overlay.querySelector('form').onsubmit = async (e) => {
+  form.onsubmit = async (e) => {
     e.preventDefault();
-    const form = e.currentTarget;
-    const submitBtn = form.querySelector('button[type="submit"]');
-    const statusEl = form.querySelector('.settings-status');
-    const chosenType = form.elements.tgAccountType?.value || 'normal';
+    const selected = form.querySelector('input[name="tgAccountType"]:checked')?.value || 'normal';
+    statusEl.textContent = 'Guardando configuración...';
 
-    if (submitBtn) submitBtn.disabled = true;
-    if (statusEl) statusEl.textContent = 'Guardando y sincronizando con tu cuenta de Telegram…';
+    await setTelegramAccountType(selected, sync);
+    statusEl.textContent = '✓ Guardado correctamente';
 
-    try {
-      await setTelegramAccountType(chosenType, sync || (typeof window !== 'undefined' ? window.sync : null));
-      if (statusEl) {
-        statusEl.style.color = '#4ade80';
-        statusEl.textContent = `✓ Guardado: Cuenta ${chosenType === 'premium' ? 'Premium (4 GB)' : 'Normal (2 GB)'} activa para todos los dispositivos y perfiles.`;
-      }
-      setTimeout(() => {
-        close();
-        onGlobalChanged?.();
-      }, 700);
-    } catch (err) {
-      if (statusEl) {
-        statusEl.style.color = '#f87171';
-        statusEl.textContent = 'Error al sincronizar: ' + (err?.message || String(err));
-      }
-      if (submitBtn) submitBtn.disabled = false;
-    }
+    if (typeof onGlobalChanged === 'function') onGlobalChanged();
+
+    setTimeout(() => {
+      close();
+    }, 450);
   };
 }
 
-// 2. Ajustes de dispositivo: Reproductor, salto y tamaño de interfaz
 function deviceSettings(profile, sync, onChanged) {
   const devSettings = getDeviceSettings(profile);
   const isAndroidApp = typeof window !== 'undefined' &&
     (window.Capacitor?.isNativePlatform?.() || window.Capacitor?.platform === 'android');
   const currentPlayer = (!isAndroidApp && devSettings.player === 'exoplayer') ? 'artplayer' : devSettings.player;
+  const currentAccountType = getTelegramAccountType();
   const currentSkip = devSettings.skipSeconds;
   const currentScale = devSettings.uiScale;
   const currentPixelZoomIdx = devSettings.pixelZoomIndex;
@@ -756,7 +821,26 @@ function deviceSettings(profile, sync, onChanged) {
             </div>
           </fieldset>
 
+          <fieldset class="settings-section">
+            <legend class="settings-legend">Cuenta Telegram (Subidas)</legend>
+            <div class="settings-radios">
+              <label class="settings-radio-label ${currentAccountType === "normal" ? "is-checked" : ""}" data-focusable tabindex="0" role="radio" aria-checked="${currentAccountType === "normal"}">
+                <input type="radio" name="tgAccountType" value="normal" ${currentAccountType === "normal" ? "checked" : ""}>
+                <div class="settings-radio-info">
+                  <strong>Cuenta Normal (2 GB)</strong>
+                  <small>Archivos mayores se dividen en partes de ~1.95 GB</small>
+                </div>
+              </label>
 
+              <label class="settings-radio-label ${currentAccountType === "premium" ? "is-checked" : ""}" data-focusable tabindex="0" role="radio" aria-checked="${currentAccountType === "premium"}">
+                <input type="radio" name="tgAccountType" value="premium" ${currentAccountType === "premium" ? "checked" : ""}>
+                <div class="settings-radio-info">
+                  <strong>Cuenta Premium ★ (4 GB)</strong>
+                  <small>Archivos mayores se dividen en partes de ~3.95 GB</small>
+                </div>
+              </label>
+            </div>
+          </fieldset>
 
           <fieldset class="settings-section">
             <legend class="settings-legend">Portadas en Caché (este dispositivo)</legend>
@@ -818,6 +902,8 @@ function deviceSettings(profile, sync, onChanged) {
       const posterSize = Number(form?.elements.posterSize?.value) || 480;
       const posterQuality = Number(form?.elements.posterQuality?.value) || 0.72;
       setDevicePosterSettings(posterSize, posterQuality);
+    const tgAccountType = form.elements.tgAccountType?.value || 'normal';
+    setTelegramAccountType(tgAccountType);
       await clearPosterCache();
       // Recargar las portadas visibles: se descargan de nuevo y se guardan convertidas
       const imgs = [...document.querySelectorAll('img[data-poster-url]')];

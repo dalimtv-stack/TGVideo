@@ -43,7 +43,7 @@ export function createLibraryViews(deps) {
   function showGroupGrid(tg, sync, profile, row, { focusTitleId = null, initialSearch = null } = {}) {
     applyProfileScale(profile);
     const isExt = Boolean(row.isExternal || String(row.id || "").startsWith("ext-"));
-    const back = () => isExt ? showHome(tg, sync, profile, { selectedSection: "externos" }) : showHome(tg, sync, profile, { focusRowId: row.id, focusExpandBtn: true });
+    const back = () => isExt ? showHome(tg, sync, profile, { fast: true, selectedSection: "externos" }) : showHome(tg, sync, profile, { fast: true, focusRowId: row.id, focusExpandBtn: true });
     setBackHandler(back);
     if (isExt) rememberExternalGrid(profile, row);
 
@@ -832,7 +832,7 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
     if (fromGrid) {
       showGroupGrid(tg, sync, profile, fromGrid, { focusTitleId: t.id, initialSearch: savedSearch || fromGrid._savedSearch });
     } else {
-      showHome(tg, sync, profile, { focusTitleId: t.id, focusRowId: fromRowId, focusCardIndex: fromCardIndex });
+      showHome(tg, sync, profile, { fast: true, focusTitleId: t.id, focusRowId: fromRowId, focusCardIndex: fromCardIndex });
     }
   };
   setBackHandler(back);
