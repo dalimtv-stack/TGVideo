@@ -1,6 +1,7 @@
 // src/ui/uploadTasks.js
 // Shared bottom-bar task list for downloads, uploads, Telegram forwards, and bulk caption edits.
 
+import { isShown } from './visibility.js';
 const tasks = new Map();
 let bar = null;
 let showBtn = null;
@@ -51,7 +52,7 @@ function ensureBar() {
         render();
         setTimeout(() => {
           const pill = document.getElementById('btn-show-upload-bar');
-          if (pill && pill.offsetParent) {
+          if (isShown(pill)) {
             pill.focus({ preventScroll: true });
           } else {
             const ret = document.querySelector('.modal-overlay [data-focusable], .admin-main [data-focusable], .home-nav-item.active, .row-track .lib-card, .category-grid .lib-card, [data-focusable]');
@@ -71,7 +72,7 @@ function ensureBar() {
         render();
         setTimeout(() => {
           const pill = document.getElementById('btn-show-upload-bar');
-          if (pill && pill.offsetParent) {
+          if (isShown(pill)) {
             pill.focus({ preventScroll: true });
           } else {
             const ret = document.querySelector('.modal-overlay [data-focusable], .admin-main [data-focusable], .home-nav-item.active, .row-track .lib-card, .category-grid .lib-card, [data-focusable]');
@@ -573,7 +574,7 @@ export function hideUploadBar(side = 'right') {
   render();
   setTimeout(() => {
     const pill = document.getElementById('btn-show-upload-bar');
-    if (pill && pill.offsetParent) {
+    if (isShown(pill)) {
       pill.focus({ preventScroll: true });
     } else {
       const ret = document.querySelector('.modal-overlay [data-focusable], .admin-main [data-focusable], .home-nav-item.active, .row-track .lib-card, .category-grid .lib-card, [data-focusable]');
