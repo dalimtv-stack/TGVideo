@@ -35,7 +35,8 @@ function ensureBar() {
         isMaximized = !isMaximized;
         render();
         setTimeout(() => {
-          document.getElementById('upload-bar-btn-toggle-max')?.focus?.({ preventScroll: true });
+          const btn = document.querySelector('.upload-bar-btn-restore, #upload-bar-btn-toggle-max');
+          btn?.focus?.({ preventScroll: true });
         }, 50);
         return;
       }
@@ -46,9 +47,16 @@ function ensureBar() {
         e.stopPropagation();
         hiddenSide = hideSideBtn.dataset.hideSide || 'right';
         isHidden = true;
+        isMaximized = false;
         render();
         setTimeout(() => {
-          document.getElementById('btn-show-upload-bar')?.focus?.({ preventScroll: true });
+          const pill = document.getElementById('btn-show-upload-bar');
+          if (pill && pill.offsetParent) {
+            pill.focus({ preventScroll: true });
+          } else {
+            const ret = document.querySelector('.modal-overlay [data-focusable], .admin-main [data-focusable], .home-nav-item.active, .row-track .lib-card, .category-grid .lib-card, [data-focusable]');
+            ret?.focus?.({ preventScroll: true });
+          }
         }, 50);
         return;
       }
@@ -59,9 +67,16 @@ function ensureBar() {
         e.stopPropagation();
         hiddenSide = 'right';
         isHidden = true;
+        isMaximized = false;
         render();
         setTimeout(() => {
-          document.getElementById('btn-show-upload-bar')?.focus?.({ preventScroll: true });
+          const pill = document.getElementById('btn-show-upload-bar');
+          if (pill && pill.offsetParent) {
+            pill.focus({ preventScroll: true });
+          } else {
+            const ret = document.querySelector('.modal-overlay [data-focusable], .admin-main [data-focusable], .home-nav-item.active, .row-track .lib-card, .category-grid .lib-card, [data-focusable]');
+            ret?.focus?.({ preventScroll: true });
+          }
         }, 50);
         return;
       }
@@ -194,7 +209,11 @@ function render() {
 
   if (isHidden) {
     const el = document.getElementById('admin-global-upload-bar') || bar;
-    if (el) el.style.display = 'none';
+    if (el) {
+      el.classList.add('is-hidden');
+      el.classList.remove('is-maximized');
+      el.style.setProperty('display', 'none', 'important');
+    }
     const btn = ensureShowButton(hiddenSide);
     btn.style.display = 'flex';
     const sideArrow = hiddenSide === 'left' ? '▶' : '◀';
@@ -207,7 +226,8 @@ function render() {
   }
 
   const root = ensureBar();
-  root.style.display = 'block';
+  root.classList.remove('is-hidden');
+  root.style.removeProperty('display');
 
   if (isMaximized) {
     root.className = 'admin-global-upload-bar is-maximized';
@@ -247,7 +267,7 @@ function render() {
           </div>
 
           <div style="display: flex; align-items: center; gap: 0.6rem;">
-            <button type="button" class="upload-bar-btn-restore" data-toggle-maximize data-focusable tabindex="0" title="Restaurar a la barra inferior normal" style="background: rgba(56,189,248,0.15); border: 1px solid rgba(56,189,248,0.4); border-radius: 5px; color: #38bdf8; padding: 0.35rem 0.85rem; font-size: 0.82rem; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 0.35rem; transition: background 0.15s;">
+            <button type="button" class="upload-bar-btn-restore" id="upload-bar-btn-restore-header" data-toggle-maximize data-focusable tabindex="0" title="Restaurar a la barra inferior normal" style="background: rgba(56,189,248,0.15); border: 1px solid rgba(56,189,248,0.4); border-radius: 5px; color: #38bdf8; padding: 0.35rem 0.85rem; font-size: 0.82rem; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 0.35rem; transition: background 0.15s;">
               <span>🗗</span><span>Restaurar barra</span>
             </button>
           </div>
@@ -544,4 +564,25 @@ export function restoreUploadBar() {
     isMaximized = false;
     render();
   }
+}
+
+export function hideUploadBar(side = 'right') {
+  hiddenSide = side;
+  isHidden = true;
+  isMaximized = false;
+  render();
+  setTimeout(() => {
+    const pill = document.getElementById('btn-show-upload-bar');
+    if (pill && pill.offsetParent) {
+      pill.focus({ preventScroll: true });
+    } else {
+      const ret = document.querySelector('.modal-overlay [data-focusable], .admin-main [data-focusable], .home-nav-item.active, .row-track .lib-card, .category-grid .lib-card, [data-focusable]');
+      ret?.focus?.({ preventScroll: true });
+    }
+  }, 50);
+}
+
+export function showUploadBar() {
+  isHidden = false;
+  render();
 }
