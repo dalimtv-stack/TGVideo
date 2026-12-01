@@ -1,4 +1,4 @@
-import { isMultiPartFile, uploadMultiPartFile } from "../upload/multiPartUpload.js";
+import { isMultiPartFile, uploadMultiPartFile, renderMultiPartResumeBadge } from "../upload/multiPartUpload.js";
 // src/ui/adminUpload.js
 // Módulo para configurar y realizar la subida de vídeos a canales ::tgstorage en segundo plano con barra inferior.
 import { Buffer } from 'buffer';
@@ -113,36 +113,29 @@ export async function probeVideo(file, timeoutMs = 8000) {
       try { if (url) URL.revokeObjectURL(url); } catch (_) {}
       resolve(result);
     };
-
     const timer = setTimeout(() => {
       finish({ duration: 0, width: 0, height: 0, thumb: null });
     }, timeoutMs);
-
     const video = document.createElement('video');
     video.preload = 'metadata';
     video.muted = true;
     video.playsInline = true;
-
     let url = '';
     try {
       url = URL.createObjectURL(file);
     } catch (_) {
       return finish({ duration: 0, width: 0, height: 0, thumb: null });
     }
-
     video.onerror = () => {
       finish({ duration: 0, width: 0, height: 0, thumb: null });
     };
-
     video.onloadedmetadata = () => {
       const duration = Number.isFinite(video.duration) ? Math.round(video.duration) : 0;
       const width = video.videoWidth || 0;
       const height = video.videoHeight || 0;
-
       if (!width || !height) {
         return finish({ duration, width, height, thumb: null });
       }
-
       const seekTime = Math.min(Math.max(1, Math.floor((duration || 10) * 0.1)), 15);
       try {
         video.currentTime = seekTime;
@@ -150,7 +143,6 @@ export async function probeVideo(file, timeoutMs = 8000) {
         return finish({ duration, width, height, thumb: null });
       }
     };
-
     video.onseeked = () => {
       try {
         const w = video.videoWidth;
@@ -186,7 +178,6 @@ export async function probeVideo(file, timeoutMs = 8000) {
       } catch (_) {}
       finish({ duration: Math.round(video.duration || 0), width: video.videoWidth || 0, height: video.videoHeight || 0, thumb: null });
     };
-
     try {
       video.src = url;
     } catch (_) {
@@ -258,25 +249,20 @@ export async function renderUploadTab({ mainPanel, client, tg }) {
         <button class="btn-primary" data-focusable id="btn-select-file">Cargar vídeo(s) del disco</button>
       </div>
     </div>
-
     <div id="admin-upload-workspace">
       <p style="color:#aaa;">Selecciona uno o varios archivos de vídeo de tu disco para configurar su ficha técnica y canal de destino.</p>
     </div>
   `;
-
   const selectFileBtn = document.getElementById('btn-select-file');
   const fileInput = document.getElementById('upload-file-input');
   const workspace = document.getElementById('admin-upload-workspace');
-
   selectFileBtn?.addEventListener('click', () => {
     if (fileInput) fileInput.value = '';
     fileInput?.click();
   });
-
   fileInput?.addEventListener('change', async (e) => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
-
     try {
       if (files.length === 1) {
         await renderSingleFileUploadForm({ workspace, file: files[0], client, tg });
@@ -313,7 +299,6 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
   const detectedYear = parsedInfo.year || '';
   const fileExt = file.name.match(/\.([a-zA-Z0-9]{2,5})$/)?.[0] || '.mp4';
   const currentTmdbExtra = { director: '', writer: '', cast: '', imdbId: '', id: '' };
-
   workspace.innerHTML = `
     <div class="admin-upload-form">
       <div style="background:rgba(56,189,248,0.1);padding:0.9rem 1.2rem;border-radius:8px;border:1px solid rgba(56,189,248,0.25);display:flex;align-items:center;justify-content:space-between;">
@@ -323,7 +308,7 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
         </div>
         <button class="btn-secondary admin-btn-sm" data-focusable id="btn-change-file">Cambiar selección</button>
       </div>
-
+      <div id="single-upload-multipart-resume-info" style="margin-top:0.6rem;display:none;"></div>
       <div class="admin-field-group">
         <label>Buscar e identificar en TMDB:</label>
         <div style="display:flex;gap:0.6rem;">
@@ -336,9 +321,7 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
           <button class="btn-primary" data-focusable id="btn-run-tmdb-search" style="flex:0 0 auto;">Buscar</button>
         </div>
       </div>
-
       <div id="upload-tmdb-results" style="display:none;"></div>
-
       <div class="admin-grid-2col">
         <div class="admin-field-group">
           <label>ID de TMDB:</label>
@@ -349,7 +332,6 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
           <input type="number" step="0.1" class="admin-input" data-focusable id="meta-rating" placeholder="Ej. 8.2" />
         </div>
       </div>
-
       <div class="admin-grid-2col">
         <div class="admin-field-group">
           <label>Temporada / Episodio (si es serie):</label>
@@ -360,7 +342,6 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
           <input type="text" class="admin-input" data-focusable id="meta-section" value="${esc(detectedSeriesName)}" placeholder="${isEp ? 'Nombre de la serie (ej. El mentalista)' : 'Nombre de saga o sección (opcional)'}" />
         </div>
       </div>
-
       <div class="admin-grid-2col">
         <div class="admin-field-group">
           <label>Clasificación por edad:</label>
@@ -377,7 +358,6 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
           <input type="text" class="admin-input" data-focusable id="meta-final-filename" value="${esc(isEp ? file.name : (detectedYear ? `${cleanName} (${detectedYear})${fileExt}` : file.name))}" />
         </div>
       </div>
-
       <div class="admin-field-group" id="group-meta-episodetitle" style="${isEp ? '' : 'display:none;'}">
         <label>Título del episodio (opcional):</label>
         <input type="text" class="admin-input" data-focusable id="meta-episodetitle" placeholder="Ej. No Need to Know" />
@@ -386,7 +366,6 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
         <label>Sinopsis:</label>
         <textarea class="admin-textarea" data-focusable id="meta-synopsis" rows="3" placeholder="Sinopsis del título…"></textarea>
       </div>
-
       <div class="admin-grid-2col">
         <div class="admin-field-group">
           <label>Canal tgstorage de destino:</label>
@@ -402,7 +381,6 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
           </select>
         </div>
       </div>
-
       <div style="margin-top:1.5rem;display:flex;gap:1rem;justify-content:flex-end;">
         <button class="btn-primary" data-focusable id="btn-start-upload" style="font-size:1rem;padding:0.6rem 1.6rem;">
           Iniciar subida a Telegram
@@ -410,13 +388,11 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
       </div>
     </div>
   `;
-
   document.getElementById('btn-change-file')?.addEventListener('click', () => {
     const input = document.getElementById('upload-file-input');
     if (input) input.value = '';
     input?.click();
   });
-
   setupTmdbSearch(cleanName, file, async (details) => {
     Object.assign(currentTmdbExtra, details);
     const typeSelect = document.getElementById('upload-tmdb-type');
@@ -448,41 +424,52 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
       }
     }
   });
-
+  const triggerResumeCheck = async () => {
+    if (!isMultiPartFile(file)) return;
+    const container = document.getElementById('single-upload-multipart-resume-info');
+    const targetSelect = document.getElementById('upload-target-channel');
+    const targetChannelId = targetSelect?.value;
+    if (!container || !targetChannelId) return;
+    let targetPeer = null;
+    if (tg?.peerOf && typeof targetChannelId === 'object') {
+      targetPeer = tg.peerOf(targetChannelId);
+    } else if (client && typeof client.getInputEntity === 'function') {
+      try { targetPeer = await client.getInputEntity(targetChannelId); } catch (_) { targetPeer = targetChannelId; }
+    } else {
+      targetPeer = targetChannelId;
+    }
+    const finalFilename = document.getElementById('meta-final-filename')?.value?.trim() || file.name;
+    await renderMultiPartResumeBadge({ container, client, peer: targetPeer, finalFilename, fileSize: file.size });
+  };
   await populateChannelSelect('upload-target-channel', client, isEp ? 'Series' : 'Películas');
+  triggerResumeCheck().catch(() => {});
   document.getElementById('upload-tmdb-type')?.addEventListener('change', (e) => {
     const isTv = e.target?.value === 'tv';
-    populateChannelSelect('upload-target-channel', client, isTv ? 'Series' : 'Películas');
+    populateChannelSelect('upload-target-channel', client, isTv ? 'Series' : 'Películas').then(() => triggerResumeCheck());
   });
-
   document.getElementById('upload-target-channel')?.addEventListener('change', () => {
     const targetSelect = document.getElementById('upload-target-channel');
     const selectedOpt = targetSelect?.selectedOptions?.[0];
     const cat = selectedOpt?.dataset?.category;
     const secInput = document.getElementById('meta-section');
-    if (!secInput) return;
-    if (!secInput.value) {
-      if (cat === 'Series' || isEp) {
-        secInput.value = document.getElementById('upload-tmdb-query')?.value?.trim() || detectedSeriesName || cleanName;
-      }
+    if (secInput && !secInput.value && (cat === 'Series' || isEp)) {
+      secInput.value = document.getElementById('upload-tmdb-query')?.value?.trim() || detectedSeriesName || cleanName;
     }
+    triggerResumeCheck().catch(() => {});
   });
-
+  document.getElementById('meta-final-filename')?.addEventListener('blur', () => triggerResumeCheck().catch(() => {}));
   document.getElementById('btn-start-upload')?.addEventListener('click', () => {
     try {
       const finalFilename = document.getElementById('meta-final-filename')?.value?.trim() || file.name;
       const targetSelect = document.getElementById('upload-target-channel');
       const targetChannelId = targetSelect?.value;
       const targetTitle = targetSelect?.selectedOptions?.[0]?.text || 'tgstorage';
-
       if (!targetChannelId) {
         alert('Por favor, selecciona un canal de destino.');
         return;
       }
-
     const typeSelect = document.getElementById('upload-tmdb-type');
     const isTv = typeSelect?.value === 'tv';
-
     const epVal = document.getElementById('meta-episode')?.value?.trim() || '';
     const epParsed = parseEpisode(epVal) || parseEpisode(finalFilename) || parseEpisode(file.name);
     const hasEpisodeInfo = epParsed && (
@@ -491,12 +478,10 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
     );
     const season = hasEpisodeInfo && Number.isInteger(epParsed.season) && epParsed.season > 0 ? epParsed.season : (isTv ? 1 : null);
     const episode = hasEpisodeInfo && Number.isInteger(epParsed.episode) && epParsed.episode > 0 ? epParsed.episode : null;
-
     let section = document.getElementById('meta-section')?.value?.trim() || '';
     if (!section && (isTv || isEp || season !== null)) {
       section = document.getElementById('upload-tmdb-query')?.value?.trim() || seriesNameFromFile(finalFilename) || seriesNameFromFile(file.name) || cleanName;
     }
-
     const isTvOrEp = isTv || isEp || season !== null;
     const synInputVal = document.getElementById("meta-synopsis")?.value?.trim() || "";
     const epSynopsisVal = isTvOrEp
@@ -506,7 +491,6 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
     const epTitleVal = isTvOrEp
       ? (!isGenericEpisodeTitle(epTitleInputVal) ? epTitleInputVal : (!isGenericEpisodeTitle(currentTmdbExtra.episodeTitle) ? currentTmdbExtra.episodeTitle : ""))
       : "";
-
     const caption = buildStandardCaption({
       fileName: finalFilename,
       season,
@@ -522,12 +506,9 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
       ageRating: document.getElementById('meta-age-rating')?.value || currentTmdbExtra.ageRating || '',
       synopsis: epSynopsisVal,
     });
-
     const mediaType = document.getElementById('upload-media-type')?.value || (isVideoFile(file, finalFilename) ? 'video' : 'document');
     const videoAsDocument = mediaType === 'document';
-
     alert(`Se ha iniciado la subida de "${finalFilename}" en segundo plano.\nPuedes seguir navegando mientras se procesa en la barra inferior.`);
-
     startBackgroundUpload({
       file,
       finalFilename,
@@ -551,14 +532,11 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
   const firstParsed = extractTitleAndYear(files[0].name);
   const cleanName = firstParsed.title || cleanSearchName(files[0].name);
   const currentTmdbExtra = { director: '', writer: '', cast: '', imdbId: '', id: '' };
-
   // Ordenar archivos por nombre / número de episodio natural
   files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-
   // Temporada común detectada en los archivos (por defecto 1)
   const detectedSeason = files.map(f => parseEpisodeHelper(f.name, 1).season).find(s => s > 0) || 1;
   const commonSeason = detectedSeason;
-
   workspace.innerHTML = `
     <div class="admin-upload-form">
       <div style="background:rgba(56,189,248,0.1);padding:0.9rem 1.2rem;border-radius:8px;border:1px solid rgba(56,189,248,0.25);display:flex;align-items:center;justify-content:space-between;">
@@ -568,7 +546,6 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
         </div>
         <button class="btn-secondary admin-btn-sm" data-focusable id="btn-change-file">Cambiar selección</button>
       </div>
-
       <div class="admin-field-group">
         <label>Buscar serie o título en TMDB para todos los archivos:</label>
         <div style="display:flex;gap:0.6rem;">
@@ -581,9 +558,7 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
           <button class="btn-primary" data-focusable id="btn-run-tmdb-search" style="flex:0 0 auto;">Buscar</button>
         </div>
       </div>
-
       <div id="upload-tmdb-results" style="display:none;"></div>
-
       <div class="admin-grid-2col">
         <div class="admin-field-group">
           <label>ID de TMDB común:</label>
@@ -594,7 +569,6 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
           <input type="number" step="0.1" class="admin-input" data-focusable id="meta-rating" placeholder="Ej. 8.4" />
         </div>
       </div>
-
       <div class="admin-grid-2col">
         <div class="admin-field-group">
           <label>Sección / Serie (en canales macro):</label>
@@ -605,7 +579,6 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
           <input type="number" class="admin-input" data-focusable id="meta-default-season" value="${commonSeason}" min="1" />
         </div>
       </div>
-
       <div class="admin-grid-2col">
         <div class="admin-field-group">
           <label>Clasificación por edad:</label>
@@ -624,12 +597,10 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
           </select>
         </div>
       </div>
-
       <div class="admin-field-group">
         <label>Sinopsis común:</label>
         <textarea class="admin-textarea" data-focusable id="meta-synopsis" rows="2" placeholder="Sinopsis general de la serie…"></textarea>
       </div>
-
       <div class="admin-field-group" style="margin-top:1.2rem;">
         <label>Lista de archivos a procesar (${files.length}):</label>
         <div style="max-height: 220px; overflow-y: auto; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 0.5rem 0.8rem;">
@@ -648,7 +619,6 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
           }).join('')}
         </div>
       </div>
-
       <div style="margin-top:1.5rem;display:flex;gap:1rem;justify-content:flex-end;">
         <button class="btn-primary" data-focusable id="btn-start-multi-upload" style="font-size:1rem;padding:0.6rem 1.6rem;">
           Iniciar subida en paralelo (${files.length} archivos)
@@ -656,13 +626,11 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
       </div>
     </div>
   `;
-
   document.getElementById('btn-change-file')?.addEventListener('click', () => {
     const input = document.getElementById('upload-file-input');
     if (input) input.value = '';
     input?.click();
   });
-
   setupTmdbSearch(cleanName, null, (details) => {
     Object.assign(currentTmdbExtra, details);
     const secInput = document.getElementById('meta-series-section');
@@ -670,19 +638,15 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
       secInput.value = details.name;
     }
   });
-
   await populateChannelSelect('upload-target-channel', client, 'Series');
-
   document.getElementById('btn-start-multi-upload')?.addEventListener('click', async () => {
     const targetSelect = document.getElementById('upload-target-channel');
     const targetChannelId = targetSelect?.value;
     const targetTitle = targetSelect?.selectedOptions?.[0]?.text || 'tgstorage';
-
     if (!targetChannelId) {
       alert('Por favor, selecciona un canal de destino.');
       return;
     }
-
     const seriesName = document.getElementById('meta-series-section')?.value?.trim() || document.getElementById('upload-tmdb-query')?.value?.trim() || cleanName;
     const tmdbId = document.getElementById('meta-tmdb-id')?.value?.trim() || currentTmdbExtra.id || '';
     const rating = document.getElementById('meta-rating')?.value?.trim() || (currentTmdbExtra.rating ? String(currentTmdbExtra.rating) : '');
@@ -691,9 +655,7 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
     const defaultSeason = parseInt(document.getElementById('meta-default-season')?.value || '1', 10);
     const multiMediaType = document.getElementById('upload-multi-media-type')?.value || 'video';
     const forceDocument = multiMediaType === 'document';
-
     alert(`Se han encolado ${files.length} archivos para subida secuencial (uno a uno a velocidad máxima).\nPuedes seguir navegando mientras se procesan en la barra inferior.`);
-
     let episodesBySeason = new Map();
     if (tmdbId) {
       const distinctSeasons = [...new Set(files.map((f, idx) => parseEpisodeHelper(f.name, idx + 1).season || defaultSeason))];
@@ -706,7 +668,6 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
         }
       }));
     }
-
     // Encolar en la cola global FIFO secuencial de subidas (uno a uno a máxima velocidad)
     enqueueBatchUpload({
       files,
@@ -735,16 +696,13 @@ function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null) {
   const typeSelect = document.getElementById('upload-tmdb-type');
   const resultsDiv = document.getElementById('upload-tmdb-results');
   const searchBtn = document.getElementById('btn-run-tmdb-search');
-
   async function executeSearch() {
     const q = queryInput?.value?.trim();
     if (!q) return;
-
     if (resultsDiv) {
       resultsDiv.style.display = 'block';
       resultsDiv.innerHTML = '<p style="color:#aaa;padding:0.5rem;">Buscando en TMDB…</p>';
     }
-
     const type = typeSelect?.value || 'movie';
     let res = null;
     try {
@@ -755,15 +713,12 @@ function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null) {
       }
       return;
     }
-
     // Normalizar lista de resultados (admite tanto array directo como objeto con .results)
     const items = Array.isArray(res) ? res : (res?.results || []);
-
     if (!items.length) {
       if (resultsDiv) resultsDiv.innerHTML = '<p style="color:#aaa;padding:0.5rem;">No se encontraron resultados en TMDB.</p>';
       return;
     }
-
     if (resultsDiv) {
       resultsDiv.innerHTML = `
         <div style="max-height:240px;overflow-y:auto;background:rgba(0,0,0,0.4);border:1px solid rgba(255,255,255,0.1);border-radius:6px;padding:0.5rem;">
@@ -784,7 +739,6 @@ function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null) {
           }).join('')}
         </div>
       `;
-
       resultsDiv.querySelectorAll('.tmdb-search-item').forEach(el => {
         const chooseItem = () => {
           const id = el.dataset.id;
@@ -792,23 +746,18 @@ function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null) {
           const year = el.dataset.year;
           const overview = el.dataset.overview;
           const vote = el.dataset.vote;
-
           const tmdbIdInput = document.getElementById('meta-tmdb-id');
           if (tmdbIdInput) tmdbIdInput.value = id;
-
           const ratingInput = document.getElementById('meta-rating');
           if (ratingInput && vote) ratingInput.value = Number(vote).toFixed(1);
-
           const filenameInput = document.getElementById("meta-final-filename");
           const isTv = typeSelect?.value === "tv";
           const epDetectedInInput = parseEpisode(filenameInput?.value || "");
           const epDetectedInOrig = parseEpisode(file?.name || "");
           const isSeriesMode = isTv || (epDetectedInInput.episode > 0 || epDetectedInInput.season > 0) ||
                                (epDetectedInOrig.episode > 0 || epDetectedInOrig.season > 0);
-
           const synopsisInput = document.getElementById("meta-synopsis");
           if (synopsisInput && !isSeriesMode) synopsisInput.value = overview;
-
           // Si es serie, actualizar Sección / Serie con el nombre canónico de la serie
           const sectionInput = document.getElementById('meta-section');
           if (sectionInput && isSeriesMode) {
@@ -819,12 +768,10 @@ function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null) {
           if (seriesSectionInput) {
             seriesSectionInput.value = title;
           }
-
           if (filenameInput) {
             const ext = filenameInput.value.match(/\.([a-zA-Z0-9]{2,5})$/)?.[0] || '.mp4';
             const hasEpTag = (epDetectedInInput.episode > 0 || epDetectedInInput.season > 0) ||
                              (epDetectedInOrig.episode > 0 || epDetectedInOrig.season > 0);
-
             if (isSeriesMode) {
               // Es una serie o episodio: NO destruir temporada/episodio con formato de película
               if (!epDetectedInInput.episode && hasEpTag) {
@@ -839,9 +786,7 @@ function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null) {
               filenameInput.value = year ? `${title} (${year})${tagsStr}${ext}` : `${title}${tagsStr}${ext}`;
             }
           }
-
           if (queryInput) queryInput.value = title;
-
           // Recuperar detalles completos de TMDB en segundo plano para reparto, director, etc.
           const itemType = isTv ? 'tv' : (typeSelect?.value === 'collection' ? 'collection' : 'movie');
           fetchTmdbFullDetails(itemType, id).then(details => {
@@ -862,7 +807,6 @@ function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null) {
           }).catch(err => {
             console.warn('[adminUpload] No se pudieron cargar detalles completos TMDB:', err);
           });
-
           resultsDiv.style.display = 'none';
         };
         el.addEventListener('click', chooseItem);
@@ -875,7 +819,6 @@ function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null) {
       });
     }
   }
-
   searchBtn?.addEventListener('click', executeSearch);
   queryInput?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -883,7 +826,6 @@ function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null) {
       executeSearch();
     }
   });
-
   // Si se dispone de un término inicial de al menos 2 caracteres, ejecutar búsqueda inicial automáticamente
   if (initialQuery && String(initialQuery).trim().length >= 2) {
     executeSearch().catch(() => {});
@@ -893,16 +835,13 @@ function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null) {
 async function populateChannelSelect(selectId, client, preferredCat = 'Películas') {
   const select = document.getElementById(selectId);
   if (!select) return;
-
   try {
     const channels = await loadLibrary(client);
     const tgChannels = (channels || []).filter(c => !c.isExternal && c.category && ['Películas', 'Series', 'Deportes', 'Música'].includes(c.category));
-
     if (!tgChannels.length) {
       select.innerHTML = '<option value="">No se encontraron canales ::tgstorage</option>';
       return;
     }
-
     select.innerHTML = tgChannels.map(c => `
       <option value="${c.id}" data-macro="${c.macro ? 'true' : 'false'}" data-category="${esc(c.category || '')}" data-group="${esc(c.group || '')}" data-name="${esc(c.name || '')}" ${c.category === preferredCat ? 'selected' : ''}>${esc(c.title)} (${c.category}${c.macro ? ' · Macro' : ''})</option>
     `).join('');
@@ -939,12 +878,10 @@ function enqueueBatchUpload({
     const extMatch = file.name.match(/\.([a-zA-Z0-9]{2,5})$/);
     const ext = extMatch ? `.${extMatch[1]}` : '.mp4';
     const finalFilename = `${seriesName} - ${s}x${String(e).padStart(2, '0')}${ext}`;
-
     const seasonEps = episodesBySeason?.get?.(s) || [];
     const epData = seasonEps.find(x => x.episode_number === e);
     const epTitle = (!isGenericEpisodeTitle(epData?.name) ? epData.name : "") || "";
     const epOverview = epData?.overview || "";
-
     const caption = buildStandardCaption({
       fileName: finalFilename,
       season: s,
@@ -960,10 +897,8 @@ function enqueueBatchUpload({
       ageRating,
       synopsis: epOverview || '',
     });
-
     const isVid = isVideoFile(file, finalFilename);
     const taskId = startUploadTask(`Subiendo: ${finalFilename}`, 'En cola (esperando turno)…', 0);
-
     startBackgroundUpload({
       existingTaskId: taskId,
       file,
@@ -991,7 +926,6 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
   const isLarge = size > LARGE_FILE_THRESHOLD;
   const partSize = 512 * 1024; // 512 KB por bloque (estándar máximo Telegram)
   const partCount = Math.ceil(size / partSize);
-
   let fileId;
   if (helpers?.readBigIntFromBuffer && helpers?.generateRandomBytes) {
     fileId = helpers.readBigIntFromBuffer(helpers.generateRandomBytes(8), true, true);
@@ -1004,9 +938,7 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
     }
     fileId = id;
   }
-
   await ensureConnected(client);
-
   // Concurrencia óptima: en MTProto sobre WebSocket, entre 3 y 4 workers saturan la conexión
   // sin provocar saturación de búfer (bufferbloat), cuellos de botella ni cuelgues del socket.
   // Con 8-10 workers la sesión única se satura, disparando retrasos de Telegram y reintentos.
@@ -1015,13 +947,11 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
     4,
     partCount
   ));
-
   let nextPartIndex = 0;
   let uploadedBytes = 0;
   let activeError = null;
   let isAborted = false;
   let abortReason = null;
-
   const checkAbort = () => {
     if (isAborted) throw (abortReason || new Error("Subida interrumpida"));
     if (typeof isCancelled === "function" && isCancelled()) {
@@ -1040,7 +970,6 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
       throw abortReason;
     }
   };
-
   // Medición de velocidad y tiempo restante con suavizado EWMA (evita oscilaciones bruscas)
   const startTime = Date.now();
   let lastSpeedCalcTime = startTime;
@@ -1048,7 +977,6 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
   let smoothedSpeed = 0;
   let currentSpeedStr = "";
   let currentEtaStr = "";
-
   const updateSpeedAndEta = () => {
     const now = Date.now();
     const elapsedSec = (now - lastSpeedCalcTime) / 1000;
@@ -1057,11 +985,9 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
       const instantSpeed = bytesDiff / elapsedSec;
       lastSpeedCalcTime = now;
       lastCalcBytes = uploadedBytes;
-
       smoothedSpeed = smoothedSpeed > 0
         ? (smoothedSpeed * 0.7) + (instantSpeed * 0.3)
         : instantSpeed;
-
       currentSpeedStr = `${formatBytes(smoothedSpeed)}/s`;
       const remainingBytes = Math.max(0, size - uploadedBytes);
       const remainingSec = smoothedSpeed > 0 ? Math.ceil(remainingBytes / smoothedSpeed) : 0;
@@ -1074,7 +1000,6 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
       }
     }
   };
-
   async function uploadWorker() {
     while (nextPartIndex < partCount && !isAborted) {
       checkAbort();
@@ -1083,16 +1008,13 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
         checkAbort();
         await ensureConnected(client);
       }
-
       const j = nextPartIndex++;
       if (j >= partCount || isAborted) break;
-
       const start = j * partSize;
       const end = Math.min(size, (j + 1) * partSize);
       const chunkBlob = file.slice(start, end);
       const arrayBuffer = await chunkBlob.arrayBuffer();
       const bytes = Buffer.from(arrayBuffer);
-
       let sent = false;
       let retries = 0;
       while (!sent && !isAborted) {
@@ -1102,7 +1024,6 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
           checkAbort();
           await ensureConnected(client);
         }
-
         let sender = null;
         try {
           sender = await client.getSender(client.session.dcId);
@@ -1121,21 +1042,26 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
                 filePart: j,
                 bytes,
               }));
-
-          // Timeout de 45s por bloque para proteger contra desconexiones sin abortar prematuramente
-          const timeoutPromise = new Promise((_, reject) =>
-            setTimeout(() => reject(new Error("TIMEOUT_CHUNK_STALL")), 45000)
-          );
-
-          await Promise.race([sendPromise, timeoutPromise]);
-          sent = true;
+          let timerId = null;
+          try {
+            const timeoutPromise = new Promise((_, reject) => {
+              timerId = setTimeout(() => reject(new Error("TIMEOUT_CHUNK_STALL")), 45000);
+            });
+            await Promise.race([sendPromise, timeoutPromise]);
+            sent = true;
+          } finally {
+            if (timerId) clearTimeout(timerId);
+          }
         } catch (err) {
           if (isAborted) break;
           retries++;
           if (err?.message === "TIMEOUT_CHUNK_STALL" || (sender && !sender.isConnected?.())) {
             console.warn(`[upload] Bloque ${j} congelado o socket desconectado, reconectando (intento ${retries})...`);
-            await ensureConnected(client);
-            await new Promise(r => setTimeout(r, 600));
+            try {
+              if (sender && typeof sender.disconnect === 'function') await sender.disconnect().catch(() => {});
+            } catch (_) {}
+            await ensureConnected(client, { forceResetSenders: true });
+            await new Promise(r => setTimeout(r, 800));
           } else if (err?.className === "FloodWaitError" || err?.errorMessage === "FLOOD_WAIT") {
             await new Promise(r => setTimeout(r, (err.seconds || 2) * 1000));
           } else if (retries < 10) {
@@ -1147,7 +1073,6 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
           }
         }
       }
-
       if (isAborted) break;
       uploadedBytes += (end - start);
       updateSpeedAndEta();
@@ -1156,10 +1081,8 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
       }
     }
   }
-
   const workerPromises = Array.from({ length: workerCount }, () => uploadWorker());
   await Promise.all(workerPromises);
-
   return isLarge
     ? new Api.InputFileBig({
         id: fileId,
@@ -1189,28 +1112,22 @@ async function publishMediaSafe({
 }) {
   const safeCaption = fitTelegramCaption(caption, 1024);
   const filenameAttr = new Api.DocumentAttributeFilename({ fileName: finalFilename });
-
   const checkAbort = () => {
     if (typeof isCancelled === "function" && isCancelled()) throw new Error("Subida cancelada por el usuario");
     if (typeof isRestartRequested === "function" && isRestartRequested()) throw new Error("RESTART_REQUESTED");
   };
-
   checkAbort();
   await ensureConnected(client);
   checkAbort();
-
   let sentMsg = null;
   let sentAsVideo = false;
-
   if (!videoAsDocument) {
     try {
       setTaskStatus("Preparando metadatos de vídeo…", 100);
       const videoInfo = await probeVideo(file, 6000);
       checkAbort();
-
       const dims = estimateVideoDimensions(finalFilename, videoInfo.width, videoInfo.height);
       const videoDuration = videoInfo.duration || 0;
-
       setTaskStatus("Publicando vídeo en Telegram…", 100);
       const videoAttr = new Api.DocumentAttributeVideo({
         duration: videoDuration,
@@ -1218,7 +1135,6 @@ async function publishMediaSafe({
         h: dims.h,
         supportsStreaming: true,
       });
-
       const opts = {
         file: inputFile,
         caption: safeCaption,
@@ -1226,11 +1142,9 @@ async function publishMediaSafe({
         supportsStreaming: true,
         attributes: [videoAttr, filenameAttr],
       };
-
       if (videoInfo.thumb instanceof File) {
         opts.thumb = videoInfo.thumb;
       }
-
       try {
         await ensureConnected(client);
         checkAbort();
@@ -1259,7 +1173,6 @@ async function publishMediaSafe({
       setTaskStatus("Reintentando publicación como documento en Telegram…", 100);
     }
   }
-
   if (!sentAsVideo) {
     checkAbort();
     await ensureConnected(client);
@@ -1275,7 +1188,6 @@ async function publishMediaSafe({
     );
     sentMsg = await Promise.race([docPromise, docTimeout]);
   }
-
   return sentMsg;
 }
 
@@ -1312,14 +1224,11 @@ export async function startBackgroundUpload(params) {
     finalFilename,
     targetTitle,
   } = params;
-
   const taskId = existingTaskId || startUploadTask(`Subiendo: ${finalFilename}`, `En cola (esperando turno)…`, 0);
-
   GLOBAL_UPLOAD_QUEUE.push({
     ...params,
     taskId,
   });
-
   processGlobalUploadQueue();
   return taskId;
 }
@@ -1343,20 +1252,17 @@ async function executeUploadTask({
     alert("Cliente de Telegram no disponible para realizar la subida.");
     return;
   }
-
   let currentPercent = 0;
   const setTaskStatus = (status, percent = currentPercent) => {
     currentPercent = Math.max(0, Math.min(100, Number(percent) || 0));
     updateUploadTask(taskId, { title: `Subiendo: ${finalFilename}`, status, percent: currentPercent });
   };
   setTaskStatus(`Preparando subida a ${targetTitle}…`, 0);
-
   try {
     let peer = null;
     if (tg?.peerOf && typeof targetChannelId === "object") {
       try { peer = tg.peerOf(targetChannelId); } catch (_) {}
     }
-
     if (!peer && client?.getInputEntity) {
       try {
         peer = await client.getInputEntity(targetChannelId);
@@ -1370,9 +1276,7 @@ async function executeUploadTask({
     if (!peer) {
       peer = targetChannelId;
     }
-
     setTaskStatus(`Iniciando transferencia de ${formatBytes(file.size)}…`, 1);
-
     let uploadSuccess = false;
     while (!uploadSuccess) {
       if (isTaskCancelled(taskId)) {
@@ -1380,11 +1284,9 @@ async function executeUploadTask({
         return;
       }
       clearTaskRestart(taskId);
-
       try {
         if (isTaskCancelled(taskId)) throw new Error("Subida cancelada por el usuario");
         if (isTaskRestartRequested(taskId)) throw new Error("RESTART_REQUESTED");
-
         let sentMsg = null;
         if (isMultiPartFile(file)) {
           let videoDuration = 0;
@@ -1392,7 +1294,6 @@ async function executeUploadTask({
             const videoInfo = await probeVideo(file, 4000);
             videoDuration = videoInfo?.duration || 0;
           } catch (_) {}
-
           sentMsg = await uploadMultiPartFile({
             client,
             peer,
@@ -1426,12 +1327,9 @@ async function executeUploadTask({
               setTaskStatus(`Subiendo: ${formatBytes(uploadedBytes)} / ${formatBytes(file.size)} (${pct}%)${detailStr}`, pct);
             }
           });
-
           if (isTaskCancelled(taskId)) throw new Error("Subida cancelada por el usuario");
           if (isTaskRestartRequested(taskId)) throw new Error("RESTART_REQUESTED");
-
           setTaskStatus("Registrando mensaje y metadatos en Telegram…", 100);
-
           sentMsg = await publishMediaSafe({
             client,
             peer,
@@ -1446,15 +1344,12 @@ async function executeUploadTask({
             isRestartRequested: () => isTaskRestartRequested(taskId),
           });
         }
-
         const messageId = extractMessageId(sentMsg);
         if (!messageId && !sentMsg?.__sentWithNoise) {
           throw new Error("Telegram no devolvió el identificador del mensaje; no se puede confirmar que el archivo se publicara en el canal");
         }
-
         finishUploadTask(taskId, `✅ Subida completada con éxito en ${targetTitle}`);
         console.log("[upload] Subida finalizada:", { finalFilename, messageId, targetTitle });
-
         // No borrar LIB_KEY: preserva la caché de la biblioteca para arranque en 0 ms.
         uploadSuccess = true;
       } catch (err) {
