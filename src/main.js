@@ -40,6 +40,7 @@ import { loadOverrides, getOverride, getOverrideByTmdbId } from './metadata/over
 import { showProfileMenu, profileAvatar, applyProfileScale, modal } from './ui/settings.js';
 import { showAdminView } from './ui/adminView.js';
 import { renderExternalsView } from './ui/externalsView.js';
+import { mountSportsSection } from './sports/sportsSection.js';
 import { resolveTitleAgeRating } from './ui/ageRating.js';
 import { adjacentSeason, firstUncompleted, centerSeason } from './ui/seasons.js';
 import { mountCarousel, destroyCarousel } from './ui/carouselView.js';
@@ -861,7 +862,7 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
     ...(favoriteTitles.length ? [{ id: 'favoritos', label: 'Favoritos', items: favoriteTitles }] : []),
     ...(movieTitles.length ? [{ id: 'peliculas', label: 'Películas', items: movieTitles }] : []),
     ...(seriesTitles.length ? [{ id: 'series', label: 'Series', items: seriesTitles }] : []),
-    ...(sportTitles.length ? [{ id: 'deportes', label: 'Deportes', items: sportTitles }] : []),
+    { id: 'deportes', label: 'Deportes', items: sportTitles },
     ...(musicTitles.length ? [{ id: 'musica', label: 'Música', items: musicTitles }] : []),
     ...(collectionTitles.length ? [{ id: 'colecciones', label: 'Colecciones', items: collectionTitles }] : []),
     ...(SHOW_EXTERNALS_SECTION && (externalTitles.length || extSources.length) ? [{ id: 'externos', label: 'Externo', items: externalTitles }] : []),
@@ -975,6 +976,7 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
       });
     }
   }
+  if (selectedSection === 'deportes') mountSportsSection({ tg, sync, profile, showHome, hasItems: sportTitles.length > 0 });
   if (isSearch) {
     mountSearchView({
       titles,
