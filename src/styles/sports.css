@@ -43,7 +43,18 @@
   padding: .85rem 1.1rem; border-radius: 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1);
   transition: transform .15s ease, background .15s ease;
 }
-.sports-event-card.is-live { border-color: rgba(239,68,68,.55); background: rgba(239,68,68,.08); }
+.sports-event-card:hover { background: rgba(255,255,255,0.09); }
+/* En directo: la tarjeta NO se pinta de rojo; solo un punto rojo junto a la hora.
+   El rojo de tarjeta queda reservado al foco/selección. */
+.sports-event-card.is-live .sports-event-time::before {
+  content: ''; display: inline-block; width: .55rem; height: .55rem; margin-right: .45rem; border-radius: 50%;
+  vertical-align: middle; background: var(--sports-live-dot, #ef4444); box-shadow: 0 0 6px var(--sports-live-dot, #ef4444);
+}
+/* Tarjeta seleccionada (ratón, teclado o mando): esta sí resalta */
+.sports-event-card:focus, .sports-event-card.dpad-focused {
+  background: var(--sports-card-focus-bg, rgba(229,9,20,.16));
+  border-color: var(--theme-accent, #e50914);
+}
 .sports-event-card.is-finished { opacity: .55; }
 .sports-event-time { font-size: 1.25rem; font-weight: 800; font-variant-numeric: tabular-nums; min-width: 4.2rem; color: #fff; }
 .sports-event-info { display: flex; flex-direction: column; min-width: 0; gap: .15rem; }
