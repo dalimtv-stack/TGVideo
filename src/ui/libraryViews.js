@@ -60,71 +60,60 @@ export function createLibraryViews(deps) {
       ? (row.gridItems || row.items || [])
       : (row.gridItems || row.items || []).map(it => titles.find(t => String(t.id) === String(it.id)) || it);
 
-    if (row.isExternal) {
-      baseItems.forEach(t => {
-        if (profile) applyImagePrefs(t, profile);
-      });
-      prewarmPosterCache(baseItems).catch(() => {});
+    baseItems.forEach(t => {
+      if (profile) applyImagePrefs(t, profile);
+    });
+    prewarmPosterCache(baseItems).catch(() => {});
 
-      // Auto-enriquecer en segundo plano los títulos que aún no tengan metadatos
-      const pendingExt = baseItems.filter(t => needsTmdbEnrichment(t) && (t.tmdbId || ["pelicula", "serie", "documental"].includes(t.tipo)));
-      if (pendingExt.length > 0) {
-        enrichTitles(pendingExt, {
-          onUpdate: (updatedTitle) => {
-            const cardEl = document.querySelector(`.grid-screen .lib-card[data-title="${esc(updatedTitle.id)}"]`);
-            if (cardEl) {
-              cardEl._titleData = updatedTitle;
-              const displayName = updatedTitle.metadata?.name || updatedTitle.metadata?.title || updatedTitle.nombre;
-              const nameEl = cardEl.querySelector(".lib-card-name");
-              if (nameEl) nameEl.textContent = displayName;
-              const posterEl = cardEl.querySelector(".lib-card-poster");
-              const posterUrl = updatedTitle.metadata?.poster;
-              if (posterEl && posterUrl) {
-                posterEl.classList.add("has-poster");
-                let img = posterEl.querySelector("img.poster-image");
-                if (!img) {
-                  img = document.createElement("img");
-                  img.className = "poster-image";
-                  img.alt = displayName;
-                  img.loading = "lazy";
-                  posterEl.prepend(img);
-                }
-                loadPoster(img, posterUrl);
+    // Auto-enriquecer en segundo plano los títulos que aún no tengan metadatos
+    const pendingExt = baseItems.filter(t => needsTmdbEnrichment(t) && (t.tmdbId || ["pelicula", "serie", "documental"].includes(t.tipo)));
+    if (pendingExt.length > 0) {
+      enrichTitles(pendingExt, {
+        onUpdate: (updatedTitle) => {
+          const cardEl = document.querySelector(`.grid-screen .lib-card[data-title="${esc(updatedTitle.id)}"]`);
+          if (cardEl) {
+            cardEl._titleData = updatedTitle;
+            const displayName = updatedTitle.metadata?.name || updatedTitle.metadata?.title || updatedTitle.nombre;
+            const nameEl = cardEl.querySelector(".lib-card-name");
+            if (nameEl) nameEl.textContent = displayName;
+            const posterEl = cardEl.querySelector(".lib-card-poster");
+            const posterUrl = updatedTitle.metadata?.poster;
+            if (posterEl && posterUrl) {
+              posterEl.classList.add("has-poster");
+              let img = posterEl.querySelector("img.poster-image");
+              if (!img) {
+                img = document.createElement("img");
+                img.className = "poster-image";
+                img.alt = displayName;
+                img.loading = "lazy";
+                posterEl.prepend(img);
               }
+              loadPoster(img, posterUrl);
             }
-          },
-        }).then(async () => {
-          try {
-            const libObj = (await kv.get(LIB_KEY).catch(() => null)) || {};
-            libObj.metadataMap = libObj.metadataMap || {};
-            for (const t of pendingExt) {
-              if (t.metadata && !getOverride(t.id) && !getOverride(String(t.id).replace(/^ext-/, ""))) {
-                const tYear = t.metadata.year || (t.metadata.date ? String(t.metadata.date).slice(0, 4) : null) || t.yearHint || null;
-                const tDate = t.metadata.date || t.metadata.release_date || t.metadata.first_air_date || (tYear ? `${tYear}-01-01` : null);
-                libObj.metadataMap[t.id] = {
-                  ...t.metadata,
-                  id: t.metadata.id,
-                  name: t.metadata.name || t.metadata.title,
-                  poster: t.metadata.poster,
-                  background: t.metadata.background || t.metadata.backdrop,
-                  backdrop: t.metadata.backdrop || t.metadata.background,
-                  logo: t.metadata.logo,
-                  overview: t.metadata.overview,
-                  tipo: t.metadata.tipo,
-                  year: tYear,
-                  date: tDate,
-                  release_date: t.metadata.release_date || tDate,
-                  first_air_date: t.metadata.first_air_date || tDate,
-                  ageRating: t.metadata.ageRating,
-                  genres: t.metadata.genres,
-                  voteAverage: t.metadata.voteAverage,
-                };
-              }
+          }
+        },
+      }).then(async () => {
+        try {
+          const libObj = (await kv.get(LIB_KEY).catch(() => null)) || {};
+          libObj.metadataMap = libObj.metadataMap || {};
+          for (const t of pendingExt) {
+            if (t.metadata && !getOverride(t.id) && !getOverride(String(t.id).replace(/^ext-/, ""))) {
+              const tYear = t.metadata.year || (t.metadata.date ? String(t.metadata.date).slice(0, 4) : null) || t.yearHint || null;
+              const tDate = t.metadata.date || t.metadata.release_date || t.metadata.first_air_date || (tYear ? `${tYear}-01-01` : null);
+              libObj.metadataMap[t.id] = {
+                ...t.metadata, id: t.metadata.id, name: t.metadata.name || t.metadata.title,
+                poster: t.metadata.poster, background: t.metadata.background || t.metadata.backdrop,
+                backdrop: t.metadata.backdrop || t.metadata.background, logo: t.metadata.logo,
+                overview: t.metadata.overview, tipo: t.metadata.tipo, year: tYear, date: tDate,
+                release_date: t.metadata.release_date || tDate, first_air_date: t.metadata.first_air_date || tDate,
+                ageRating: t.metadata.ageRating, genres: t.metadata.genres, voteAverage: t.metadata.voteAverage,
+              };
+              if (t.tmdbId) libObj.metadataMap['tmdb:' + t.tmdbId] = libObj.metadataMap[t.id];
             }
-            await kv.set(LIB_KEY, libObj).catch(() => {});
-          } catch (_) {}
-        }).catch(() => {});
-      }
+          }
+          await kv.set(LIB_KEY, libObj).catch(() => {});
+        } catch (_) {}
+      }).catch(() => {});
     }
 
     const getGridSort = () => {
