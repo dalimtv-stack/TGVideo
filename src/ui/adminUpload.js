@@ -1350,6 +1350,7 @@ async function executeUploadTask({
         }
         finishUploadTask(taskId, `✅ Subida completada con éxito en ${targetTitle}`);
         console.log("[upload] Subida finalizada:", { finalFilename, messageId, targetTitle });
+        try { window.dispatchEvent(new CustomEvent('tgvideo:new-upload-completed', { detail: { channelId: targetChannelId, title: targetTitle, messageId } })); } catch (_) {}
         // No borrar LIB_KEY: preserva la caché de la biblioteca para arranque en 0 ms.
         uploadSuccess = true;
       } catch (err) {
