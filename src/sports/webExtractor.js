@@ -78,28 +78,31 @@ export async function fetchPageHtml(url, timeoutMs = 8000) {
       return data;
     }
 
-    // Modo Web
-    let html = '';
-    try {
-      const res = await fetch(url, {
-        headers: defaultHeaders,
-        signal: controller?.signal,
-      });
-      if (res.ok) html = await res.text();
-    } catch (_) {
-      // Intento con proxy CORS público para webs bloqueadas en navegador
+    // Modo Web: primero directo; si falla (CORS, 403…) se prueban proxies, cada intento con su propio tiempo
+    const tryFetch = async (target, ms) => {
+      const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const t = setTimeout(() => ctl?.abort(), ms);
+      try {
+        const res = await fetch(target, { signal: ctl?.signal, credentials: 'omit' });
+        if (!res.ok) return '';
+        const txt = await res.text();
+        return txt && txt.length > 50 ? txt : '';
+      } catch (_) {
+        return '';
+      } finally {
+        clearTimeout(t);
+      }
+    };
+    let html = await tryFetch(url, Math.min(timeoutMs, 5000));
+    if (!html) {
       const proxies = [
         `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
+        `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
         `https://corsproxy.io/?url=${encodeURIComponent(url)}`,
       ];
       for (const proxyUrl of proxies) {
-        try {
-          const resProxy = await fetch(proxyUrl, { signal: controller?.signal });
-          if (resProxy.ok) {
-            html = await resProxy.text();
-            break;
-          }
-        } catch (_) {}
+        html = await tryFetch(proxyUrl, timeoutMs);
+        if (html) break;
       }
     }
 
