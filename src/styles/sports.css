@@ -138,3 +138,66 @@ body.exoplayer-active .live-player { background: transparent; }
 
 .sports-link-item.is-web { border-color: rgba(56,189,248,.25); }
 .sports-link-item.is-web-scan:hover, .sports-link-item.is-web-scan:focus { background: rgba(56,189,248,.28) !important; border-color: #38bdf8 !important; }
+
+/* Puntero virtual para Android TV en webs externas */
+.virtual-cursor {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 32px;
+  height: 32px;
+  margin-left: -16px;
+  margin-top: -16px;
+  pointer-events: none;
+  z-index: 10000;
+  transition: transform 0.04s linear;
+  will-change: transform;
+}
+.virtual-cursor-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2.5px solid #38bdf8;
+  background: rgba(2, 132, 199, 0.35);
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.8), inset 0 0 8px rgba(56, 189, 248, 0.4);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.virtual-cursor-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 6px #ffffff;
+}
+.virtual-cursor.is-clicking .virtual-cursor-ring {
+  transform: scale(0.7);
+  background: rgba(56, 189, 248, 0.9);
+  border-color: #ffffff;
+}
+.virtual-cursor-hint {
+  position: absolute;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(15, 23, 42, 0.92);
+  color: #e2e8f0;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  padding: 0.55rem 1.25rem;
+  border-radius: 9999px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  box-shadow: 0 6px 24px rgba(0,0,0,0.7);
+  pointer-events: none;
+  z-index: 9999;
+  opacity: 1;
+  transition: opacity 0.5s ease;
+  white-space: nowrap;
+}
+.virtual-cursor-hint.is-faded {
+  opacity: 0;
+}
