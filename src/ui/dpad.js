@@ -3,6 +3,7 @@
 import { App } from '@capacitor/app';
 import { removeActiveMenu, openContextMenuForFocusedElement, isMenuKey } from './contextMenu.js';
 import { openSelectPicker, closeSelectPicker, isSelectPickerOpen } from './tvSelect.js';
+import { isShown, isFocusableShown } from './visibility.js';
 
 let onBack = null;
 let initialized = false;
@@ -38,9 +39,14 @@ export function handleBack() {
     return true;
   }
 
-  // 0.05 Si la barra de subidas global está visible o enfocada, ocultarla con la tecla Atrás
+  // 0.05 Barra de subidas: solo si el foco está dentro. Maximizada → restaurar tamaño; normal → ocultar
   const uploadBar = document.getElementById('admin-global-upload-bar');
-  if (uploadBar && uploadBar.offsetParent && uploadBar.style.display !== 'none' && !uploadBar.classList.contains('is-hidden')) {
+  const activeEl = document.activeElement;
+  if (isShown(uploadBar) && !uploadBar.classList.contains('is-hidden') && activeEl && uploadBar.contains(activeEl)) {
+    if (uploadBar.classList.contains('is-maximized')) {
+      const toggleMaxBtn = uploadBar.querySelector('#upload-bar-btn-toggle-max, #upload-bar-btn-restore-header, [data-toggle-maximize]');
+      if (toggleMaxBtn) { toggleMaxBtn.click(); return true; }
+    }
     const hideBtn = document.getElementById('upload-bar-btn-hide-right') || document.getElementById('upload-bar-btn-hide-left');
     if (hideBtn) {
       hideBtn.click();
@@ -169,12 +175,12 @@ const focusCenter = focusAndReveal;
 
 function getBottomUploadBarTarget() {
   const uploadBar = document.getElementById('admin-global-upload-bar');
-  if (uploadBar && uploadBar.offsetParent) {
-    const focusable = [...uploadBar.querySelectorAll('[data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+  if (isShown(uploadBar)) {
+    const focusable = [...uploadBar.querySelectorAll('[data-focusable]')].filter(isFocusableShown);
     if (focusable.length) return focusable[0];
   }
   const showBtn = document.getElementById('btn-show-upload-bar');
-  if (showBtn && showBtn.offsetParent && !showBtn.disabled) return showBtn;
+  if (isFocusableShown(showBtn)) return showBtn;
   return null;
 }
 
@@ -182,7 +188,7 @@ function move(dir) {
   // Si hay un modal abierto, limitar la navegación a los elementos dentro del modal
   const modalEl = document.querySelector('.tv-select-overlay') || document.querySelector('.pc-context-menu, .admin-modal-overlay, .modal-overlay, .settings-overlay, .player-tracks-overlay, .player-next-up, .carousel-trailer-modal');
   const scope = modalEl || document;
-  const items = [...scope.querySelectorAll('[data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+  const items = [...scope.querySelectorAll('[data-focusable]')].filter(isFocusableShown);
   if (!items.length) return;
 
   // Si hay un modal abierto y el foco no está dentro del modal, capturarlo de inmediato
@@ -210,7 +216,7 @@ function move(dir) {
   // 0. Navegación vertical directa en menú contextual (.pc-context-menu)
   const curMenu = cur?.closest('.pc-context-menu');
   if (curMenu) {
-    const menuItems = [...curMenu.querySelectorAll('.pc-menu-item[data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+    const menuItems = [...curMenu.querySelectorAll('.pc-menu-item[data-focusable]')].filter(isFocusableShown);
     if (menuItems.length) {
       const idx = menuItems.indexOf(cur);
       if (dir === 'up') {
@@ -232,7 +238,7 @@ function move(dir) {
   // 1. Si está dentro de un carrusel horizontal (.row-track)
   const curTrack = cur.closest('.row-track');
   if (curTrack) {
-    const trackItems = [...curTrack.querySelectorAll('[data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+    const trackItems = [...curTrack.querySelectorAll('[data-focusable]')].filter(isFocusableShown);
     const idx = trackItems.indexOf(cur);
 
     if (dir === 'left') {
@@ -259,7 +265,7 @@ function move(dir) {
       }
       if (prevRow) {
         const prevTrack = prevRow.querySelector('.row-track');
-        const prevItems = [...(prevTrack?.querySelectorAll('[data-focusable]') || [])].filter(e => e.offsetParent && !e.disabled);
+        const prevItems = [...(prevTrack?.querySelectorAll('[data-focusable]') || [])].filter(isFocusableShown);
         if (prevItems.length) {
           const currentRect = cur.getBoundingClientRect();
           const currentCenter = currentRect.left + currentRect.width / 2;
@@ -296,7 +302,7 @@ function move(dir) {
       }
       if (nextRow) {
         const nextTrack = nextRow.querySelector('.row-track');
-        const nextItems = [...(nextTrack?.querySelectorAll('[data-focusable]') || [])].filter(e => e.offsetParent && !e.disabled);
+        const nextItems = [...(nextTrack?.querySelectorAll('[data-focusable]') || [])].filter(isFocusableShown);
         if (nextItems.length) {
           const currentRect = cur.getBoundingClientRect();
           const currentCenter = currentRect.left + currentRect.width / 2;
@@ -321,28 +327,28 @@ function move(dir) {
 
   function getSubheaderOrContent() {
     const stage = document.querySelector('.home-main .carousel-stage');
-    if (stage && stage.offsetParent) return stage;
+    if (isShown(stage)) return stage;
 
-    const firstGridCard = [...document.querySelectorAll('.home-main .category-grid .lib-card[data-focusable]')].find(e => e.offsetParent && !e.disabled);
+    const firstGridCard = [...document.querySelectorAll('.home-main .category-grid .lib-card[data-focusable]')].find(isFocusableShown);
     if (firstGridCard) return firstGridCard;
 
     const firstRowCard = document.querySelector('.home-main .row-track .lib-card[data-title]');
     if (firstRowCard) return firstRowCard;
 
     const sortToggle = document.querySelector('.category-sort-bar .category-sort-btn.active') || document.querySelector('.category-sort-bar [data-focusable], .category-sort-toggle');
-    if (sortToggle && sortToggle.offsetParent && !sortToggle.disabled) return sortToggle;
+    if (isFocusableShown(sortToggle)) return sortToggle;
 
     const viewBtn = document.querySelector('.category-views-bar [data-focusable], .category-view-btn');
-    if (viewBtn && viewBtn.offsetParent && !viewBtn.disabled) return viewBtn;
+    if (isFocusableShown(viewBtn)) return viewBtn;
 
     // Pestaña Externo: banners de canales externos
     const extBanner = [...document.querySelectorAll('.home-main .ext-channel-banner[data-focusable], .ext-channel-banner[data-focusable]')]
-      .find(e => e.offsetParent && !e.disabled);
+      .find(isFocusableShown);
     if (extBanner) return extBanner;
 
     // Cualquier otra vista montada bajo la cabecera (futuras pestañas): primer elemento enfocable visible
     const anyContent = [...document.querySelectorAll('.home-main [data-focusable]')]
-      .find(e => e.offsetParent && !e.disabled && !e.closest('.home-header'));
+      .find(e => isFocusableShown(e) && !e.closest('.home-header'));
     if (anyContent) return anyContent;
 
     return null;
@@ -378,7 +384,7 @@ function move(dir) {
 
     // 2.1 En las pestañas de navegación (.home-nav)
     if (nav && nav.contains(cur)) {
-      const tabs = [...nav.querySelectorAll('.home-nav-item[data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+      const tabs = [...nav.querySelectorAll('.home-nav-item[data-focusable]')].filter(isFocusableShown);
       const idx = tabs.indexOf(cur);
       if (dir === 'left') {
         if (idx > 0) {
@@ -428,7 +434,7 @@ function move(dir) {
           headerTool.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
           return;
         }
-        const tabs = nav ? [...nav.querySelectorAll('.home-nav-item[data-focusable]')].filter(e => e.offsetParent && !e.disabled) : [];
+        const tabs = nav ? [...nav.querySelectorAll('.home-nav-item[data-focusable]')].filter(isFocusableShown) : [];
         if (tabs.length) {
           const lastTab = tabs[tabs.length - 1];
           lastTab.focus();
@@ -456,7 +462,7 @@ function move(dir) {
       if (dir === 'left') {
         if (reloadBtn) reloadBtn.focus();
         else {
-          const tabs = nav ? [...nav.querySelectorAll('.home-nav-item[data-focusable]')].filter(e => e.offsetParent && !e.disabled) : [];
+          const tabs = nav ? [...nav.querySelectorAll('.home-nav-item[data-focusable]')].filter(isFocusableShown) : [];
           tabs[tabs.length - 1]?.focus();
         }
         return;
@@ -477,7 +483,7 @@ function move(dir) {
   // 2.4 Si está en la barra de ordenación de categorías (.category-sort-bar)
   const curSortBar = cur.closest('.category-sort-bar');
   if (curSortBar) {
-    const sortBtns = [...curSortBar.querySelectorAll('[data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+    const sortBtns = [...curSortBar.querySelectorAll('[data-focusable]')].filter(isFocusableShown);
     const idx = sortBtns.indexOf(cur);
     if (dir === 'left') {
       if (idx > 0) {
@@ -529,7 +535,7 @@ function move(dir) {
         return;
       }
       // Cuadrícula: SIEMPRE la primera tarjeta (antes se elegía la más cercana en horizontal, es decir, una del medio)
-      const gridCards = [...document.querySelectorAll('.home-main .category-grid .lib-card[data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+      const gridCards = [...document.querySelectorAll('.home-main .category-grid .lib-card[data-focusable]')].filter(isFocusableShown);
       if (gridCards.length) {
         const first = gridCards[0];
         first.focus({ preventScroll: true });
@@ -550,7 +556,7 @@ function move(dir) {
   const curViewsBar = cur.closest('.category-views-bar');
   if (curViewsBar) {
     if (dir === 'left') {
-      const sortBtns = [...document.querySelectorAll('.category-sort-bar [data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+      const sortBtns = [...document.querySelectorAll('.category-sort-bar [data-focusable]')].filter(isFocusableShown);
       const last = sortBtns[sortBtns.length - 1];
       if (last) {
         last.focus();
@@ -577,7 +583,7 @@ function move(dir) {
         stage.focus({ preventScroll: true });
         return;
       }
-      const gridCards = [...document.querySelectorAll('.home-main .category-grid .lib-card[data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+      const gridCards = [...document.querySelectorAll('.home-main .category-grid .lib-card[data-focusable]')].filter(isFocusableShown);
       if (gridCards.length) {
         const first = gridCards[0];
         first.focus({ preventScroll: true });
@@ -615,7 +621,7 @@ function move(dir) {
   // 2.5 Navegación dedicada para cuadrículas (.category-grid y .grid-cards de los "+")
   const curGrid = cur.closest('.category-grid, .grid-cards');
   if (curGrid) {
-    const cards = [...curGrid.querySelectorAll('.lib-card[data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+    const cards = [...curGrid.querySelectorAll('.lib-card[data-focusable]')].filter(isFocusableShown);
     const idx = cards.indexOf(cur);
     if (idx !== -1) {
       const curRect = cur.getBoundingClientRect();
@@ -650,7 +656,7 @@ function move(dir) {
           // display:none): el foco no se movía y solo se podía salir con Atrás. Ahora se elige el
           // primer candidato realmente visible.
           const screen = cur.closest('.grid-screen, .home-screen') || document;
-          const isVisible = (el) => el && el.offsetParent && !el.disabled && el.getClientRects().length > 0;
+          const isVisible = (el) => isFocusableShown(el);
           const selectors = [
             '.grid-sort-bar [data-focusable].active',
             '.category-sort-bar [data-focusable].active',
@@ -886,7 +892,7 @@ function move(dir) {
 
     // 3.5 Selector de temporadas (.seasons-track)
     if (curSeasonTrack) {
-      const sItems = [...curSeasonTrack.querySelectorAll('[data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+      const sItems = [...curSeasonTrack.querySelectorAll('[data-focusable]')].filter(isFocusableShown);
       const sIdx = sItems.indexOf(cur);
       if (dir === 'left' && sIdx > 0) {
         sItems[sIdx - 1].focus();
@@ -915,11 +921,11 @@ function move(dir) {
                          cur.classList.contains('episode-identification-btn') ||
                          cur.classList.contains('saga-film-btn-meta');
       const curEp = isEpAction ? cur.closest('.ep') : cur;
-      const epItems = [...curEpList.querySelectorAll('.ep[data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+      const epItems = [...curEpList.querySelectorAll('.ep[data-focusable]')].filter(isFocusableShown);
       const epIdx = epItems.indexOf(curEp);
 
       if (isEpAction) {
-        const curActions = curEp ? [...curEp.querySelectorAll('.episode-move-btn, .episode-identification-btn, .saga-film-btn-meta')].filter(e => e.offsetParent && !e.disabled) : [];
+        const curActions = curEp ? [...curEp.querySelectorAll('.episode-move-btn, .episode-identification-btn, .saga-film-btn-meta')].filter(isFocusableShown) : [];
         const actionIdx = curActions.indexOf(cur);
 
         if (dir === 'left') {
@@ -942,7 +948,7 @@ function move(dir) {
         if (dir === 'up') {
           if (epIdx > 0) {
             const prevEp = epItems[epIdx - 1];
-            const prevActions = [...prevEp.querySelectorAll('.episode-move-btn, .episode-identification-btn, .saga-film-btn-meta')].filter(e => e.offsetParent && !e.disabled);
+            const prevActions = [...prevEp.querySelectorAll('.episode-move-btn, .episode-identification-btn, .saga-film-btn-meta')].filter(isFocusableShown);
             const target = prevActions[Math.min(actionIdx >= 0 ? actionIdx : 0, prevActions.length - 1)] || prevEp;
             target.focus();
             target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
@@ -956,7 +962,7 @@ function move(dir) {
         if (dir === 'down') {
           if (epIdx !== -1 && epIdx < epItems.length - 1) {
             const nextEp = epItems[epIdx + 1];
-            const nextActions = [...nextEp.querySelectorAll('.episode-move-btn, .episode-identification-btn, .saga-film-btn-meta')].filter(e => e.offsetParent && !e.disabled);
+            const nextActions = [...nextEp.querySelectorAll('.episode-move-btn, .episode-identification-btn, .saga-film-btn-meta')].filter(isFocusableShown);
             const target = nextActions[Math.min(actionIdx >= 0 ? actionIdx : 0, nextActions.length - 1)] || nextEp;
             target.focus();
             target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
@@ -975,7 +981,7 @@ function move(dir) {
           return;
         }
         if (seasonActive) {
-          const sItems = [...detailScreen.querySelectorAll('.seasons-track [data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+          const sItems = [...detailScreen.querySelectorAll('.seasons-track [data-focusable]')].filter(isFocusableShown);
           const actIdx = sItems.indexOf(seasonActive);
           const targetSeason = sItems[Math.min(sItems.length - 1, actIdx + 1)];
           if (targetSeason && targetSeason !== seasonActive) {
@@ -989,7 +995,7 @@ function move(dir) {
 
       if (dir === 'left') {
         if (seasonActive) {
-          const sItems = [...detailScreen.querySelectorAll('.seasons-track [data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+          const sItems = [...detailScreen.querySelectorAll('.seasons-track [data-focusable]')].filter(isFocusableShown);
           const actIdx = sItems.indexOf(seasonActive);
           const targetSeason = sItems[Math.max(0, actIdx - 1)];
           if (targetSeason && targetSeason !== seasonActive) {
@@ -1047,7 +1053,7 @@ function move(dir) {
         return;
       }
       if (dir === 'right') {
-        const firstMain = mainPanel ? [...mainPanel.querySelectorAll('[data-focusable]')].find(e => e.offsetParent && !e.disabled) : null;
+        const firstMain = mainPanel ? [...mainPanel.querySelectorAll('[data-focusable]')].find(isFocusableShown) : null;
         if (firstMain) {
           firstMain.focus({ preventScroll: true });
           firstMain.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
@@ -1059,7 +1065,7 @@ function move(dir) {
 
     // Pestañas laterales del Admin (.admin-sidebar)
     if (sidebar && sidebar.contains(cur)) {
-      const tabs = [...sidebar.querySelectorAll('.admin-tab-btn[data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+      const tabs = [...sidebar.querySelectorAll('.admin-tab-btn[data-focusable]')].filter(isFocusableShown);
       const tabIdx = tabs.indexOf(cur);
 
       if (dir === 'up') {
@@ -1082,7 +1088,7 @@ function move(dir) {
       }
 
       if (dir === 'right') {
-        const mainItems = mainPanel ? [...mainPanel.querySelectorAll('[data-focusable]')].filter(e => e.offsetParent && !e.disabled) : [];
+        const mainItems = mainPanel ? [...mainPanel.querySelectorAll('[data-focusable]')].filter(isFocusableShown) : [];
         if (mainItems.length) {
           const curRect = cur.getBoundingClientRect();
           const target = mainItems.reduce((best, item) => {
@@ -1103,7 +1109,7 @@ function move(dir) {
     if (mainPanel && mainPanel.contains(cur)) {
       if (dir === 'left') {
         const curRect = cur.getBoundingClientRect();
-        const mainItems = [...mainPanel.querySelectorAll('[data-focusable]')].filter(e => e.offsetParent && !e.disabled);
+        const mainItems = [...mainPanel.querySelectorAll('[data-focusable]')].filter(isFocusableShown);
         const hasLeftSibling = mainItems.some(el => {
           if (el === cur) return false;
           const r = el.getBoundingClientRect();
@@ -1126,10 +1132,18 @@ function move(dir) {
   const curUploadBar = cur.closest('.admin-global-upload-bar');
   if (curUploadBar) {
     const isMax = curUploadBar.classList.contains('is-maximized');
-    const headerBtns = [...curUploadBar.querySelectorAll('.admin-uploads-header [data-focusable]')].filter(e => e.offsetParent && !e.disabled);
-    const listBtns = [...curUploadBar.querySelectorAll('.admin-uploads-list [data-focusable]')].filter(e => e.offsetParent && !e.disabled);
-    const bottomBtns = [...curUploadBar.querySelectorAll('#upload-bar-btn-hide-left, #upload-bar-btn-toggle-max, #upload-bar-btn-stop-all, [data-clear-finished], #upload-bar-btn-hide-right')].filter(e => e.offsetParent && !e.disabled);
+    const headerBtns = [...curUploadBar.querySelectorAll('.admin-uploads-header [data-focusable]')].filter(isFocusableShown);
+    const listBtns = [...curUploadBar.querySelectorAll('.admin-uploads-list [data-focusable]')].filter(isFocusableShown);
+    const bottomBtns = [...curUploadBar.querySelectorAll('#upload-bar-btn-hide-left, #upload-bar-btn-toggle-max, #upload-bar-btn-stop-all, [data-clear-finished], #upload-bar-btn-hide-right')].filter(isFocusableShown);
     const isInHeader = headerBtns.includes(cur), isInBottom = bottomBtns.includes(cur), isInList = listBtns.includes(cur);
+    if (!isInHeader && !isInBottom && !isInList && dir !== 'up') {
+      // Respaldo: botones sueltos de la barra. Izq/der recorre todos; abajo va al pie.
+      const all = [...curUploadBar.querySelectorAll('[data-focusable]')].filter(isFocusableShown);
+      const i = all.indexOf(cur);
+      if (dir === 'down') bottomBtns.find(b => b !== cur)?.focus({ preventScroll: true });
+      else if (all.length > 1) all[dir === 'left' ? (i > 0 ? i - 1 : all.length - 1) : (i < all.length - 1 ? i + 1 : 0)]?.focus({ preventScroll: true });
+      return;
+    }
 
     if (dir === 'left' || dir === 'right') {
       const group = isInHeader ? headerBtns : isInBottom ? bottomBtns : listBtns;
