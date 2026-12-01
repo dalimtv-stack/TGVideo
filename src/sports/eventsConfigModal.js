@@ -38,7 +38,8 @@ async function listDialogs(client) {
       topics,
     });
   };
-  for (const params of [{ limit: 500 }, { archived: true, limit: 500 }, { folder: 1, limit: 500 }]) {
+  // Sin límite: se recorren todos los diálogos (principales, archivados y carpeta 1)
+  for (const params of [{}, { archived: true }, { folder: 1 }]) {
     try {
       for await (const d of client.iterDialogs(params)) await take(d);
     } catch (e) {
@@ -77,7 +78,8 @@ export async function openEventsConfigModal({ tg, onSaved, onClosed } = {}) {
   const listEl = overlay.querySelector('#sports-config-list');
   const filterEl = overlay.querySelector('#sports-config-filter');
   const countEl = overlay.querySelector('#sports-config-count');
-  const updateCount = () => { countEl.textContent = `${selected.size} seleccionadas`; };
+  let totalLabel = '';
+  const updateCount = () => { countEl.textContent = `${selected.size} seleccionadas${totalLabel}`; };
   updateCount();
 
   const close = () => {
@@ -119,9 +121,11 @@ export async function openEventsConfigModal({ tg, onSaved, onClosed } = {}) {
     const visible = entries.filter(e => !q || e.label.toLowerCase().includes(q) || e.src.title.toLowerCase().includes(q));
     if (!visible.length) {
       listEl.innerHTML = '<p class="sports-config-muted">No hay resultados.</p>';
+      countEl.textContent = `${selected.size} seleccionadas · 0 de ${entries.length}`;
       return;
     }
-    listEl.innerHTML = visible.slice(0, 400).map(e => {
+    // Se muestran TODAS las fuentes (antes se cortaba en 400 y solo el buscador encontraba el resto)
+    listEl.innerHTML = visible.map(e => {
       const key = sourceKey(e.src);
       const on = selected.has(key);
       return `<button type="button" class="sports-config-item ${on ? 'is-on' : ''} ${e.nested ? 'is-nested' : ''}" data-focusable data-key="${esc(key)}" role="checkbox" aria-checked="${on}">
@@ -130,6 +134,8 @@ export async function openEventsConfigModal({ tg, onSaved, onClosed } = {}) {
         <span class="sports-config-kind">${e.kind}</span>
       </button>`;
     }).join('');
+    totalLabel = q ? ` · ${visible.length} de ${entries.length}` : ` · ${entries.length} fuentes`;
+    updateCount();
     listEl.querySelectorAll('.sports-config-item').forEach(btn => {
       btn.onclick = () => {
         const key = btn.dataset.key;
