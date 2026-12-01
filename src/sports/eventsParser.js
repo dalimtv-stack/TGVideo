@@ -115,7 +115,7 @@ export function parseEventsFromText(text) {
   return events;
 }
 
-/** Clasifica un enlace para decidir cómo abrirlo. */
+/** Clasifica un enlace para decidir cómo abrirlo o extraer su señal de vídeo. */
 export function classifyLink(url) {
   let host = '';
   let path = '';
@@ -126,12 +126,56 @@ export function classifyLink(url) {
   } catch (_) {
     return { url, kind: 'web', playable: false, label: 'Enlace', host: '' };
   }
-  if (/\.m3u8$/.test(path)) return { url, kind: 'hls', playable: true, label: 'Directo HLS', host, mime: 'application/x-mpegURL' };
-  if (/\.(mp4|m4v|webm|mkv|mov)$/.test(path)) return { url, kind: 'file', playable: true, label: 'Vídeo directo', host };
-  if (/(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(host)) return { url, kind: 'youtube', playable: false, label: 'YouTube', host };
-  if (/(^|\.)twitch\.tv$/.test(host)) return { url, kind: 'twitch', playable: false, label: 'Twitch', host };
-  if (/^(t\.me|telegram\.me)$/.test(host)) return { url, kind: 'telegram', playable: false, label: 'Telegram', host };
-  return { url, kind: 'web', playable: false, label: 'Web', host };
+
+  // 1. Enlace directo HLS (.m3u8)
+  if (/\.m3u8(?:\?|$)/i.test(path)) {
+    return { url, kind: 'hls', playable: true, label: 'Directo HLS', host, mime: 'application/x-mpegURL' };
+  }
+
+  // 2. Archivo de vídeo directo (.mp4, .m4v, .webm, .mkv, .mov)
+  if (/\.(mp4|m4v|webm|mkv|mov)(?:\?|$)/i.test(path)) {
+    return { url, kind: 'file', playable: true, label: 'Vídeo directo', host, mime: 'video/mp4' };
+  }
+
+  // 3. Emisiones en directo o vídeos de YouTube
+  if (/(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(host)) {
+    let ytId = null;
+    if (host.includes('youtu.be')) {
+      ytId = path.slice(1).split(/[?#]/)[0];
+    } else if (path.startsWith('/live/')) {
+      ytId = path.split('/live/')[1].split(/[?#]/)[0];
+    } else if (path.startsWith('/embed/')) {
+      ytId = path.split('/embed/')[1].split(/[?#]/)[0];
+    } else {
+      try { ytId = new URL(url).searchParams.get('v'); } catch (_) {}
+    }
+
+    if (ytId) {
+      const embedUrl = `https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&playsinline=1`;
+      return { url: embedUrl, rawUrl: url, kind: 'iframe', playable: true, label: 'YouTube Directo', host, mime: 'iframe' };
+    }
+    return { url, kind: 'youtube', playable: false, label: 'YouTube', host };
+  }
+
+  // 4. Canales de Twitch
+  if (/(^|\.)twitch\.tv$/.test(host)) {
+    const parts = path.split('/').filter(Boolean);
+    if (parts.length && !['directory', 'videos', 'p'].includes(parts[0])) {
+      const channel = parts[0];
+      const parentDomain = typeof window !== 'undefined' ? (window.location.hostname || 'localhost') : 'localhost';
+      const embedUrl = `https://player.twitch.tv/?channel=${channel}&parent=${parentDomain}&autoplay=true`;
+      return { url: embedUrl, rawUrl: url, kind: 'iframe', playable: true, label: 'Twitch Directo', host, mime: 'iframe' };
+    }
+    return { url, kind: 'twitch', playable: false, label: 'Twitch', host };
+  }
+
+  // 5. Enlaces a Telegram
+  if (/^(t\.me|telegram\.me)$/.test(host)) {
+    return { url, kind: 'telegram', playable: false, label: 'Telegram', host };
+  }
+
+  // 6. Páginas web de clubes, federaciones o plataformas (posibles reproductores de vídeo)
+  return { url, kind: 'web', playable: false, canExtract: true, label: 'Web del evento', host };
 }
 
 /** Estado temporal del evento respecto a la hora local actual. */
