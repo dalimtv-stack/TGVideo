@@ -10,6 +10,7 @@ import { keepScreenOn } from '../player/wakeLock.js';
 import { isSnifferAvailable, resolveStream, cancelSniffer } from './streamSniffer.js';
 import { prepareCleanPage, findPlayerEmbedUrl } from './adShield.js';
 import { fetchPageHtml } from './webExtractor.js';
+import { isCleanViewerAvailable, openCleanViewer, closeCleanViewer, setCleanViewerTop, setCleanViewerCursor, tapCleanViewer } from './cleanWebView.js';
 
 function esc(str) {
   return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -146,6 +147,10 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
   let originalWindowOpen = null;
   const listeners = [];
   const cleanupExtras = [];
+  // APK: visor nativo limpio (limpia la web por dentro, iframes incluidos). Requiere la APK nueva.
+  const useNativeViewer = isIframe && !isTrustedEmbed(url) && isCleanViewerAvailable();
+  let nativeViewerActive = false;
+  let nativeCursorShown = false;
 
   // Bloqueo estricto de ventanas emergentes / popups en el contexto de la aplicación
   if (isIframe && typeof window !== 'undefined') {
@@ -239,6 +244,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       document.documentElement.style.backgroundColor = '';
       document.body.style.backgroundColor = '';
     } else if (isIframe) {
+      if (nativeViewerActive) { nativeViewerActive = false; await closeCleanViewer(); }
       const ifr = mount.querySelector('#live-iframe');
       if (ifr) {
         try { ifr.removeAttribute('srcdoc'); ifr.src = 'about:blank'; } catch (_) {}
@@ -289,6 +295,8 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       if (cursorEl) {
         cursorEl.style.transform = `translate3d(${cursorX}px, ${cursorY}px, 0)`;
       }
+      // El visor nativo tapa el puntero de la web: se dibuja también encima del visor
+      if (nativeViewerActive && nativeCursorShown) setCleanViewerCursor(cursorX, cursorY, true);
     };
     updateCursor();
 
@@ -309,6 +317,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
 
       cursorX = Math.max(12, Math.min(window.innerWidth - 12, cursorX + dx * speed));
       cursorY = Math.max(12, Math.min(window.innerHeight - 12, cursorY + dy * speed));
+      nativeCursorShown = true;
       updateCursor();
       showOsd();
     };
@@ -336,6 +345,12 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
           cleanBtnEl.click();
           return;
         }
+      }
+
+      // 2a. Visor nativo limpio (APK): el toque va directamente a la web del visor
+      if (nativeViewerActive) {
+        tapCleanViewer(cursorX, cursorY);
+        return;
       }
 
       // 2. APK nativo Android TV: simular toque físico en pantalla para pulsar Play / Pantalla completa
@@ -408,7 +423,9 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
     // La web empieza debajo de la barra superior (incluida la zona del notch en iPhone)
     const fitViewport = () => {
       if (!viewport || !topBar) return;
-      viewport.style.top = `${Math.ceil(topBar.getBoundingClientRect().bottom)}px`;
+      const top = Math.ceil(topBar.getBoundingClientRect().bottom);
+      viewport.style.top = `${top}px`;
+      if (nativeViewerActive) setCleanViewerTop(top);
     };
     fitViewport();
     let ro = null;
@@ -427,6 +444,59 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
         isPlaying = true;
         markStarted();
       });
+    }
+
+    // ---- APK: visor nativo limpio ----------------------------------------------------------
+    if (useNativeViewer) {
+      const APK_MODES = ['player', 'original'];
+      let apkMode = getWebModePref() === 'original' ? 'original' : 'player';
+      let removeLoaded = null;
+      cleanupExtras.push(() => { try { removeLoaded?.(); } catch (_) {} });
+      if (viewport) viewport.style.visibility = 'hidden';
+
+      const openNative = async (mode) => {
+        apkMode = mode;
+        started = false;
+        if (cleanBtn) cleanBtn.textContent = WEB_MODE_LABEL[mode];
+        if (badge) badge.textContent = WEB_MODE_BADGE[mode];
+        setStatus(mode === 'player' ? 'Cargando la web sin publicidad (solo reproductor)…' : 'Cargando la web original…');
+        try { removeLoaded?.(); } catch (_) {}
+        try {
+          const top = topBar ? Math.ceil(topBar.getBoundingClientRect().bottom) : 0;
+          removeLoaded = await openCleanViewer({
+            url,
+            top,
+            mode,
+            onLoaded: () => { isPlaying = true; markStarted(); },
+          });
+          if (closed) { await closeCleanViewer(); return false; }
+          nativeViewerActive = true;
+          if (nativeCursorShown) setCleanViewerCursor(window.innerWidth / 2, window.innerHeight / 2, true);
+          return true;
+        } catch (err) {
+          console.warn('[livePlayer] Visor limpio no disponible, se usa el iframe:', err);
+          return false;
+        }
+      };
+
+      if (cleanBtn) {
+        cleanBtn.title = 'Cambiar modo: solo reproductor / web original';
+        cleanBtn.onclick = () => {
+          const next = APK_MODES[(APK_MODES.indexOf(apkMode) + 1) % APK_MODES.length];
+          setWebModePref(next);
+          openNative(next);
+        };
+      }
+
+      if (sniffFailed) setStatus('No se pudo extraer la señal directa. Abriendo la web sin publicidad…');
+      const ok = await openNative(apkMode);
+      if (closed) return close;
+      if (ok) {
+        setTimeout(() => { if (!started && !closed) { isPlaying = true; markStarted(); } }, 6000);
+        return close;
+      }
+      // Si el visor nativo falla, se sigue con el iframe de siempre
+      if (viewport) viewport.style.visibility = '';
     }
 
     const SAFE_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-presentation';
