@@ -183,3 +183,28 @@ export async function prepareCleanPage(url, fetchHtml) {
   }
   return { srcdoc: buildCleanDocument(html, pageUrl), pageUrl };
 }
+
+/**
+ * Modo "Solo reproductor" (suave): si la web envuelve un reproductor embebido de otro dominio,
+ * devuelve la URL de ese reproductor para cargarla directamente con su origen real
+ * (así el reproductor funciona igual que en la web, pero sin la página y sus capas de anuncios).
+ * Devuelve null si la web tiene su propio reproductor o no hay un candidato claro.
+ */
+export async function findPlayerEmbedUrl(url, fetchHtml) {
+  if (!url || typeof fetchHtml !== 'function') return null;
+  const html = await fetchHtml(url).catch(() => '');
+  if (!html) return null;
+  if (/<video\b|jwplayer|clappr|video-js|videojs|plyr|flowplayer|shaka-player/i.test(html)) return null;
+  const candidates = [];
+  const re = /<iframe\b([^>]*)\bsrc=["']([^"']+)["']([^>]*)>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    let abs = '';
+    try { abs = new URL(m[2].replace(/&amp;/g, '&'), url).href; } catch (_) { continue; }
+    if (!/^https?:/i.test(abs) || abs === url) continue;
+    const score = scorePlayerIframe(abs, `${m[1]} ${m[3]}`);
+    if (score >= 5) candidates.push({ url: abs, score });
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates[0]?.url || null;
+}
