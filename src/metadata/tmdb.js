@@ -3,7 +3,7 @@ import { createKV } from "../core/kv.js";
 import { getTmdbKey, isTvdbConfigured } from "../settings/global.js";
 import { fetchTvdbSeasonEpisodes } from "./tvdb.js";
 import { getOverride, getOverrideByTmdbId, setOverride, removeOverride } from "./overrides.js";
-import { isSeriesSynopsis, isGenericEpisodeTitle } from "../library/parse.js";
+import { isSeriesSynopsis, isGenericEpisodeTitle, parseEpisode, identifiedMediaKind } from "../library/parse.js";
 const kv = createKV();
 const API = "https://api.themoviedb.org/3";
 const IMAGE = "https://image.tmdb.org/t/p/";
@@ -811,7 +811,7 @@ async function enrichSaga(title, { signal } = {}) {
   const cached = await kv.get(cacheKey).catch(() => null);
   if (cached && !cached.poster && cached.id && getTmdbKey()) {
     try {
-      const imgs = await fetchTmdbImages(type, cached.id, signal);
+      const imgs = await fetchTmdbImages("collection", cached.id, signal);
       if (imgs?.poster?.[0]?.url) {
         cached.poster = imgs.poster[0].url;
         await kv.set(cacheKey, cached).catch(() => {});
@@ -928,14 +928,25 @@ export async function enrichTitle(title, { signal } = {}) {
   }
 
   if (title.isSaga) return enrichSaga(title, { signal });
-  const hasSeriesFiles = title.archivos && title.archivos.some(f => (
-    (Number(f.season) > 0 || Number(f.episode) > 0) ||
-    f.captionEpisodeOverride ||
-    parseEpisode(f.captionFileName || f.fileName || f.label)?.season > 0 ||
-    parseEpisode(f.captionFileName || f.fileName || f.label)?.episode > 0
-  ));
-  if (hasSeriesFiles && title.tipo !== "serie") {
+  // Tipo ya identificado (caption "Tipo:" o metadatos previos): manda sobre cualquier heurística de nombre
+  const filesKind = Array.isArray(title.archivos) && title.archivos.length > 0
+    ? (title.archivos.every(f => f.mediaType === 'movie') ? 'movie' : (title.archivos.every(f => f.mediaType === 'tv') ? 'tv' : null))
+    : null;
+  const knownKind = filesKind || (title.metadata && !title.metadata.fromCaption ? identifiedMediaKind(title.metadata) : null);
+  if (knownKind === 'movie') {
+    title.tipo = "pelicula";
+  } else if (knownKind === 'tv') {
     title.tipo = "serie";
+  } else {
+    const hasSeriesFiles = title.archivos && title.archivos.some(f => f.mediaType !== 'movie' && (
+      (Number(f.season) > 0 || Number(f.episode) > 0) ||
+      f.captionEpisodeOverride ||
+      parseEpisode(f.captionFileName || f.fileName || f.label)?.season > 0 ||
+      parseEpisode(f.captionFileName || f.fileName || f.label)?.episode > 0
+    ));
+    if (hasSeriesFiles && title.tipo !== "serie") {
+      title.tipo = "serie";
+    }
   }
   let type = title.tipo === "serie" ? "tv" : "movie";
   const directId = parseTmdbId(title.tmdbId || title.archivos?.find(f => f.tmdbId)?.tmdbId);
