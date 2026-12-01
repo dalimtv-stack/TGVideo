@@ -17,12 +17,16 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.TrackSelectionOverride;
+import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.SeekParameters;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
@@ -34,10 +38,18 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
+
 /**
  * Plugin Capacitor para ExoPlayer en Android TV.
  * Optimizado para decodificación por hardware de alta velocidad,
  * Scrubbing Mode reactivo, SeekParameters dinámicos y LoadControl ajustado.
+ *
+ * play() acepta además un objeto opcional "headers" (Referer, Origin, User-Agent, Cookie...)
+ * que se aplica a todas las peticiones HTTP del stream (lista, segmentos y claves).
+ * Se usa para reproducir señales capturadas por StreamSnifferPlugin.
  */
 @CapacitorPlugin(name = "ExoPlayerPlugin")
 public class ExoPlayerPlugin extends Plugin {
@@ -103,6 +115,22 @@ public class ExoPlayerPlugin extends Plugin {
         long resumeAtMs = (long) (call.getData().optDouble("resumeAt", 0.0) * 1000.0);
         playbackRequestedAt = System.currentTimeMillis();
 
+        // Cabeceras HTTP opcionales (Referer, Origin, User-Agent, Cookie...)
+        final Map<String, String> httpHeaders = new HashMap<>();
+        String uaTmp = null;
+        JSObject headersObj = call.getObject("headers");
+        if (headersObj != null) {
+            Iterator<String> keys = headersObj.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                String v = headersObj.optString(k, "");
+                if (v == null || v.isEmpty()) continue;
+                if ("user-agent".equalsIgnoreCase(k)) uaTmp = v;
+                else httpHeaders.put(k, v);
+            }
+        }
+        final String userAgent = uaTmp;
+
         getActivity().runOnUiThread(() -> {
             try {
                 if (player == null) {
@@ -112,11 +140,19 @@ public class ExoPlayerPlugin extends Plugin {
                 if (url != null) {
                     MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(Uri.parse(url));
                     // Pista de tipo para directos HLS cuya URL no termina en .m3u8
-                    if (mime != null && mime.toLowerCase().contains("mpegurl")) {
+                    boolean looksHls = (mime != null && mime.toLowerCase().contains("mpegurl"))
+                            || url.toLowerCase().contains(".m3u8");
+                    if (looksHls) {
                         itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8);
                     }
                     MediaItem mediaItem = itemBuilder.build();
-                    player.setMediaItem(mediaItem);
+
+                    if (!httpHeaders.isEmpty() || userAgent != null) {
+                        // Señal capturada de una web: peticiones con Referer/Origin/Cookie/User-Agent
+                        player.setMediaSource(buildHttpMediaSource(mediaItem, httpHeaders, userAgent));
+                    } else {
+                        player.setMediaItem(mediaItem);
+                    }
                     if (resumeAtMs > 0) {
                         player.setSeekParameters(SeekParameters.CLOSEST_SYNC);
                         player.seekTo(resumeAtMs);
@@ -133,6 +169,23 @@ public class ExoPlayerPlugin extends Plugin {
                 call.reject("Error al iniciar ExoPlayer: " + e.getMessage());
             }
         });
+    }
+
+    /**
+     * Crea un MediaSource cuyas peticiones HTTP(S) incluyen las cabeceras indicadas.
+     * Las cabeceras se aplican a la lista, los segmentos y las claves del stream.
+     */
+    private MediaSource buildHttpMediaSource(MediaItem item, Map<String, String> headers, String userAgent) {
+        DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15000)
+                .setReadTimeoutMs(20000)
+                .setDefaultRequestProperties(headers);
+        if (userAgent != null && !userAgent.isEmpty()) {
+            http.setUserAgent(userAgent);
+        }
+        DefaultDataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(getContext(), http);
+        return new DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(item);
     }
 
     /**

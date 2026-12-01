@@ -1,0 +1,519 @@
+package com.tgvideo.app;
+
+import android.annotation.SuppressLint;
+import android.graphics.Bitmap;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Message;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.JsPromptResult;
+import android.webkit.JsResult;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+import java.io.ByteArrayInputStream;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Plugin Capacitor "StreamSnifferPlugin".
+ *
+ * Carga una página web de retransmisión en un WebView oculto (fuera de pantalla, sin foco),
+ * intercepta el tráfico de red con shouldInterceptRequest y captura la URL real del stream
+ * (.m3u8 / .mp4) junto con las cabeceras necesarias (Referer, Origin, User-Agent, Cookie).
+ * Devuelve { url, mime, headers, pageUrl } a JavaScript para reproducirlo con ExoPlayer.
+ *
+ * Protecciones: sin ventanas emergentes, sin navegación fuera del sitio, bloqueo de dominios
+ * publicitarios, diálogos JS cancelados y tiempo máximo de espera.
+ *
+ * Métodos: resolve({ url, timeoutMs?, userAgent?, blockCaptured? }) y cancel().
+ */
+@CapacitorPlugin(name = "StreamSnifferPlugin")
+public class StreamSnifferPlugin extends Plugin {
+    private static final String TAG = "TGVideoSniffer";
+
+    // El WebView se lay-outea a tamaño real (los reproductores web suelen no arrancar a 1x1)
+    // pero se coloca completamente fuera de pantalla.
+    private static final int VIEW_W = 1280;
+    private static final int VIEW_H = 720;
+    private static final long SETTLE_MS = 700;   // ventana para elegir el mejor candidato
+    private static final long TICK_MS = 1000;    // ciclo de inyección de JS / toques simulados
+
+    private static final String[] AD_HOSTS = {
+            "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google",
+            "adnxs.com", "adsterra.com", "popads.net", "popcash.net", "propellerads.com",
+            "exoclick.com", "exosrv.com", "juicyads.com", "trafficjunky.com", "clickadu.com",
+            "hilltopads.net", "onclickads.net", "adcash.com", "mgid.com", "taboola.com",
+            "outbrain.com", "revcontent.com", "adsco.re", "a-ads.com", "richads.com",
+            "monetag.com", "admaven.com", "histats.com", "google-analytics.com", "yandex.ru/ads",
+            "pushwhy.com", "pubadx.one", "profitablegatecpm.com", "highperformanceformat.com"
+    };
+    private static final String[] AD_PATHS = {"/ads/", "/adserver", "popunder", "/popads"};
+
+    // Script que se re-inyecta cada segundo en la página principal (idempotente).
+    private static final String HELPER_JS =
+            "(function(){"
+            + "try{window.open=function(){return null;};}catch(e){}"
+            + "try{document.querySelectorAll('video,audio').forEach(function(m){try{m.muted=true;m.volume=0;"
+            + "if(m.paused){var p=m.play();if(p&&p.catch)p.catch(function(){});}"
+            + "var s=m.currentSrc||m.src;if(s&&s.indexOf('http')===0&&window.TGSniff)TGSniff.report(String(s));}catch(e){}});}catch(e){}"
+            + "try{['.vjs-big-play-button','.jw-icon-display','.jw-display-icon-container','.plyr__control--overlaid',"
+            + "'.fp-play','.mejs__overlay-button','.play-button','.btn-play','[aria-label=Play]','[title=Play]']"
+            + ".forEach(function(s){document.querySelectorAll(s).forEach(function(el){"
+            + "if(el.__tgClicked)return;el.__tgClicked=true;try{el.click();}catch(e){}});});}catch(e){}"
+            + "try{var w=window.innerWidth,h=window.innerHeight;"
+            + "document.querySelectorAll('div,section,aside,a,ins').forEach(function(el){try{"
+            + "var cs=getComputedStyle(el);if(cs.position!=='fixed'&&cs.position!=='absolute')return;"
+            + "var r=el.getBoundingClientRect();if(r.width<w*0.8||r.height<h*0.8)return;"
+            + "if(el.querySelector('video,iframe,canvas,[class*=play]'))return;"
+            + "var z=parseInt(cs.zIndex,10);if(!(z>100))return;"
+            + "el.style.setProperty('display','none','important');}catch(e){}});}catch(e){}"
+            + "})();";
+
+    private static class Candidate {
+        String url;
+        String mime;
+        int score;
+        Map<String, String> headers = new HashMap<>();
+    }
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Object lock = new Object();
+    private final List<Candidate> candidates = new ArrayList<>();
+
+    private WebView sniffView;
+    private PluginCall pendingCall;
+    private volatile boolean done = true;
+    private volatile String currentPageUrl = "";
+    private volatile String userAgent = "";
+    private volatile boolean blockCaptured = true;
+    private String pageHost = "";
+    private boolean settleScheduled = false;
+    private int tickCount = 0;
+
+    private final Runnable timeoutRunnable = () -> finishError("TIMEOUT", "No se encontró ninguna señal a tiempo");
+
+    private final Runnable settleRunnable = () -> {
+        Candidate best = null;
+        synchronized (lock) {
+            for (Candidate c : candidates) {
+                if (best == null || c.score > best.score) best = c;
+            }
+        }
+        if (best != null) finishOk(best);
+    };
+
+    private final Runnable tickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (done || sniffView == null) return;
+            tickCount++;
+            try {
+                sniffView.evaluateJavascript(HELPER_JS, null);
+            } catch (Throwable ignored) {}
+            // Toques reales en el centro: activan reproductores dentro de iframes de otro origen
+            if (tickCount == 2 || tickCount == 5 || tickCount == 8 || tickCount == 11 || tickCount == 14) {
+                simulateTap();
+            }
+            main.postDelayed(this, TICK_MS);
+        }
+    };
+
+    // ------------------------------------------------------------------ API
+
+    @PluginMethod
+    public void resolve(PluginCall call) {
+        final String url = call.getString("url");
+        if (url == null || !url.matches("(?i)^https?://.+")) {
+            call.reject("URL no válida", "INVALID_URL");
+            return;
+        }
+        final int timeoutMs = Math.max(3000, Math.min(60000, call.getInt("timeoutMs", 15000)));
+        final String ua = call.getString("userAgent", "");
+        final boolean block = call.getBoolean("blockCaptured", true);
+        getActivity().runOnUiThread(() -> startSniffing(call, url, timeoutMs, ua, block));
+    }
+
+    @PluginMethod
+    public void cancel(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            finishError("CANCELLED", "Cancelado");
+            call.resolve();
+        });
+    }
+
+    // ------------------------------------------------------------------ Ciclo de vida
+
+    private void startSniffing(PluginCall call, String url, int timeoutMs, String ua, boolean block) {
+        if (pendingCall != null) {
+            finishError("REPLACED", "Sustituido por otra petición");
+        }
+        synchronized (lock) {
+            candidates.clear();
+        }
+        done = false;
+        settleScheduled = false;
+        tickCount = 0;
+        blockCaptured = block;
+        currentPageUrl = url;
+        pageHost = hostOf(url);
+        pendingCall = call;
+
+        try {
+            createWebView(ua);
+        } catch (Throwable t) {
+            Log.e(TAG, "No se pudo crear el WebView", t);
+            finishError("WEBVIEW_ERROR", "No se pudo iniciar el WebView: " + t.getMessage());
+            return;
+        }
+
+        main.postDelayed(timeoutRunnable, timeoutMs);
+        main.postDelayed(tickRunnable, TICK_MS);
+        sniffView.loadUrl(url);
+        Log.i(TAG, "Buscando señal en " + url);
+    }
+
+    private void finishOk(Candidate c) {
+        if (done) return;
+        done = true;
+        PluginCall call = pendingCall;
+        pendingCall = null;
+        stopTimers();
+
+        JSObject headers = new JSObject();
+        for (Map.Entry<String, String> e : c.headers.entrySet()) {
+            if (e.getValue() != null && !e.getValue().isEmpty()) headers.put(e.getKey(), e.getValue());
+        }
+        JSObject res = new JSObject();
+        res.put("url", c.url);
+        res.put("mime", c.mime);
+        res.put("headers", headers);
+        res.put("pageUrl", currentPageUrl);
+        destroyWebView();
+        Log.i(TAG, "Señal capturada: " + c.url);
+        if (call != null) call.resolve(res);
+    }
+
+    private void finishError(String code, String message) {
+        PluginCall call = pendingCall;
+        pendingCall = null;
+        boolean wasDone = done;
+        done = true;
+        stopTimers();
+        destroyWebView();
+        if (call != null && !wasDone) {
+            Log.w(TAG, "Sin señal: " + code + " - " + message);
+            call.reject(message, code);
+        } else if (call != null) {
+            call.reject(message, code);
+        }
+    }
+
+    private void stopTimers() {
+        main.removeCallbacks(timeoutRunnable);
+        main.removeCallbacks(settleRunnable);
+        main.removeCallbacks(tickRunnable);
+    }
+
+    // ------------------------------------------------------------------ WebView oculto
+
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface", "ClickableViewAccessibility"})
+    private void createWebView(String customUa) {
+        WebView wv = new WebView(getActivity());
+
+        WebSettings s = wv.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setJavaScriptCanOpenWindowsAutomatically(false);
+        s.setSupportMultipleWindows(true); // así onCreateWindow se invoca y lo rechazamos
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setBlockNetworkImage(true);
+        if (customUa != null && !customUa.trim().isEmpty()) {
+            s.setUserAgentString(customUa.trim());
+        } else {
+            // Quita el marcador "; wv" para que las webs no detecten un WebView
+            s.setUserAgentString(s.getUserAgentString().replace("; wv", ""));
+        }
+        userAgent = s.getUserAgentString();
+
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        cm.setAcceptThirdPartyCookies(wv, true);
+
+        wv.addJavascriptInterface(new SnifferBridge(), "TGSniff");
+        wv.setWebViewClient(new SnifferClient());
+        wv.setWebChromeClient(new SnifferChromeClient());
+
+        // Sin foco: no debe interferir con el mando a distancia
+        wv.setFocusable(false);
+        wv.setFocusableInTouchMode(false);
+        wv.setClickable(false);
+        wv.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        wv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(VIEW_W, VIEW_H);
+        lp.leftMargin = -(VIEW_W + 200);
+        lp.topMargin = 0;
+        ViewGroup content = getActivity().findViewById(android.R.id.content);
+        content.addView(wv, lp);
+        wv.onResume();
+        sniffView = wv;
+    }
+
+    private void destroyWebView() {
+        final WebView wv = sniffView;
+        sniffView = null;
+        if (wv == null) return;
+        try {
+            wv.setWebViewClient(new WebViewClient());
+            wv.setWebChromeClient(new WebChromeClient());
+            wv.stopLoading();
+            wv.loadUrl("about:blank");
+            wv.onPause();
+            wv.removeJavascriptInterface("TGSniff");
+            ViewGroup parent = (ViewGroup) wv.getParent();
+            if (parent != null) parent.removeView(wv);
+            wv.destroy();
+        } catch (Throwable t) {
+            Log.w(TAG, "Error al destruir el WebView", t);
+        }
+    }
+
+    private void simulateTap() {
+        WebView wv = sniffView;
+        if (wv == null) return;
+        try {
+            long t = SystemClock.uptimeMillis();
+            float x = VIEW_W / 2f;
+            float y = VIEW_H / 2f;
+            MotionEvent down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0);
+            MotionEvent up = MotionEvent.obtain(t, t + 60, MotionEvent.ACTION_UP, x, y, 0);
+            down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            wv.dispatchTouchEvent(down);
+            wv.dispatchTouchEvent(up);
+            down.recycle();
+            up.recycle();
+        } catch (Throwable ignored) {}
+    }
+
+    // ------------------------------------------------------------------ Clientes del WebView
+
+    private class SnifferClient extends WebViewClient {
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            if (done) return null;
+            Uri uri = request.getUrl();
+            String u = uri.toString();
+
+            if (isAdUrl(uri)) return emptyResponse();
+
+            if (isMediaUrl(u)) {
+                onCandidate(u, request.getRequestHeaders());
+                // Se bloquea la petición del WebView para no "gastar" tokens de un solo uso
+                if (blockCaptured) return emptyResponse();
+            }
+            return null;
+        }
+
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            Uri uri = request.getUrl();
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+            if (!scheme.equals("http") && !scheme.equals("https")) return true;
+            if (isAdUrl(uri)) return true;
+            // Bloquea cualquier salto fuera del sitio original (redirecciones publicitarias)
+            return !isSameSite(uri.getHost());
+        }
+
+        @Override
+        public void onPageStarted(WebView view, String url, Bitmap favicon) {
+            if (url != null && url.startsWith("http")) currentPageUrl = url;
+        }
+
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            if (done) return;
+            try {
+                view.evaluateJavascript(HELPER_JS, null);
+            } catch (Throwable ignored) {}
+        }
+
+        @Override
+        public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+            if (request != null && request.isForMainFrame() && !done) {
+                finishError("LOAD_ERROR", "No se pudo cargar la página (" + error.getDescription() + ")");
+            }
+        }
+    }
+
+    private class SnifferChromeClient extends WebChromeClient {
+        @Override
+        public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+            return false; // sin popups
+        }
+
+        @Override
+        public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
+            result.cancel();
+            return true;
+        }
+
+        @Override
+        public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+            result.cancel();
+            return true;
+        }
+
+        @Override
+        public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) {
+            result.cancel();
+            return true;
+        }
+
+        @Override
+        public boolean onJsBeforeUnload(WebView view, String url, String message, JsResult result) {
+            result.cancel();
+            return true;
+        }
+    }
+
+    /** Canal JS → Java (solo recibe URLs de medios como texto). */
+    private class SnifferBridge {
+        @JavascriptInterface
+        public void report(String u) {
+            if (done || u == null) return;
+            if (!u.regionMatches(true, 0, "http", 0, 4)) return;
+            if (isMediaUrl(u) && !isAdUrl(Uri.parse(u))) onCandidate(u, null);
+        }
+    }
+
+    // ------------------------------------------------------------------ Candidatos
+
+    private void onCandidate(String url, Map<String, String> reqHeaders) {
+        if (done) return;
+        Candidate c = new Candidate();
+        c.url = url;
+        boolean isHls = url.toLowerCase(Locale.ROOT).contains(".m3u8");
+        c.mime = isHls ? "application/x-mpegURL" : "video/mp4";
+        c.score = isHls ? 3 : 1;
+
+        String referer = headerValue(reqHeaders, "Referer");
+        if (referer.isEmpty()) referer = currentPageUrl;
+        String origin = headerValue(reqHeaders, "Origin");
+        if (origin.isEmpty() && !referer.isEmpty()) {
+            Uri r = Uri.parse(referer);
+            if (r.getScheme() != null && r.getHost() != null) origin = r.getScheme() + "://" + r.getHost();
+        }
+        String cookie = headerValue(reqHeaders, "Cookie");
+        if (cookie.isEmpty()) {
+            try {
+                String fromJar = CookieManager.getInstance().getCookie(url);
+                if (fromJar != null) cookie = fromJar;
+            } catch (Throwable ignored) {}
+        }
+        if (!referer.isEmpty()) c.headers.put("Referer", referer);
+        if (!origin.isEmpty()) c.headers.put("Origin", origin);
+        if (!userAgent.isEmpty()) c.headers.put("User-Agent", userAgent);
+        if (!cookie.isEmpty()) c.headers.put("Cookie", cookie);
+
+        synchronized (lock) {
+            for (Candidate e : candidates) {
+                if (e.url.equals(url)) return;
+            }
+            candidates.add(c);
+            if (!settleScheduled) {
+                settleScheduled = true;
+                main.postDelayed(settleRunnable, SETTLE_MS);
+            }
+        }
+    }
+
+    private static String headerValue(Map<String, String> headers, String name) {
+        if (headers == null) return "";
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            if (e.getKey() != null && e.getKey().equalsIgnoreCase(name) && e.getValue() != null) return e.getValue();
+        }
+        return "";
+    }
+
+    // ------------------------------------------------------------------ Utilidades
+
+    private static boolean isMediaUrl(String url) {
+        String lower = url.toLowerCase(Locale.ROOT);
+        if (lower.contains(".m3u8")) return true;
+        int q = lower.indexOf('?');
+        String path = q >= 0 ? lower.substring(0, q) : lower;
+        return path.endsWith(".mp4");
+    }
+
+    private static boolean isAdUrl(Uri uri) {
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        for (String ad : AD_HOSTS) {
+            if (host.contains(ad)) return true;
+        }
+        String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
+        for (String p : AD_PATHS) {
+            if (path.contains(p)) return true;
+        }
+        return false;
+    }
+
+    private boolean isSameSite(String host) {
+        if (host == null || pageHost.isEmpty()) return false;
+        String h = host.toLowerCase(Locale.ROOT);
+        return h.equals(pageHost) || baseDomain(h).equals(baseDomain(pageHost));
+    }
+
+    private static String baseDomain(String host) {
+        String[] p = host.split("\\.");
+        if (p.length <= 2) return host;
+        return p[p.length - 2] + "." + p[p.length - 1];
+    }
+
+    private static String hostOf(String url) {
+        String h = Uri.parse(url).getHost();
+        return h == null ? "" : h.toLowerCase(Locale.ROOT);
+    }
+
+    private static WebResourceResponse emptyResponse() {
+        Map<String, String> h = new HashMap<>();
+        h.put("Access-Control-Allow-Origin", "*");
+        return new WebResourceResponse("text/plain", "utf-8", 204, "No Content", h, new ByteArrayInputStream(new byte[0]));
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        super.handleOnDestroy();
+        done = true;
+        pendingCall = null;
+        stopTimers();
+        destroyWebView();
+    }
+}
