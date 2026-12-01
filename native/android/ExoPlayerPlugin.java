@@ -1,6 +1,9 @@
 package com.tgvideo.app;
 
 import android.graphics.Color;
+import android.os.SystemClock;
+import android.view.MotionEvent;
+import android.webkit.WebView;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -504,6 +507,46 @@ public class ExoPlayerPlugin extends Plugin {
         getActivity().runOnUiThread(() -> {
             stopPlayback();
             call.resolve();
+        });
+    }
+
+    /**
+     * Simula un toque físico en la pantalla en las coordenadas indicadas (para pulsar Play,
+     * pausar o activar pantalla completa en reproductores web externos con el mando a distancia).
+     */
+    @PluginMethod
+    public void simulateClick(PluginCall call) {
+        double nx = call.getDouble("normalizedX", -1.0);
+        double ny = call.getDouble("normalizedY", -1.0);
+        double px = call.getDouble("x", 0.0);
+        double py = call.getDouble("y", 0.0);
+        getActivity().runOnUiThread(() -> {
+            try {
+                WebView wv = getBridge().getWebView();
+                if (wv != null) {
+                    float targetX;
+                    float targetY;
+                    if (nx >= 0 && ny >= 0) {
+                        targetX = (float) (nx * wv.getWidth());
+                        targetY = (float) (ny * wv.getHeight());
+                    } else {
+                        float density = getContext().getResources().getDisplayMetrics().density;
+                        targetX = (float) (px * density);
+                        targetY = (float) (py * density);
+                    }
+                    long t = SystemClock.uptimeMillis();
+                    MotionEvent down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, targetX, targetY, 0);
+                    MotionEvent up = MotionEvent.obtain(t, t + 60, MotionEvent.ACTION_UP, targetX, targetY, 0);
+                    wv.dispatchTouchEvent(down);
+                    wv.dispatchTouchEvent(up);
+                    down.recycle();
+                    up.recycle();
+                }
+                call.resolve();
+            } catch (Exception e) {
+                Log.e(TAG, "Error simulando click en pantalla", e);
+                call.resolve();
+            }
         });
     }
 
