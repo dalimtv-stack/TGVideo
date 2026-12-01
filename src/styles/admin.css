@@ -665,15 +665,19 @@
 }
 
 .admin-global-upload-bar.is-maximized {
-  max-height: 82vh !important;
-  height: 82vh !important;
-  display: flex !important;
-  flex-direction: column !important;
+  max-height: 82vh;
+  height: 82vh;
+  display: flex;
+  flex-direction: column;
   border-top-left-radius: 12px;
   border-top-right-radius: 12px;
   border-top: 2px solid #38bdf8;
   box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.85);
   transition: height 0.22s ease, max-height 0.22s ease;
+}
+
+.admin-global-upload-bar.is-hidden {
+  display: none !important;
 }
 
 .admin-global-upload-bar.is-maximized .admin-uploads-list {
