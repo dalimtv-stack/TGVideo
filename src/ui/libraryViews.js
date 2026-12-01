@@ -5,6 +5,7 @@ import { createKV } from "../core/kv.js";
 import { modal } from "./settings.js";
 import { prewarmPosterCache } from "../metadata/posterCache.js";
 import { identifyTitlesInBulk } from './adminChannels.js';
+import { rememberExternalGrid, rememberExternalDetail, isExternalRow } from './externalsState.js';
 import { EXT_CHANNEL_TITLES_CACHE, isExternalFileHiddenSync, getEpisodeOverride, saveEpisodeOverride, applyEpisodeOverrides, filterSeriesFilesByMoves } from './externalTitlesCache.js';
 import { showEpisodeIdentificationModal } from './episodeIdentificationModal.js';
 import { showMoveEpisodeModal, executeEpisodeMove } from './moveEpisodeModal.js';
@@ -44,6 +45,7 @@ export function createLibraryViews(deps) {
     const isExt = Boolean(row.isExternal || String(row.id || "").startsWith("ext-"));
     const back = () => isExt ? showHome(tg, sync, profile, { selectedSection: "externos" }) : showHome(tg, sync, profile, { focusRowId: row.id, focusExpandBtn: true });
     setBackHandler(back);
+    if (isExt) rememberExternalGrid(profile, row);
 
     const cleanChId = String(row.channel?.id || row.id || "").replace(/^ext-/, "");
     if (isExt && cleanChId) {
@@ -642,6 +644,12 @@ export function createLibraryViews(deps) {
       let el = null;
       if (focusTitleId) {
         el = document.querySelector(`.grid-cards .lib-card[data-title="${focusTitleId}"]`);
+        const gridMain = document.querySelector(".grid-screen .grid-cards");
+        // Si la tarjeta está más allá del primer bloque, cargar bloques hasta encontrarla
+        while (!el && gridMain && renderedCount < activeGridItems.length && activeGridItems.some(x => String(x.id) === String(focusTitleId))) {
+          appendGridBatch(gridMain, activeGridItems);
+          el = document.querySelector(`.grid-cards .lib-card[data-title="${focusTitleId}"]`);
+        }
       }
       if (!el) {
         el = document.querySelector(".grid-cards .lib-card[data-focusable]") || document.getElementById("grid-btn-back");
@@ -828,6 +836,7 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
     }
   };
   setBackHandler(back);
+  if (fromGrid && isExternalRow(fromGrid)) rememberExternalDetail(profile, fromGrid, t);
   const progress = loadProgress(profile.id);
   const st = titleState(t, progress);
   const targetFileToPlay = st.next || t.archivos?.[0] || null;
