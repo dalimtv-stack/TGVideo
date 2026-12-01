@@ -152,7 +152,7 @@ export function renderExternalsView({
     document.getElementById('btn-go-admin-ext')?.addEventListener('click', () => {
       window.location.hash = '#admin';
     });
-    focusFirst(app);
+    focusFirst('#externals-view-mount [data-focusable], .externals-view-container [data-focusable]');
     return;
   }
 
@@ -594,11 +594,11 @@ export function renderExternalsView({
   if (saved && hasSavedListScroll()) {
     restoreExternalListScroll();
     if (lastBanner) setTimeout(() => lastBanner.focus({ preventScroll: true }), 60);
-    else focusFirst(app);
+    else focusFirst('#externals-view-mount [data-focusable], .externals-view-container [data-focusable]');
   } else if (lastBanner) {
     lastBanner.focus();
     lastBanner.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   } else {
-    focusFirst(app);
+    focusFirst('#externals-view-mount [data-focusable], .externals-view-container [data-focusable]');
   }
 }
