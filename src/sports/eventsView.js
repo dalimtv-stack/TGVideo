@@ -4,7 +4,7 @@
 // de webs enlazadas (clubes de categorías inferiores) o abrir enlaces externos.
 import { setBackHandler } from '../ui/dpad.js';
 import { classifyLink, eventStatus } from './eventsParser.js';
-import { fetchTodayEvents, getCachedEvents, loadEventSources } from './eventsSources.js';
+import { fetchTodayEvents, getCachedEvents, loadEventSources, getDateRangeLabel } from './eventsSources.js';
 import { openEventsConfigModal } from './eventsConfigModal.js';
 import { playLiveUrl } from './livePlayer.js';
 import { extractVideoFromWeb } from './webExtractor.js';
@@ -50,7 +50,7 @@ function showNotice(text) {
 }
 
 function todayLabel() {
-  return new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' });
+  return getDateRangeLabel();
 }
 
 /** Muestra la pantalla de Eventos. */
