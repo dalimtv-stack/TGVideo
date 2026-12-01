@@ -3,9 +3,7 @@
 // Traduce rangos de bytes globales de forma transparente a las partes y offsets correspondientes.
 import bigInt from 'big-integer';
 import { ensureConnected, resetExportedSenders } from '../core/telegram.js';
-
-const PART = 512 * 1024; // 512 KB estándar de MTProto
-const CACHE_PARTS_PER_STREAM = 32; // ~16 MB en caché
+import { CHUNK as PART, createChunkStore, sliceChunks } from './readAhead.js';
 
 export function setupMultiPartStream(s) {
   s.multiPartContext = {
@@ -78,7 +76,7 @@ export async function ensureMultiPartReady(s) {
           size: partSize,
           offsetStart: currentOffset,
           offsetEnd: currentOffset + partSize - 1,
-          cache: new Map(),
+          store: null,
         });
         currentOffset += partSize;
       }
@@ -139,48 +137,34 @@ async function fetchPartChunkWithRetry(s, part, chunkIdx, retries = 3) {
   return new Uint8Array(0);
 }
 
-function getChunkForPart(s, part, chunkIdx) {
-  if (s.closed) return Promise.resolve(new Uint8Array(0));
-  if (part.cache.has(chunkIdx)) {
-    const p = part.cache.get(chunkIdx);
-    part.cache.delete(chunkIdx);
-    part.cache.set(chunkIdx, p);
-    return p;
+function storeOf(s, part) {
+  if (!part.store) part.store = createChunkStore((idx) => fetchPartChunkWithRetry(s, part, idx), part.size);
+  return part.store;
+}
+
+/** Libera la memoria de las partes que ya no se están reproduciendo (solo se conservan la actual y la siguiente). */
+function releaseOtherParts(s, part) {
+  for (const p of s.multiPartContext?.parts || []) {
+    if (p !== part && p.index !== part.index + 1 && p.store) { p.store.clear(); p.store = null; }
   }
-  const p = fetchPartChunkWithRetry(s, part, chunkIdx);
-  p.catch(() => part.cache.delete(chunkIdx));
-  part.cache.set(chunkIdx, p);
-  while (part.cache.size > CACHE_PARTS_PER_STREAM) {
-    part.cache.delete(part.cache.keys().next().value);
-  }
-  return p;
 }
 
 async function readRangeFromSinglePart(s, part, partStart, partEnd) {
   if (s.closed) return new Uint8Array(0);
+  releaseOtherParts(s, part);
+  const store = storeOf(s, part);
   const first = Math.floor(partStart / PART);
   const lastP = Math.floor(partEnd / PART);
-  const chunks = await Promise.all(
-    Array.from({ length: lastP - first + 1 }, (_, i) => getChunkForPart(s, part, first + i))
-  );
+  const pending = Array.from({ length: lastP - first + 1 }, (_, i) => store.get(first + i));
 
-  // Precargar el siguiente trozo si queda margen en la parte
-  if (!s.closed && ((lastP + 1) * PART < part.size)) {
-    getChunkForPart(s, part, lastP + 1);
-  }
+  // Lectura anticipada en paralelo; cerca del final de la parte se empieza ya la siguiente
+  store.prefetch(lastP + 1);
+  const left = store.remainingAfter(lastP);
+  const next = s.multiPartContext?.parts?.[part.index + 1];
+  if (next && left < 32) storeOf(s, next).prefetch(0, 32 - left);
 
-  const out = new Uint8Array(partEnd - partStart + 1);
-  let pos = 0;
-  chunks.forEach((chunk, i) => {
-    const base = (first + i) * PART;
-    const from = Math.max(0, partStart - base);
-    const to = Math.min(chunk.length, partEnd - base + 1);
-    if (to > from) {
-      out.set(chunk.subarray(from, to), pos);
-      pos += to - from;
-    }
-  });
-  return out.subarray(0, pos).slice();
+  const chunks = await Promise.all(pending);
+  return sliceChunks(chunks, first, partStart, partEnd);
 }
 
 export async function readMultiPartRange(s, start, end) {
@@ -229,6 +213,7 @@ export async function readMultiPartRange(s, start, end) {
 export function closeMultiPartStream(s) {
   const parts = s.multiPartContext?.parts || [];
   for (const p of parts) {
-    p.cache?.clear?.();
+    p.store?.clear?.();
+    p.store = null;
   }
 }

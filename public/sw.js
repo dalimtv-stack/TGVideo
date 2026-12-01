@@ -1,6 +1,6 @@
 // TGVideo · Service Worker de streaming
 // Intercepta /tgstream/<id>/... y pide a la página solo los bytes que el <video> necesita.
-const MAX_RESPONSE = 2 * 1024 * 1024; // como mucho 2 MB por petición de rango
+const MAX_RESPONSE = 4 * 1024 * 1024; // como mucho 4 MB por petición de rango (menos idas y vueltas en vídeos de mucho bitrate)
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));

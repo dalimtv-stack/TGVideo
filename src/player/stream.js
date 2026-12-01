@@ -3,10 +3,9 @@
 import bigInt from 'big-integer';
 import { ensureConnected, resetExportedSenders } from '../core/telegram.js';
 import { setupMultiPartStream, readMultiPartRange, closeMultiPartStream } from './multiPartStream.js';
+import { CHUNK as PART, createChunkStore, sliceChunks } from './readAhead.js';
 
-const PART = 512 * 1024; // tamaño de petición a Telegram (múltiplo válido para upload.getFile)
-const CACHE_PARTS = 24;  // ~12 MB en memoria
-const streams = new Map(); // id -> { client, peer, media, size, mime, cache: Map<partIdx, Promise<Uint8Array>>, closed: boolean }
+const streams = new Map(); // id -> { client, peer, media, size, mime, store: almacén con lectura anticipada, closed: boolean }
 let listening = false;
 
 export async function streamingAvailable() {
@@ -88,19 +87,9 @@ async function fetchPartWithRetry(s, idx, retries = 3) {
   return new Uint8Array(0);
 }
 
-function getPart(s, idx) {
-  if (s.closed) return Promise.resolve(new Uint8Array(0));
-  if (s.cache.has(idx)) {
-    const p = s.cache.get(idx);
-    s.cache.delete(idx);
-    s.cache.set(idx, p);
-    return p;
-  }
-  const p = fetchPartWithRetry(s, idx);
-  p.catch(() => s.cache.delete(idx));
-  s.cache.set(idx, p);
-  while (s.cache.size > CACHE_PARTS) s.cache.delete(s.cache.keys().next().value);
-  return p;
+function getStore(s) {
+  if (!s.store) s.store = createChunkStore((idx) => fetchPartWithRetry(s, idx), s.size);
+  return s.store;
 }
 
 export async function readRange(s, start, end) {
@@ -111,18 +100,13 @@ export async function readRange(s, start, end) {
     return await readMultiPartRange(s, start, end);
   }
 
+  const store = getStore(s);
   const first = Math.floor(start / PART), lastP = Math.floor(end / PART);
-  const parts = await Promise.all(Array.from({ length: lastP - first + 1 }, (_, i) => getPart(s, first + i)));
-  // precarga el siguiente trozo para que no haya cortes
-  if (!s.closed && ((lastP + 1) * PART < s.size)) getPart(s, lastP + 1);
-  const out = new Uint8Array(end - start + 1);
-  let pos = 0;
-  parts.forEach((p, i) => {
-    const base = (first + i) * PART;
-    const from = Math.max(0, start - base), to = Math.min(p.length, end - base + 1);
-    if (to > from) { out.set(p.subarray(from, to), pos); pos += to - from; }
-  });
-  return out.subarray(0, pos).slice();
+  const pending = Array.from({ length: lastP - first + 1 }, (_, i) => store.get(first + i));
+  // Lectura anticipada: varias descargas en paralelo por delante para que no haya cortes
+  store.prefetch(lastP + 1);
+  const parts = await Promise.all(pending);
+  return sliceChunks(parts, first, start, end);
 }
 
 export function getStream(id) {
@@ -142,7 +126,7 @@ export function openStream({ client, peer, media, size, mime, name = 'video', fi
     name,
     file,
     isMultiPart,
-    cache: new Map(),
+    store: null,
     closed: false
   };
 
@@ -156,7 +140,7 @@ export function openStream({ client, peer, media, size, mime, name = 'video', fi
     url: `/tgstream/${id}/${encodeURIComponent(name)}`,
     close: () => {
       streamData.closed = true;
-      streamData.cache.clear();
+      streamData.store?.clear();
       if (streamData.isMultiPart) {
         closeMultiPartStream(streamData);
       }
