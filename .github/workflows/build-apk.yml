@@ -268,6 +268,16 @@ jobs:
                       f.write(g)
                   print(f"Dependencias de ExoPlayer Media3 actualizadas a ({media3_version}) en build.gradle.")
 
+          # androidx.webkit: inyección del limpiador en todos los marcos del visor de webs (CleanWebViewPlugin)
+          if os.path.exists(app_gradle):
+              with open(app_gradle, "r", encoding="utf-8") as f:
+                  g = f.read()
+              if "androidx.webkit:webkit" not in g:
+                  g = re.sub(r'dependencies\s*\{', "dependencies {\n    implementation 'androidx.webkit:webkit:1.12.1'", g, count=1)
+                  with open(app_gradle, "w", encoding="utf-8") as f:
+                      f.write(g)
+                  print("Dependencia androidx.webkit agregada a build.gradle.")
+
           layout_dir = "android/app/src/main/res/layout"
           os.makedirs(layout_dir, exist_ok=True)
           layout_file = os.path.join(layout_dir, "exo_player_layout.xml")
@@ -299,6 +309,12 @@ jobs:
               shutil.copyfile("native/android/StreamSnifferPlugin.java", sniffer_plugin_file)
               print("StreamSnifferPlugin.java copiado desde native/android/.")
 
+          # CleanWebViewPlugin.java (visor nativo limpio para webs de Eventos)
+          clean_plugin_file = os.path.join(java_pkg_dir, "CleanWebViewPlugin.java")
+          if os.path.exists("native/android/CleanWebViewPlugin.java"):
+              shutil.copyfile("native/android/CleanWebViewPlugin.java", clean_plugin_file)
+              print("CleanWebViewPlugin.java copiado desde native/android/.")
+
           # 3. Registrar plugin en MainActivity.java
           main_activity = os.path.join(java_pkg_dir, "MainActivity.java")
           if os.path.exists(main_activity):
@@ -312,6 +328,7 @@ jobs:
                       "        registerPlugin(AppUpdaterPlugin.class);\n"
                       "        registerPlugin(ExoPlayerPlugin.class);\n"
                       "        registerPlugin(StreamSnifferPlugin.class);\n"
+                      "        registerPlugin(CleanWebViewPlugin.class);\n"
                       "        super.onCreate(savedInstanceState);\n"
                       "        getWindow().setFlags(android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED, android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);\n"
                       "        if (getBridge() != null && getBridge().getWebView() != null) {\n"
