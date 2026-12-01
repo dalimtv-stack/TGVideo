@@ -219,7 +219,7 @@ async function persistTitlesMetadata() {
         }
       }
       const meta = metadataForPersist(t);
-      if (meta) saved.metadataMap[t.id] = meta;
+      if (meta) { saved.metadataMap[t.id] = meta; if (t.tmdbId) saved.metadataMap['tmdb:' + t.tmdbId] = meta; }
       if (Array.isArray(t.archivos) && (t.isSaga || (t.tipo === 'pelicula' && t.archivos.length > 1))) {
         for (const f of t.archivos) {
           if (f.metadata) {
@@ -292,7 +292,7 @@ async function refreshLibrary(tg, { force = false, onProgress } = {}) {
   const combinedCache = { ...(force ? (previousObj?.cache || {}) : saved), ...cache };
   if (savedMeta) {
     for (const t of titles) {
-      if (savedMeta[t.id]) t.metadata = savedMeta[t.id];
+      if (savedMeta[t.id]) t.metadata = savedMeta[t.id]; else if (t.tmdbId && savedMeta['tmdb:' + t.tmdbId]) t.metadata = savedMeta['tmdb:' + t.tmdbId];
       if (t.tipo === 'serie' && Array.isArray(t.archivos)) {
         for (const f of t.archivos) {
           const fKey = f.key || `${t.channel?.id || t.id}:${f.messageId}`;
@@ -544,7 +544,9 @@ function updateCardPosterInDom(title, profile = null) {
   const displayName = title.metadata?.name || title.metadata?.title || title.nombre;
   const posterUrl = title.metadata?.poster;
   document.querySelectorAll('.lib-card').forEach(card => {
-    if (String(card.dataset.title) !== String(title.id)) return;
+    const cid = String(card.dataset.title || '');
+    const isMatch = cid === String(title.id) || (title.tmdbId && card._titleData?.tmdbId && String(card._titleData.tmdbId) === String(title.tmdbId)) || (title.id && card._titleData?.id && String(card._titleData.id) === String(title.id));
+    if (!isMatch) return;
     card._titleData = title;
     const nameEl = card.querySelector('.lib-card-name');
     if (nameEl && displayName) nameEl.textContent = displayName;
@@ -558,15 +560,19 @@ function updateCardPosterInDom(title, profile = null) {
     if (!image) {
       image = document.createElement('img');
       image.className = 'poster-image';
-      image.alt = displayName;
       image.loading = 'lazy';
-      image.setAttribute('data-poster-url', posterUrl);
       poster.prepend(image);
-    } else {
-      image.setAttribute('data-poster-url', posterUrl);
-      image.alt = displayName;
     }
+    image.alt = displayName;
+    image.setAttribute('data-poster-url', posterUrl);
     loadPoster(image, posterUrl);
+  });
+  document.querySelectorAll('.carousel-item').forEach(item => {
+    const iid = String(item.dataset.title || '');
+    if (iid !== String(title.id) && (!title.tmdbId || item._titleData?.tmdbId !== String(title.tmdbId))) return;
+    item._titleData = title;
+    const img = item.querySelector('img.carousel-poster, img.carousel-logo');
+    if (img && posterUrl) img.src = posterUrl;
   });
   if (String(document.querySelector('.detail')?.dataset.title) === String(title.id)) {
     if (profile) libraryViews.applyDetailMetadata(title, profile);
@@ -578,15 +584,12 @@ function startBackgroundLibraryCheck(tg) {
   if (BG_LIBRARY_PROMISE) return BG_LIBRARY_PROMISE;
   BG_LIBRARY_DONE = false;
   BG_LIBRARY_STATUS = 'Comprobando nuevos vídeos…';
+  const prevTitlesSnapshot = TITLES_CACHE ? [...TITLES_CACHE] : [];
   BG_LIBRARY_PROMISE = (async () => {
     try {
-      const onProgress = (d, n) => {
-        updateBackgroundProgress(`Buscando nuevos vídeos… ${d}/${n}`);
-      };
+      const onProgress = (d, n) => updateBackgroundProgress(`Buscando nuevos vídeos… ${d}/${n}`);
       const refreshed = await refreshLibrary(tg, { force: false, onProgress });
-      let titles = refreshed.titles || [];
-      titles = applyOverridesAndUnbundle(titles);
-      titles = attachAutoCollections(mergeMoviesByTmdb(titles));
+      let titles = attachAutoCollections(mergeMoviesByTmdb(applyOverridesAndUnbundle(refreshed.titles || [])));
       TITLES_CACHE = titles;
       CHECKED = true;
       const pendingTitles = titles.filter(t => !isExternalTitle(t) && needsTmdbEnrichment(t));
@@ -599,9 +602,7 @@ function startBackgroundLibraryCheck(tg) {
         const curProfile = profiles.find(p => p.id === profileId) || profiles[0] || null;
         await enrichTitles(pendingTitles, {
           signal: metadataController.signal,
-          onProgress: (d, total) => {
-            updateBackgroundProgress(`Identificando vídeos con TMDB (${d}/${total})…`);
-          },
+          onProgress: (d, total) => updateBackgroundProgress(`Identificando vídeos con TMDB (${d}/${total})…`),
           onUpdate: (title) => {
             if (title?.metadata?.poster) TMDB_ATTEMPTED.add(title.id);
             updateCardPosterInDom(title, window.currentProfile || curProfile);
@@ -617,8 +618,8 @@ function startBackgroundLibraryCheck(tg) {
       BG_LIBRARY_STATUS = '';
       BG_LIBRARY_DONE = true;
 
-      const baseTitles = HOME_RENDERED_SNAPSHOT || TITLES_CACHE;
-      const hasChanges = hasLibraryChanges(baseTitles, titles);
+      const baseTitles = HOME_RENDERED_SNAPSHOT || prevTitlesSnapshot;
+      const hasChanges = (pendingTitles && pendingTitles.length > 0) || hasLibraryChanges(baseTitles, titles);
       TITLES_CACHE = titles;
 
       if (!hasChanges) {
@@ -629,13 +630,12 @@ function startBackgroundLibraryCheck(tg) {
       perfLog(`[bgLibrary] Novedades detectadas (${titles.length} títulos totales).`);
       HOME_PROCESSED = { ref: null, profileId: null };
 
-      // Si el usuario no está en la Home activa o está viendo un reproductor, modal o detalle,
-      // no interrumpir la navegación: la biblioteca ya queda en segundo plano para su próxima visita.
       const isViewingHome = document.querySelector('.home-screen') &&
         !document.querySelector('.modal-overlay, .art-video-player, .detail, .admin-view, .settings-view') &&
         ACTIVE_HOME_SECTION === 'inicio';
 
       if (!isViewingHome) {
+        HOME_RENDERED_SNAPSHOT = null;
         perfLog('[bgLibrary] El usuario está en otra vista; actualización preparada en segundo plano.');
         return TITLES_CACHE;
       }
@@ -1479,6 +1479,9 @@ if (typeof document !== 'undefined') {
       lastSyncVis = Date.now();
       if (window.sync && window.currentProfile) syncProfileOnly(window.sync, window.currentProfile);
     }
+  });
+  window.addEventListener('tgvideo:new-upload-completed', () => {
+    if (window.tg) startBackgroundLibraryCheck(window.tg);
   });
 }
 start();
