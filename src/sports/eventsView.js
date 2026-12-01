@@ -1,7 +1,7 @@
 // src/sports/eventsView.js
 // Pantalla "Eventos": agenda deportiva del día leída de las fuentes configuradas.
 // Permite reproducir streams directos (.m3u8, MP4), extraer señales de vídeo
-// de webs enlazadas (clubes de categorías inferiores) o abrir enlaces externos.
+// de webs enlazadas (clubes de categorías inferiores) o ver el reproductor web integrado en TGVideo.
 import { setBackHandler } from '../ui/dpad.js';
 import { classifyLink, eventStatus } from './eventsParser.js';
 import { fetchTodayEvents, getCachedEvents, loadEventSources, getDateRangeLabel } from './eventsSources.js';
@@ -185,29 +185,55 @@ function openEvent(ev, ctx) {
   openLinkPicker(ev, links, ctx);
 }
 
-/** Ejecuta un enlace: reproduce streams directos o extrae señales de vídeo de páginas web. */
-async function runLink(ev, link, ctx, queue) {
-  // Si no es reproducible directamente y es un enlace web, intentar extraer vídeo
-  if (!link.playable) {
-    if (link.kind === 'web') {
-      showNotice('Buscando señal de vídeo en la web del evento…');
-      try {
-        const streams = await extractVideoFromWeb(link.url);
-        if (streams && streams.length > 0) {
-          const [first, ...rest] = streams;
-          showNotice(`Vídeo detectado: ${first.label}. Conectando…`);
-          runLink(ev, first, ctx, [...rest, ...queue]);
-          return;
-        }
-      } catch (err) {
-        console.warn('[eventos] Error extrayendo señal de la web', err);
-      }
-      showNotice('No se detectó reproductor directo en la web. Abriendo en navegador…');
-    }
+/** Ejecuta un enlace: reproduce streams directos o carga reproductores web integrados en TGVideo. */
+async function runLink(ev, link, ctx, queue = []) {
+  // 1. Enlaces a Telegram: abrir externamente
+  if (link.kind === 'telegram') {
     openExternal(link.rawUrl || link.url);
     return;
   }
 
+  // 2. Si es un enlace web no marcado directamente como reproducible:
+  if (!link.playable && link.kind === 'web') {
+    showNotice('Buscando señal directa en la web del evento…');
+    try {
+      const streams = await extractVideoFromWeb(link.url);
+      if (streams && streams.length > 0) {
+        const [first, ...rest] = streams;
+        showNotice(`Vídeo detectado: ${first.label}. Conectando…`);
+        runLink(ev, first, ctx, [...rest, ...queue]);
+        return;
+      }
+    } catch (err) {
+      console.warn('[eventos] Error extrayendo señal de la web', err);
+    }
+
+    // Si la web no expone un stream directo (ej: usa reproductor JavaScript propio),
+    // se carga directamente dentro de TGVideo mediante el reproductor web integrado
+    // para que no haya que salir al navegador externo ni usar aplicaciones adicionales.
+    showNotice('Cargando reproductor web dentro de TGVideo…');
+    playLiveUrl({
+      url: link.url,
+      mime: 'iframe',
+      title: ev.title,
+      subtitle: [ev.time, ev.competition].filter(Boolean).join(' · '),
+      mount: document.getElementById('app'),
+      onClose: () => ctx.rerender(),
+      onError: (message) => {
+        if (queue.length) {
+          showNotice(`Enlace sin señal (${message}). Probando el siguiente…`);
+          const [next, ...rest] = queue;
+          runLink(ev, next, ctx, rest);
+          return;
+        }
+        ctx.rerender();
+        setTimeout(() => showNotice(`No se pudo cargar el reproductor: ${message}`), 100);
+      },
+    });
+    return;
+  }
+
+  // 3. Streams directos (HLS, MP4 o iframes)
   playLiveUrl({
     url: link.url,
     mime: link.mime || '',
@@ -256,17 +282,22 @@ function openLinkPicker(ev, initialLinks, ctx) {
 
           ${hasWebs ? `
             <button type="button" class="sports-link-item is-web-scan" data-focusable data-scan-webs="1" style="background: rgba(56,189,248,0.15); border-color: rgba(56,189,248,0.45); color: #7dd3fc; font-weight: 600;">
-              <span>🔍</span><span>Extraer señales de vídeo de las webs del evento</span>
+              <span>🔍</span><span>Escanear webs en busca de señales directas (.m3u8 / MP4)</span>
             </button>
           ` : ''}
 
-          ${currentLinks.map((l, i) => `
-            <button type="button" class="sports-link-item ${l.playable ? 'is-playable' : (l.kind === 'web' ? 'is-web' : '')}" data-focusable data-i="${i}">
-              <span class="sports-link-icon">${KIND_ICON[l.kind] || '↗'}</span>
-              <span class="sports-link-label">${l.playable ? 'Reproducir' : (l.kind === 'web' ? 'Buscar vídeo en' : 'Abrir')} · ${esc(l.label)}</span>
-              <span class="sports-link-host">${esc(l.host)}</span>
-            </button>
-          `).join('')}
+          ${currentLinks.map((l, i) => {
+            let actionLabel = 'Abrir';
+            if (l.playable) actionLabel = 'Reproducir directo';
+            else if (l.kind === 'web') actionLabel = 'Ver en reproductor integrado';
+            return `
+              <button type="button" class="sports-link-item ${l.playable ? 'is-playable' : (l.kind === 'web' ? 'is-web' : '')}" data-focusable data-i="${i}">
+                <span class="sports-link-icon">${KIND_ICON[l.kind] || '↗'}</span>
+                <span class="sports-link-label">${actionLabel} · ${esc(l.label)}</span>
+                <span class="sports-link-host">${esc(l.host)}</span>
+              </button>
+            `;
+          }).join('')}
         </div>
         <div class="sports-links-actions">
           <button type="button" class="btn-secondary" id="modal-cancel-btn" data-focusable>Cerrar</button>
@@ -283,7 +314,7 @@ function openLinkPicker(ev, initialLinks, ctx) {
     if (scanBtn) {
       scanBtn.onclick = async () => {
         scanBtn.disabled = true;
-        scanBtn.textContent = 'Buscando señales de vídeo en las webs…';
+        scanBtn.textContent = 'Buscando señales directas en las webs…';
         const webLinks = currentLinks.filter(l => l.kind === 'web');
         const found = [];
         for (const w of webLinks) {
@@ -297,9 +328,9 @@ function openLinkPicker(ev, initialLinks, ctx) {
           currentLinks = [...found, ...currentLinks];
           renderModalContent();
         } else {
-          showNotice('No se detectaron reproductores directos en las webs.');
-          scanBtn.textContent = 'No se detectaron vídeos extraíbles';
-          setTimeout(() => renderModalContent(), 1500);
+          showNotice('No se detectaron streams directos. Puedes abrir el reproductor integrado.');
+          scanBtn.textContent = 'No se detectaron streams directos (.m3u8/MP4)';
+          setTimeout(() => renderModalContent(), 1800);
         }
       };
     }
@@ -322,7 +353,7 @@ function openLinkPicker(ev, initialLinks, ctx) {
         if (link.kind === 'web' && !link.playable) {
           btn.disabled = true;
           const origText = btn.innerHTML;
-          btn.innerHTML = '<span>⏳</span><span>Extrayendo vídeo de la web…</span>';
+          btn.innerHTML = '<span>⏳</span><span>Buscando señal directa…</span>';
           try {
             const streams = await extractVideoFromWeb(link.url);
             if (streams && streams.length > 0) {
@@ -333,12 +364,13 @@ function openLinkPicker(ev, initialLinks, ctx) {
               return;
             }
           } catch (_) {}
-          btn.innerHTML = origText;
-          btn.disabled = false;
+          // Si no hay señal directa extraíble, cargar el reproductor web integrado directamente en TGVideo
+          overlay.remove();
+          runLink(ev, link, ctx, []);
+          return;
         }
 
         overlay.remove();
-        if (!link.playable) prevFocus?.focus?.();
         runLink(ev, link, ctx, []);
       };
     });
