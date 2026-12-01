@@ -21,7 +21,7 @@ const MAX_MESSAGES_PER_SOURCE = 600;
 // y para volver a la normalidad:
 //   localStorage.removeItem('tgvideo_events_date_range')
 // ============================================================================
-export const TEST_DATE_RANGE = { from: '2026-11-28', to: '2026-11-29' };
+export const TEST_DATE_RANGE = null;
 
 let memoryCache = { dayKey: '', at: 0, events: [], errors: [] };
 
