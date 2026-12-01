@@ -2,6 +2,7 @@
 // Extractor de señales de vídeo (.m3u8 HLS, MP4 o reproductores embebidos)
 // desde páginas web de clubes deportivos, federaciones y plataformas de categorías inferiores.
 import { CapacitorHttp } from '@capacitor/core';
+import { isAdUrl, scorePlayerIframe } from './adShield.js';
 
 function isNativeAndroid() {
   return typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.() || window.Capacitor?.platform === 'android');
@@ -50,7 +51,7 @@ export function parseTwitchChannel(url) {
  * - APK: usa CapacitorHttp nativo (sin restricciones CORS).
  * - Web: usa fetch con fallback a proxies CORS públicos.
  */
-async function fetchPageHtml(url, timeoutMs = 8000) {
+export async function fetchPageHtml(url, timeoutMs = 8000) {
   const cached = memoryCache.get(url);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.html;
 
@@ -181,14 +182,24 @@ export function extractStreamsFromHtml(html, pageUrl) {
   }
 
   // 7. Etiquetas <iframe> (reproductores embebidos de federaciones, RFEF, Webdirecto, etc.)
-  const iframeRe = /<iframe[^>]+src=["']([^"']+)["']/gi;
+  // Se descartan iframes de publicidad y se ordenan por probabilidad de ser el reproductor.
+  const iframeRe = /<iframe\b([^>]*)\bsrc=["']([^"']+)["']([^>]*)>/gi;
+  const scored = [];
   while ((m = iframeRe.exec(html))) {
-    const rawSrc = cleanUrl(m[1], pageUrl);
-    if (!rawSrc || seen.has(rawSrc)) continue;
+    const rawSrc = cleanUrl(m[2], pageUrl);
+    if (!rawSrc || seen.has(rawSrc) || isAdUrl(rawSrc)) continue;
+    const score = scorePlayerIframe(rawSrc, `${m[1]} ${m[3]}`);
+    if (score < 0) continue;
+    scored.push({ rawSrc, score });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  for (const { rawSrc } of scored) {
+    if (seen.has(rawSrc)) continue;
     const ytId = parseYouTubeId(rawSrc);
     if (ytId) {
       addStream(`https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&playsinline=1`, 'iframe', 'iframe', 'YouTube Directo');
     } else {
+      seen.add(rawSrc);
       iframes.push(rawSrc);
     }
   }
