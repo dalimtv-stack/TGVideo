@@ -569,7 +569,7 @@ function updateCardPosterInDom(title, profile = null) {
   });
   document.querySelectorAll('.carousel-item').forEach(item => {
     const iid = String(item.dataset.title || '');
-    if (iid !== String(title.id) && (!title.tmdbId || item._titleData?.tmdbId !== String(title.tmdbId))) return;
+    if (iid !== String(title.id) && (!title.tmdbId || String(item._titleData?.tmdbId ?? '') !== String(title.tmdbId))) return;
     item._titleData = title;
     const img = item.querySelector('img.carousel-poster, img.carousel-logo');
     if (img && posterUrl) img.src = posterUrl;
@@ -619,7 +619,7 @@ function startBackgroundLibraryCheck(tg) {
       BG_LIBRARY_DONE = true;
 
       const baseTitles = HOME_RENDERED_SNAPSHOT || prevTitlesSnapshot;
-      const hasChanges = (pendingTitles && pendingTitles.length > 0) || hasLibraryChanges(baseTitles, titles);
+      const hasChanges = pendingTitles.some(t => t.metadata?.poster && !t.metadata?.fromCaption) || hasLibraryChanges(baseTitles, titles);
       TITLES_CACHE = titles;
 
       if (!hasChanges) {
@@ -1480,8 +1480,16 @@ if (typeof document !== 'undefined') {
       if (window.sync && window.currentProfile) syncProfileOnly(window.sync, window.currentProfile);
     }
   });
+  // Tras una subida: relanzar la comprobación (agrupando ráfagas). La promesa anterior ya
+  // resuelta no se reutiliza; si hay una en curso, se repite al terminar.
+  let uploadRecheckTimer = null;
   window.addEventListener('tgvideo:new-upload-completed', () => {
-    if (window.tg) startBackgroundLibraryCheck(window.tg);
+    clearTimeout(uploadRecheckTimer);
+    uploadRecheckTimer = setTimeout(() => {
+      if (!window.tg) return;
+      const rerun = () => { BG_LIBRARY_PROMISE = null; startBackgroundLibraryCheck(window.tg); };
+      if (BG_LIBRARY_PROMISE && !BG_LIBRARY_DONE) BG_LIBRARY_PROMISE.finally(rerun); else rerun();
+    }, 1500);
   });
 }
 start();
