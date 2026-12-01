@@ -38,9 +38,16 @@ export function handleBack() {
     return true;
   }
 
-  // 0.05 Si la barra de subidas global está enfocada o abierta, minimizarla con Atrás
+  // 0.05 Si la barra de subidas global está enfocada o abierta, si está maximizada restaurarla; si no, minimizarla
   const uploadBar = document.getElementById('admin-global-upload-bar');
   if (uploadBar && uploadBar.offsetParent && (uploadBar.contains(document.activeElement) || document.activeElement?.id === 'btn-show-upload-bar')) {
+    if (uploadBar.classList.contains('is-maximized')) {
+      const toggleMaxBtn = document.getElementById('upload-bar-btn-toggle-max') || uploadBar.querySelector('[data-toggle-maximize]');
+      if (toggleMaxBtn) {
+        toggleMaxBtn.click();
+        return true;
+      }
+    }
     const hideBtn = document.getElementById('upload-bar-btn-hide-right') || document.getElementById('upload-bar-btn-hide-left');
     if (hideBtn) {
       hideBtn.click();
@@ -1138,6 +1145,24 @@ function move(dir) {
       return;
     }
     if (dir === 'up') {
+      const curTaskRow = cur.closest('.admin-upload-bar-inner');
+      if (curTaskRow) {
+        const allRows = [...curUploadBar.querySelectorAll('.admin-upload-bar-inner')];
+        const rowIdx = allRows.indexOf(curTaskRow);
+        if (rowIdx > 0) {
+          const prevRowFocusable = allRows[rowIdx - 1].querySelector('[data-focusable]');
+          if (prevRowFocusable) {
+            prevRowFocusable.focus({ preventScroll: true });
+            prevRowFocusable.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+            return;
+          }
+        }
+        const topHeaderBtn = curUploadBar.querySelector('.admin-uploads-header [data-focusable]');
+        if (topHeaderBtn) {
+          topHeaderBtn.focus({ preventScroll: true });
+          return;
+        }
+      }
       const returnTarget = document.querySelector('.category-grid .lib-card.dpad-focused, .category-grid .lib-card[data-focusable], .row-track .lib-card.dpad-focused, .row-track .lib-card[data-focusable], .admin-main [data-focusable], .detail [data-focusable], .home-nav-item.active, [data-focusable]');
       if (returnTarget && !curUploadBar.contains(returnTarget)) {
         returnTarget.focus({ preventScroll: true });
@@ -1146,7 +1171,20 @@ function move(dir) {
       return;
     }
     if (dir === 'down') {
-      const bottomBtns = [...curUploadBar.querySelectorAll('#upload-bar-btn-hide-left, #upload-bar-btn-stop-all, [data-clear-finished], #upload-bar-btn-hide-right')].filter(e => e.offsetParent && !e.disabled);
+      const curTaskRow = cur.closest('.admin-upload-bar-inner');
+      if (curTaskRow) {
+        const allRows = [...curUploadBar.querySelectorAll('.admin-upload-bar-inner')];
+        const rowIdx = allRows.indexOf(curTaskRow);
+        if (rowIdx >= 0 && rowIdx < allRows.length - 1) {
+          const nextRowFocusable = allRows[rowIdx + 1].querySelector('[data-focusable]');
+          if (nextRowFocusable) {
+            nextRowFocusable.focus({ preventScroll: true });
+            nextRowFocusable.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+            return;
+          }
+        }
+      }
+      const bottomBtns = [...curUploadBar.querySelectorAll('#upload-bar-btn-hide-left, #upload-bar-btn-toggle-max, #upload-bar-btn-stop-all, [data-clear-finished], #upload-bar-btn-hide-right')].filter(e => e.offsetParent && !e.disabled);
       if (bottomBtns.length && !bottomBtns.includes(cur)) {
         bottomBtns[0].focus({ preventScroll: true });
       }
