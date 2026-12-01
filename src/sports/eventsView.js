@@ -172,7 +172,7 @@ function renderList(main, data, ctx) {
   const events = data?.events || [];
   const errors = data?.errors || [];
   const errorsHtml = errors.length
-    ? `<div class="sports-errors">⚠️ Advertencia al leer: ${errors.map(e => esc(e.name)).join(', ')}</div>`
+    ? `<div class="sports-errors">${errors.map(e => `<div>⚠️ <strong>${esc(e.name)}</strong>${e.message ? `: ${esc(e.message)}` : ''}</div>`).join('')}</div>`
     : '';
 
   if (!events.length) {
