@@ -7,6 +7,10 @@ import { focusFirst } from './dpad.js';
 import { buildTitlesForExternalChannel, scanSingleExternalChannel, identifyTitlesInBulk } from './adminChannels.js';
 import { EXT_CHANNEL_TITLES_CACHE, clearExternalChannelCache, loadSeriesMovesAsync } from './externalTitlesCache.js';
 export { EXT_CHANNEL_TITLES_CACHE, clearExternalChannelCache } from './externalTitlesCache.js';
+import {
+  getExternalsState, clearExternalsState, forgetExternalChannel, externalRowKey,
+  trackExternalListScroll, restoreExternalListScroll, hasSavedListScroll,
+} from './externalsState.js';
 
 const kv = createKV();
 const EXT_KEY = 'external_sources_v1';
@@ -101,6 +105,7 @@ export async function removeExternalChannelFromLibrary(channelId, channelName, {
   clearExternalChannelCache(targetId);
   clearExternalChannelCache(rawId);
   clearExternalChannelCache(extId);
+  forgetExternalChannel(rawId);
 
   // 4. Sincronizar perfil
   if (sync?.saveProfile) {
@@ -121,6 +126,7 @@ export function renderExternalsView({
   libraryViews,
   showHome,
   app,
+  restoreState = false,
 }) {
   if (!app) app = document.getElementById('app');
   if (!app) return;
@@ -282,6 +288,9 @@ export function renderExternalsView({
   };
   document.addEventListener('click', removeBannerMenu);
 
+  // Abridores por canal, para poder restaurar el canal/ficha al volver a la pestaña
+  const openers = new Map();
+
   // Asignar eventos de click y menú contextual a cada banner
   app.querySelectorAll('.ext-channel-banner').forEach(banner => {
     const extId = banner.getAttribute('data-ext-id');
@@ -327,7 +336,7 @@ export function renderExternalsView({
       return titles;
     };
 
-    const openChannelGrid = async () => {
+    const openChannelGrid = async ({ restoreRow = null, restoreView = 'grid', restoreTitleId = null } = {}) => {
       removeBannerMenu();
       banner.style.opacity = '0.6';
       banner.style.pointerEvents = 'none';
@@ -345,6 +354,31 @@ export function renderExternalsView({
         banner.style.opacity = '1';
         banner.style.pointerEvents = '';
         if (originalBadge) originalBadge.textContent = originalBadgeText;
+      }
+
+      // Restaurar canal (con su búsqueda) o ficha guardados al volver a la pestaña Externo
+      if (restoreRow && libraryViews?.showGroupGrid) {
+        try {
+          if (Array.isArray(channelTitles) && channelTitles.length > 0) {
+            restoreRow.items = channelTitles;
+            restoreRow.gridItems = channelTitles;
+          }
+          const pool = restoreRow.gridItems || restoreRow.items || [];
+          const savedTitle = restoreTitleId != null ? pool.find(t => String(t.id) === String(restoreTitleId)) : null;
+          if (restoreView === 'detail' && savedTitle && libraryViews.showDetail) {
+            savedTitle._isExternalContext = true;
+            libraryViews.showDetail(tg, sync, profile, savedTitle, { fromGrid: restoreRow, savedSearch: restoreRow._savedSearch || '' });
+          } else {
+            libraryViews.showGroupGrid(tg, sync, profile, restoreRow, {
+              focusTitleId: savedTitle ? savedTitle.id : null,
+              initialSearch: restoreRow._savedSearch || '',
+            });
+          }
+          return;
+        } catch (restoreErr) {
+          console.warn('[externalsView] No se pudo restaurar el estado de Externo:', restoreErr);
+          clearExternalsState();
+        }
       }
 
       if (libraryViews?.showGroupGrid) {
@@ -376,7 +410,8 @@ export function renderExternalsView({
       }
     };
 
-    banner.addEventListener('click', openChannelGrid);
+    openers.set(externalRowKey({ id: extId }), openChannelGrid);
+    banner.addEventListener('click', () => openChannelGrid());
     banner.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -540,5 +575,30 @@ export function renderExternalsView({
     };
   });
 
-  focusFirst(app);
+  // Memoria de navegación: al volver desde otra pestaña, reabrir el canal/ficha/búsqueda;
+  // si no, restaurar scroll del listado y foco en el último canal visitado.
+  trackExternalListScroll();
+  const saved = getExternalsState(profile);
+  const savedKey = saved?.row ? externalRowKey(saved.row) : '';
+  if (restoreState && saved && saved.view !== 'list' && savedKey) {
+    const opener = openers.get(savedKey);
+    if (opener) {
+      opener({ restoreRow: saved.row, restoreView: saved.view, restoreTitleId: saved.titleId });
+      return;
+    }
+    clearExternalsState();
+  }
+  const lastBanner = savedKey
+    ? Array.from(app.querySelectorAll('.ext-channel-banner')).find(b => externalRowKey({ id: b.getAttribute('data-ext-id') }) === savedKey)
+    : null;
+  if (saved && hasSavedListScroll()) {
+    restoreExternalListScroll();
+    if (lastBanner) setTimeout(() => lastBanner.focus({ preventScroll: true }), 60);
+    else focusFirst(app);
+  } else if (lastBanner) {
+    lastBanner.focus();
+    lastBanner.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  } else {
+    focusFirst(app);
+  }
 }
