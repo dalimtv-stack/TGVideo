@@ -1,6 +1,7 @@
 // scripts/prepare-android.js
 // Configura automáticamente AndroidManifest.xml, banners 16:9, aceleración de hardware,
-// WebSettings, FileProvider, dependencias Media3 y plugins nativos (ExoPlayer y AppUpdater).
+// WebSettings, FileProvider, dependencias Media3 y plugins nativos
+// (ExoPlayer, AppUpdater y StreamSniffer).
 import fs from 'fs';
 import path from 'path';
 
@@ -8,34 +9,34 @@ const ANDROID_RES = path.resolve('android/app/src/main/res');
 const MANIFEST_PATH = path.resolve('android/app/src/main/AndroidManifest.xml');
 const BUILD_GRADLE_PATH = path.resolve('android/app/build.gradle');
 
+// Clases Java de plugins nativos (carpeta native/android/) que se copian y registran en MainActivity.
+const NATIVE_JAVA_FILES = [
+  'AppUpdaterPlugin.java',
+  'LocalStreamServer.java',
+  'ExoPlayerPlugin.java',
+  'StreamSnifferPlugin.java',
+];
+// Plugins Capacitor que deben registrarse con registerPlugin(...) en MainActivity.
+const REGISTERED_PLUGINS = ['AppUpdaterPlugin', 'ExoPlayerPlugin', 'StreamSnifferPlugin'];
+
 function ensureNativePlugins() {
   const javaDir = path.resolve('android/app/src/main/java/com/tgvideo/app');
   if (!fs.existsSync(javaDir)) {
     fs.mkdirSync(javaDir, { recursive: true });
   }
 
-  // 1. AppUpdaterPlugin.java
-  const updaterSrc = path.resolve('native/android/AppUpdaterPlugin.java');
-  if (fs.existsSync(updaterSrc)) {
-    fs.writeFileSync(path.join(javaDir, 'AppUpdaterPlugin.java'), fs.readFileSync(updaterSrc, 'utf-8'), 'utf-8');
-    console.log('[prepare-android] AppUpdaterPlugin.java inyectado con éxito.');
+  // 1-4. Clases Java nativas (AppUpdater, LocalStreamServer, ExoPlayer, StreamSniffer)
+  for (const file of NATIVE_JAVA_FILES) {
+    const src = path.resolve('native/android', file);
+    if (fs.existsSync(src)) {
+      fs.writeFileSync(path.join(javaDir, file), fs.readFileSync(src, 'utf-8'), 'utf-8');
+      console.log(`[prepare-android] ${file} inyectado con éxito.`);
+    } else {
+      console.warn(`[prepare-android] No se encontró native/android/${file}.`);
+    }
   }
 
-  // 2. LocalStreamServer.java
-  const serverSrc = path.resolve('native/android/LocalStreamServer.java');
-  if (fs.existsSync(serverSrc)) {
-    fs.writeFileSync(path.join(javaDir, 'LocalStreamServer.java'), fs.readFileSync(serverSrc, 'utf-8'), 'utf-8');
-    console.log('[prepare-android] LocalStreamServer.java inyectado con éxito.');
-  }
-
-  // 3. ExoPlayerPlugin.java
-  const exoSrc = path.resolve('native/android/ExoPlayerPlugin.java');
-  if (fs.existsSync(exoSrc)) {
-    fs.writeFileSync(path.join(javaDir, 'ExoPlayerPlugin.java'), fs.readFileSync(exoSrc, 'utf-8'), 'utf-8');
-    console.log('[prepare-android] ExoPlayerPlugin.java inyectado con éxito.');
-  }
-
-  // 4. Layout de ExoPlayer
+  // 5. Layout de ExoPlayer
   const layoutDir = path.join(ANDROID_RES, 'layout');
   if (!fs.existsSync(layoutDir)) {
     fs.mkdirSync(layoutDir, { recursive: true });
@@ -249,18 +250,23 @@ function configureMainActivity() {
 
   let content = fs.readFileSync(mainPath, 'utf-8');
 
-  // Registrar plugins en onCreate si aún no están registrados
-  if (!content.includes('AppUpdaterPlugin.class') || !content.includes('ExoPlayerPlugin.class')) {
-    if (content.includes('public class MainActivity extends BridgeActivity {')) {
+  // Registrar plugins (AppUpdater, ExoPlayer, StreamSniffer) antes de super.onCreate si aún no lo están
+  const missingPlugins = REGISTERED_PLUGINS.filter((p) => !content.includes(`${p}.class`));
+  if (missingPlugins.length > 0) {
+    const registerLines = missingPlugins.map((p) => `        registerPlugin(${p}.class);`).join('\n');
+    if (content.includes('super.onCreate(savedInstanceState);')) {
+      // MainActivity ya tiene onCreate (ejecuciones previas): se añaden solo los plugins que faltan
+      content = content.replace('super.onCreate(savedInstanceState);', `${registerLines}\n        super.onCreate(savedInstanceState);`);
+    } else if (content.includes('public class MainActivity extends BridgeActivity {')) {
       const onCreateReplacement = `public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(android.os.Bundle savedInstanceState) {
-        registerPlugin(AppUpdaterPlugin.class);
-        registerPlugin(ExoPlayerPlugin.class);
+${registerLines}
         super.onCreate(savedInstanceState);
     }`;
       content = content.replace('public class MainActivity extends BridgeActivity {', onCreateReplacement);
     }
+    console.log(`[prepare-android] Plugins registrados en MainActivity: ${missingPlugins.join(', ')}.`);
   }
 
   // WebSettings para reproducción de medios sin bloqueo, soporte óptimo de WebView y control de escala en Android TV
