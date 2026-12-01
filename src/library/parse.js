@@ -38,6 +38,27 @@ export function isVideoMessage(msg) {
   return VIDEO_EXT.test(fileName);
 }
 
+/**
+ * Normaliza un tipo de contenido ("Película", "movie", "tv", "serie", "collection"...) a 'movie' | 'tv' | null.
+ * Las colecciones/sagas cuentan como 'movie' porque sus archivos son películas.
+ */
+export function mediaKindFromValue(value) {
+  const t = String(value || '').trim().toLowerCase();
+  if (!t) return null;
+  if (/^(?:pel[ií]cula|pelicula|movie|film|colecci[oó]n|collection|saga|documental)s?$/.test(t)) return 'movie';
+  if (/^(?:serie|series|tv|show|tvshow|tv show)$/.test(t)) return 'tv';
+  return null;
+}
+
+/**
+ * Tipo identificado de un título a partir de sus metadatos (override manual, TMDB o caption).
+ * Devuelve 'movie' | 'tv' | null. Solo usa datos de identificación, nunca el nombre del archivo.
+ */
+export function identifiedMediaKind(meta) {
+  if (!meta || typeof meta !== 'object') return null;
+  return mediaKindFromValue(meta.type) || mediaKindFromValue(meta.media_type) || mediaKindFromValue(meta.mediaType) || null;
+}
+
 export function parseCaption(text = '') {
   const out = {};
   for (const line of String(text).split('\n')) {
@@ -62,6 +83,10 @@ export function parseCaption(text = '') {
     }
     else if (k === 'nombre de archivo' || k === 'nombre del archivo' || k === 'nombre archivo' || k === 'filename') out.fileName = v;
     else if (k === 'id tmdb' || k === 'tmdb id' || k === 'tmdb') out.tmdbId = v;
+    else if (k === 'tipo' || k === 'tipo tmdb' || k === 'type' || k === 'media type') {
+      const kind = mediaKindFromValue(v);
+      if (kind) out.mediaType = kind;
+    }
     else if (k === 'id imdb' || k === 'imdb id' || k === 'imdb') out.imdbId = v;
     else if (k === 'director') out.director = v;
     else if (k === 'guionista' || k === 'guion') out.writer = v;
@@ -111,6 +136,7 @@ export function buildStandardCaption({
   episode,
   episodeTitle,
   section,
+  mediaType = null,
   tmdbId,
   imdbId,
   director,
@@ -131,6 +157,9 @@ export function buildStandardCaption({
   const cleanEpTitle = String(episodeTitle || "").trim();
   if (cleanEpTitle && !isGenericEpisodeTitle(cleanEpTitle)) lines.push(`Título de episodio: ${cleanEpTitle}`);
   if (section) lines.push(`Sección: ${section}`);
+  const kind = mediaKindFromValue(mediaType);
+  if (kind === 'movie') lines.push('Tipo: Película');
+  else if (kind === 'tv') lines.push('Tipo: Serie');
   if (tmdbId) lines.push(`ID TMDB: ${tmdbId}`);
   if (imdbId) lines.push(`ID IMDB: ${imdbId}`);
   if (director) lines.push(`Director: ${director}`);

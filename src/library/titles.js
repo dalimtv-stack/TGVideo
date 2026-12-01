@@ -51,10 +51,14 @@ async function scanFiles(client, peer, ch, prevTop = 0) {
       let fileName = captionFileName || cleanMultiPartBaseName(rawFileName) || `video_${msg.id}`;
       const parsedFromName = parseEpisode(fileName);
       const parsedFromCaption = parseEpisode(rawCaption);
-      const captionHasEpisode = Number.isInteger(cap.season) && Number.isInteger(cap.episode);
-      const ep = captionHasEpisode
-        ? { season: cap.season, episode: cap.episode }
-        : ((parsedFromName?.season || parsedFromName?.episode) ? parsedFromName : parsedFromCaption);
+      // Si el caption dice explícitamente que es una película, nunca se trata como episodio
+      const isMovieByCaption = cap.mediaType === 'movie';
+      const captionHasEpisode = !isMovieByCaption && Number.isInteger(cap.season) && Number.isInteger(cap.episode);
+      const ep = isMovieByCaption
+        ? { season: null, episode: null }
+        : captionHasEpisode
+          ? { season: cap.season, episode: cap.episode }
+          : ((parsedFromName?.season || parsedFromName?.episode) ? parsedFromName : parsedFromCaption);
       const doc = msg.document || msg.media?.document;
       const durAttr = doc?.attributes?.find(a => a.className === "DocumentAttributeVideo");
       const finalSize = isMasterJson && cap.totalSize ? cap.totalSize : Number(doc?.size?.toString?.() || doc?.size || 0);
@@ -71,6 +75,7 @@ async function scanFiles(client, peer, ch, prevTop = 0) {
         label: prettyName(fileName), section: cap.section || null,
         synopsis: cap.synopsis || null,
         episodeTitle: (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : null),
+        mediaType: cap.mediaType || null,
         tmdbId: cap.tmdbId ? String(cap.tmdbId).trim() : null, imdbId: cap.imdbId ? String(cap.imdbId).trim() : null, rating: cap.rating ? Number(cap.rating) : null,
         director: cap.director || null,
         writer: cap.writer || null,
@@ -121,15 +126,19 @@ function sortFiles(files, tipo) {
 }
 
 function makeTitle({ id, ch, name, origen, seccion, files }) {
-  const hasSeriesFiles = files && files.some(f => (
+  const allMovieByCaption = Array.isArray(files) && files.length > 0 && files.every(f => f.mediaType === 'movie');
+  const allTvByCaption = Array.isArray(files) && files.length > 0 && files.every(f => f.mediaType === 'tv');
+  const hasSeriesFiles = !allMovieByCaption && (allTvByCaption || (files && files.some(f => f.mediaType !== 'movie' && (
     (Number(f.season) > 0 || Number(f.episode) > 0) ||
     f.captionEpisodeOverride ||
     parseEpisode(f.captionFileName || f.fileName || f.label)?.season > 0 ||
     parseEpisode(f.captionFileName || f.fileName || f.label)?.episode > 0
-  ));
+  ))));
   let tipo = ch.category === 'Películas' ? 'pelicula' : ch.category === 'Series' ? 'serie' : ch.category === 'Deportes' ? 'deporte' : ch.category === 'Música' ? 'musica' : 'serie';
   if (hasSeriesFiles) {
     tipo = 'serie';
+  } else if (allMovieByCaption && (tipo === 'serie' || tipo === 'pelicula')) {
+    tipo = 'pelicula';
   }
   sortFiles(files, tipo);
   const parsedName = extractTitleAndYear(name);
@@ -149,6 +158,7 @@ function makeTitle({ id, ch, name, origen, seccion, files }) {
     ageRating: firstWithMeta.ageRating || '',
     imdbId: firstWithMeta.imdbId || '',
     year: yearHint || '',
+    type: tipo === 'serie' ? 'tv' : (tipo === 'pelicula' ? 'movie' : undefined),
     fromCaption: true,
   } : null;
 
