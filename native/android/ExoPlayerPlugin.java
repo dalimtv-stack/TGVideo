@@ -12,6 +12,8 @@ import android.widget.FrameLayout;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
+import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.TrackSelectionOverride;
@@ -97,6 +99,7 @@ public class ExoPlayerPlugin extends Plugin {
     @PluginMethod
     public void play(PluginCall call) {
         String url = call.getString("url");
+        String mime = call.getString("mime", "");
         long resumeAtMs = (long) (call.getData().optDouble("resumeAt", 0.0) * 1000.0);
         playbackRequestedAt = System.currentTimeMillis();
 
@@ -107,7 +110,12 @@ public class ExoPlayerPlugin extends Plugin {
                 }
 
                 if (url != null) {
-                    MediaItem mediaItem = MediaItem.fromUri(Uri.parse(url));
+                    MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(Uri.parse(url));
+                    // Pista de tipo para directos HLS cuya URL no termina en .m3u8
+                    if (mime != null && mime.toLowerCase().contains("mpegurl")) {
+                        itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8);
+                    }
+                    MediaItem mediaItem = itemBuilder.build();
                     player.setMediaItem(mediaItem);
                     if (resumeAtMs > 0) {
                         player.setSeekParameters(SeekParameters.CLOSEST_SYNC);
@@ -211,6 +219,15 @@ public class ExoPlayerPlugin extends Plugin {
                 } else if (state == Player.STATE_ENDED) {
                     notifyListeners("onEnded", new JSObject());
                 }
+            }
+
+            @Override
+            public void onPlayerError(PlaybackException error) {
+                Log.e(TAG, "Error de reproducción", error);
+                JSObject ret = new JSObject();
+                ret.put("code", error.getErrorCodeName());
+                ret.put("message", error.getMessage() != null ? error.getMessage() : error.getErrorCodeName());
+                notifyListeners("onPlayerError", ret);
             }
 
             @Override
