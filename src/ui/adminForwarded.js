@@ -6,6 +6,7 @@ import { startUploadTask, updateUploadTask, finishUploadTask, failUploadTask, is
 import { showForwardModal, isGenericCategory } from './forwardModal.js';
 import { parseEpisode, parseCaption } from '../library/parse.js';
 import { seriesNameFromFile } from '../library/titles.js';
+import { getTelegramAccountType, setTelegramAccountType } from '../settings/account.js';
 
 function esc(value) {
   return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -305,7 +306,7 @@ function showRenameAndReupload(selected, byChannel, client) {
   const entries = selectedEntries(selected, byChannel);
   if (!entries.length) return;
   const overlay = document.createElement('div'); overlay.className = 'admin-modal-overlay';
-  overlay.innerHTML = `<div class="admin-modal-card"><h3>Renombrar y resubir</h3><p>Revisa el nombre final de cada archivo antes de enviarlo al mismo canal tgstorage.</p><div class="admin-reupload-name-list" style="max-height:45vh;overflow:auto">${entries.map((item, i) => `<label class="admin-field-group"><span>${esc(item.filename)} · ${formatBytes(item.size)}</span><input class="admin-input" data-focusable data-index="${i}" value="${esc(item.filename)}"></label>`).join('')}</div><label style="display:flex;gap:.5rem;align-items:center"><input type="checkbox" data-focusable id="admin-premium-check"> Soy usuario Premium (permite archivos de hasta 4 GB)</label><p id="admin-reupload-limit" style="color:#fbbf24"></p><div style="display:flex;justify-content:flex-end;gap:.75rem"><button class="btn-secondary" data-focusable id="reupload-cancel">Cancelar</button><button class="btn-primary" data-focusable id="reupload-confirm">Comenzar resubida</button></div></div>`;
+  overlay.innerHTML = `<div class="admin-modal-card"><h3>Renombrar y resubir</h3><p>Revisa el nombre final de cada archivo antes de enviarlo al mismo canal tgstorage.</p><div class="admin-reupload-name-list" style="max-height:45vh;overflow:auto">${entries.map((item, i) => `<label class="admin-field-group"><span>${esc(item.filename)} · ${formatBytes(item.size)}</span><input class="admin-input" data-focusable data-index="${i}" value="${esc(item.filename)}"></label>`).join('')}</div><label style="display:flex;gap:.5rem;align-items:center"><input type="checkbox" data-focusable id="admin-premium-check" ${getTelegramAccountType() === "premium" ? "checked" : ""}> Soy usuario Premium (permite archivos de hasta 4 GB)</label><p id="admin-reupload-limit" style="color:#fbbf24"></p><div style="display:flex;justify-content:flex-end;gap:.75rem"><button class="btn-secondary" data-focusable id="reupload-cancel">Cancelar</button><button class="btn-primary" data-focusable id="reupload-confirm">Comenzar resubida</button></div></div>`;
   document.body.appendChild(overlay);
   const prevFocus = document.activeElement;
   setTimeout(() => {
@@ -315,7 +316,12 @@ function showRenameAndReupload(selected, byChannel, client) {
   }, 50);
   const premium = overlay.querySelector('#admin-premium-check');
   const updateLimit = () => { const max = premium.checked ? 4 * 1024 ** 3 : 2 * 1024 ** 3; const excluded = entries.filter(x => x.size > max).length; overlay.querySelector('#admin-reupload-limit').textContent = excluded ? `${excluded} archivo(s) exceden el límite actual y se omitirán.` : 'Todos los archivos cumplen el límite.'; };
-  premium.addEventListener('change', updateLimit); updateLimit();
+  premium.addEventListener('change', () => {
+    const newType = premium.checked ? 'premium' : 'normal';
+    setTelegramAccountType(newType, typeof window !== 'undefined' ? window.sync : null);
+    updateLimit();
+  });
+  updateLimit();
   overlay.querySelector('#reupload-cancel').addEventListener('click', () => { overlay.remove(); prevFocus?.focus?.({ preventScroll: true }); });
   overlay.querySelector('#reupload-confirm').addEventListener('click', async () => {
     const maxBytes = premium.checked ? 4 * 1024 ** 3 : 2 * 1024 ** 3;

@@ -8,7 +8,8 @@ import { validateTvdbKey, clearTvdbCache } from '../metadata/tvdb.js';
 import { validateFanartKey } from '../metadata/fanart.js';
 import { loadProgress } from '../player/progress.js';
 import { getPosterCacheStats, optimizePosterCache, clearPosterCache, loadPoster } from '../metadata/posterCache.js';
-import { getDevicePosterSize, getDevicePosterQuality, setDevicePosterSettings, getTelegramAccountType, setTelegramAccountType } from '../settings/device.js';
+import { getDevicePosterSize, getDevicePosterQuality, setDevicePosterSettings } from '../settings/device.js';
+import { getTelegramAccountType, setTelegramAccountType, isTelegramPremium, detectTelegramAccountType } from '../settings/account.js';
 import { pruneOverrides, getOverridesSizeBytes } from '../metadata/overrides.js';
 import { patchRemoteProfile, saveDeviceEntry } from '../settings/profileSync.js';
 
@@ -357,6 +358,7 @@ export async function showProfileMenu({ profile, sync, onSwitch, onChanged, onGl
     <nav class="profile-menu">
       <button class="btn-ghost" data-focusable data-action="switch">Cambiar de perfil</button>
       <button class="btn-ghost" data-focusable data-action="profile">Ajustes de perfil</button>
+      <button class="btn-ghost" data-focusable data-action="account">Ajustes de cuenta</button>
       <button class="btn-ghost" data-focusable data-action="device">Ajustes de dispositivo</button>
       <button class="btn-ghost" data-focusable data-action="global">Ajustes globales</button>
       <button class="btn-ghost" data-focusable data-action="admin">Administrador</button>
@@ -366,6 +368,7 @@ export async function showProfileMenu({ profile, sync, onSwitch, onChanged, onGl
   `);
   overlay.querySelector('[data-action="switch"]').onclick = () => { close(); onSwitch(); };
   overlay.querySelector('[data-action="profile"]').onclick = () => { close(); profileSettings(profile, sync, onChanged); };
+  overlay.querySelector('[data-action="account"]').onclick = () => { close(); accountSettings(sync, onGlobalChanged); };
   overlay.querySelector('[data-action="device"]').onclick = () => { close(); deviceSettings(profile, sync, onChanged); };
   overlay.querySelector('[data-action="global"]').onclick = () => { close(); globalSettings(sync, onGlobalChanged, libraryTitles); };
   overlay.querySelector('[data-action="admin"]').onclick = () => { close(); onOpenAdmin?.(); };
@@ -577,13 +580,124 @@ function profileSettings(profile, sync, onChanged) {
   };
 }
 
+// Ajustes de cuenta: Configuración de la cuenta Telegram (Normal / Premium) compartida para todos los dispositivos y perfiles
+async function accountSettings(sync, onGlobalChanged) {
+  let detectedType = null;
+  let meInfo = null;
+  try {
+    const client = typeof window !== 'undefined' && window.tg?.getClient ? await window.tg.getClient() : null;
+    if (client && typeof client.getMe === 'function') {
+      meInfo = await client.getMe();
+      if (meInfo && typeof meInfo.premium === 'boolean') {
+        detectedType = meInfo.premium ? 'premium' : 'normal';
+      }
+    }
+  } catch (_) {}
+
+  const currentType = getTelegramAccountType();
+  const userName = meInfo ? (meInfo.firstName || meInfo.username || 'Usuario conectado') : '';
+  const detectedBadge = detectedType
+    ? `<div style="background:${detectedType === 'premium' ? 'rgba(168,85,247,0.15)' : 'rgba(56,189,248,0.12)'};border:1px solid ${detectedType === 'premium' ? 'rgba(168,85,247,0.35)' : 'rgba(56,189,248,0.25)'};color:${detectedType === 'premium' ? '#d8b4fe' : '#7dd3fc'};padding:0.65rem 0.95rem;border-radius:8px;font-size:0.86rem;margin-bottom:1rem;display:flex;align-items:center;gap:0.5rem;">
+         <span style="font-size:1.1rem;">${detectedType === 'premium' ? '⭐' : 'ℹ️'}</span>
+         <span>Sesión de Telegram${userName ? ` (${esc(userName)})` : ''}: <strong>${detectedType === 'premium' ? 'Cuenta Telegram Premium detectada' : 'Cuenta Normal'}</strong></span>
+       </div>`
+    : '';
+
+  const { overlay, close } = modal('Ajustes de cuenta', `
+    <form class="account-settings-form">
+      ${detectedBadge}
+
+      <fieldset class="settings-section">
+        <legend class="settings-legend">Cuenta Telegram (Subidas y Límites)</legend>
+        <p style="margin:0 0 0.8rem 0;font-size:0.85rem;color:rgba(255,255,255,0.7);line-height:1.4;">
+          El tipo de cuenta define el tamaño máximo por archivo. Esta configuración es de cuenta: se guarda para <strong>todos los dispositivos</strong> y la comparten <strong>todos los perfiles</strong>.
+        </p>
+
+        <div class="settings-radios">
+          <label class="settings-radio-label ${currentType === 'normal' ? 'is-checked' : ''}" data-focusable tabindex="0" role="radio" aria-checked="${currentType === 'normal'}">
+            <input type="radio" name="tgAccountType" value="normal" ${currentType === 'normal' ? 'checked' : ''}>
+            <div class="settings-radio-info">
+              <strong>⚡ Cuenta Normal (2 GB)</strong>
+              <small>Límite estándar de Telegram de 2 GB. Archivos mayores se dividen en partes de ~1.95 GB.</small>
+            </div>
+          </label>
+
+          <label class="settings-radio-label ${currentType === 'premium' ? 'is-checked' : ''}" data-focusable tabindex="0" role="radio" aria-checked="${currentType === 'premium'}">
+            <input type="radio" name="tgAccountType" value="premium" ${currentType === 'premium' ? 'checked' : ''}>
+            <div class="settings-radio-info">
+              <strong style="color:#d8b4fe;">⭐ Cuenta Telegram Premium (4 GB)</strong>
+              <small>Límite ampliado de 4 GB. Permite subir vídeos de hasta 4 GB en 1 solo archivo y fragmentos de ~3.85 GB.</small>
+            </div>
+          </label>
+        </div>
+      </fieldset>
+
+      <div class="settings-status" style="margin-top:0.5rem;min-height:1.2rem;font-size:0.86rem;color:#38bdf8;"></div>
+
+      <div class="settings-actions" style="margin-top:1rem;">
+        <button class="btn" data-focusable type="submit">Guardar para todos los dispositivos</button>
+      </div>
+    </form>
+  `, 'Configuración global vinculada a tu cuenta de Telegram');
+
+  overlay.querySelectorAll('.settings-radio-label').forEach(label => {
+    const radio = label.querySelector('input[type="radio"]');
+    const updateRadios = () => {
+      if (radio) {
+        radio.checked = true;
+        overlay.querySelectorAll('.settings-radio-label').forEach(l => {
+          const r = l.querySelector('input[type="radio"]');
+          const isCh = Boolean(r?.checked);
+          l.setAttribute('aria-checked', String(isCh));
+          l.classList.toggle('is-checked', isCh);
+        });
+      }
+    };
+    label.addEventListener('click', updateRadios);
+    label.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        updateRadios();
+      }
+    });
+  });
+
+  overlay.querySelector('form').onsubmit = async (e) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const submitBtn = form.querySelector('button[type="submit"]');
+    const statusEl = form.querySelector('.settings-status');
+    const chosenType = form.elements.tgAccountType?.value || 'normal';
+
+    if (submitBtn) submitBtn.disabled = true;
+    if (statusEl) statusEl.textContent = 'Guardando y sincronizando con tu cuenta de Telegram…';
+
+    try {
+      await setTelegramAccountType(chosenType, sync || (typeof window !== 'undefined' ? window.sync : null));
+      if (statusEl) {
+        statusEl.style.color = '#4ade80';
+        statusEl.textContent = `✓ Guardado: Cuenta ${chosenType === 'premium' ? 'Premium (4 GB)' : 'Normal (2 GB)'} activa para todos los dispositivos y perfiles.`;
+      }
+      setTimeout(() => {
+        close();
+        onGlobalChanged?.();
+      }, 700);
+    } catch (err) {
+      if (statusEl) {
+        statusEl.style.color = '#f87171';
+        statusEl.textContent = 'Error al sincronizar: ' + (err?.message || String(err));
+      }
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  };
+}
+
 // 2. Ajustes de dispositivo: Reproductor, salto y tamaño de interfaz
 function deviceSettings(profile, sync, onChanged) {
   const devSettings = getDeviceSettings(profile);
   const isAndroidApp = typeof window !== 'undefined' &&
     (window.Capacitor?.isNativePlatform?.() || window.Capacitor?.platform === 'android');
   const currentPlayer = (!isAndroidApp && devSettings.player === 'exoplayer') ? 'artplayer' : devSettings.player;
-  const currentAccountType = getTelegramAccountType();
   const currentSkip = devSettings.skipSeconds;
   const currentScale = devSettings.uiScale;
   const currentPixelZoomIdx = devSettings.pixelZoomIndex;
@@ -642,26 +756,7 @@ function deviceSettings(profile, sync, onChanged) {
             </div>
           </fieldset>
 
-          <fieldset class="settings-section">
-            <legend class="settings-legend">Cuenta Telegram (Subidas)</legend>
-            <div class="settings-radios">
-              <label class="settings-radio-label ${currentAccountType === "normal" ? "is-checked" : ""}" data-focusable tabindex="0" role="radio" aria-checked="${currentAccountType === "normal"}">
-                <input type="radio" name="tgAccountType" value="normal" ${currentAccountType === "normal" ? "checked" : ""}>
-                <div class="settings-radio-info">
-                  <strong>Cuenta Normal (2 GB)</strong>
-                  <small>Archivos mayores se dividen en partes de ~1.95 GB</small>
-                </div>
-              </label>
 
-              <label class="settings-radio-label ${currentAccountType === "premium" ? "is-checked" : ""}" data-focusable tabindex="0" role="radio" aria-checked="${currentAccountType === "premium"}">
-                <input type="radio" name="tgAccountType" value="premium" ${currentAccountType === "premium" ? "checked" : ""}>
-                <div class="settings-radio-info">
-                  <strong>Cuenta Premium ★ (4 GB)</strong>
-                  <small>Archivos mayores se dividen en partes de ~3.95 GB</small>
-                </div>
-              </label>
-            </div>
-          </fieldset>
 
           <fieldset class="settings-section">
             <legend class="settings-legend">Portadas en Caché (este dispositivo)</legend>
@@ -723,8 +818,6 @@ function deviceSettings(profile, sync, onChanged) {
       const posterSize = Number(form?.elements.posterSize?.value) || 480;
       const posterQuality = Number(form?.elements.posterQuality?.value) || 0.72;
       setDevicePosterSettings(posterSize, posterQuality);
-    const tgAccountType = form.elements.tgAccountType?.value || 'normal';
-    setTelegramAccountType(tgAccountType);
       await clearPosterCache();
       // Recargar las portadas visibles: se descargan de nuevo y se guardan convertidas
       const imgs = [...document.querySelectorAll('img[data-poster-url]')];

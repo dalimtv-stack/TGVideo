@@ -1,4 +1,6 @@
 import { isMultiPartFile, uploadMultiPartFile, renderMultiPartResumeBadge } from "../upload/multiPartUpload.js";
+import { promptTelegramAccountType, renderAccountSelectorInline } from "./telegramAccountModal.js";
+import { getTelegramAccountType, setTelegramAccountType, hasConfiguredTelegramAccountType } from "../settings/account.js";
 // src/ui/adminUpload.js
 // Módulo para configurar y realizar la subida de vídeos a canales ::tgstorage en segundo plano con barra inferior.
 import { Buffer } from 'buffer';
@@ -237,7 +239,7 @@ export function extractMessageId(sentMsg) {
   return null;
 }
 
-export async function renderUploadTab({ mainPanel, client, tg }) {
+export async function renderUploadTab({ mainPanel, client, tg, sync = null }) {
   mainPanel.innerHTML = `
     <div class="admin-panel-header">
       <div class="admin-panel-title">
@@ -264,10 +266,20 @@ export async function renderUploadTab({ mainPanel, client, tg }) {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
     try {
+      const activeSync = sync || (typeof window !== 'undefined' ? window.sync : null);
+      if (!hasConfiguredTelegramAccountType()) {
+        await promptTelegramAccountType({
+          client,
+          fileName: files[0]?.name || '',
+          fileSize: files[0]?.size || 0,
+          sync: activeSync,
+        });
+      }
+
       if (files.length === 1) {
-        await renderSingleFileUploadForm({ workspace, file: files[0], client, tg });
+        await renderSingleFileUploadForm({ workspace, file: files[0], client, tg, sync: activeSync });
       } else {
-        await renderMultiFileUploadForm({ workspace, files, client, tg });
+        await renderMultiFileUploadForm({ workspace, files, client, tg, sync: activeSync });
       }
     } catch (err) {
       console.error('[adminUpload] Error preparando formulario de subida:', err);
@@ -289,7 +301,7 @@ export async function renderUploadTab({ mainPanel, client, tg }) {
 }
 
 /** Formulario para un único archivo */
-async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
+async function renderSingleFileUploadForm({ workspace, file, client, tg, sync = null }) {
   const rawName = file.name;
   const epDetected = parseEpisode(rawName);
   const isEp = epDetected && (epDetected.episode > 0 || epDetected.season > 0);
@@ -301,13 +313,14 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
   const currentTmdbExtra = { director: '', writer: '', cast: '', imdbId: '', id: '' };
   workspace.innerHTML = `
     <div class="admin-upload-form">
-      <div style="background:rgba(56,189,248,0.1);padding:0.9rem 1.2rem;border-radius:8px;border:1px solid rgba(56,189,248,0.25);display:flex;align-items:center;justify-content:space-between;">
+      <div style="background:rgba(56,189,248,0.1);padding:0.9rem 1.2rem;border-radius:8px;border:1px solid rgba(56,189,248,0.25);display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;">
         <div>
           <strong style="color:#38bdf8;font-size:1.05rem;">${esc(file.name)}</strong>
-          <div style="color:#aaa;font-size:0.85rem;margin-top:0.2rem;">Tamaño: ${formatBytes(file.size)}${isMultiPartFile(file) ? ' · <span style="color:#38bdf8;font-weight:600;">⚡ Subida fragmentada multipart</span>' : ''}</div>
+          <div id="single-upload-size-info" style="color:#aaa;font-size:0.85rem;margin-top:0.2rem;">Tamaño: ${formatBytes(file.size)}${isMultiPartFile(file) ? ' · <span style="color:#38bdf8;font-weight:600;">⚡ Subida fragmentada multipart</span>' : ' · <span style="color:#4ade80;font-weight:600;">✅ Subida directa (1 archivo)</span>'}</div>
         </div>
         <button class="btn-secondary admin-btn-sm" data-focusable id="btn-change-file">Cambiar selección</button>
       </div>
+      <div id="single-upload-account-selector-container" style="margin-top:0.6rem;"></div>
       <div id="single-upload-multipart-resume-info" style="margin-top:0.6rem;display:none;"></div>
       <div class="admin-field-group">
         <label>Buscar e identificar en TMDB:</label>
@@ -441,6 +454,26 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
     const finalFilename = document.getElementById('meta-final-filename')?.value?.trim() || file.name;
     await renderMultiPartResumeBadge({ container, client, peer: targetPeer, finalFilename, fileSize: file.size });
   };
+  const updateAccountSelector = () => {
+    const acctContainer = document.getElementById('single-upload-account-selector-container');
+    const sizeInfoEl = document.getElementById('single-upload-size-info');
+    if (sizeInfoEl) {
+      sizeInfoEl.innerHTML = `Tamaño: ${formatBytes(file.size)}${isMultiPartFile(file) ? ' · <span style="color:#38bdf8;font-weight:600;">⚡ Subida fragmentada multipart</span>' : ' · <span style="color:#4ade80;font-weight:600;">✅ Subida directa (1 archivo)</span>'}`;
+    }
+    if (acctContainer) {
+      renderAccountSelectorInline({
+        container: acctContainer,
+        file,
+        sync: sync || (typeof window !== 'undefined' ? window.sync : null),
+        onChange: () => {
+          updateAccountSelector();
+          triggerResumeCheck().catch(() => {});
+        }
+      });
+    }
+  };
+  updateAccountSelector();
+
   await populateChannelSelect('upload-target-channel', client, isEp ? 'Series' : 'Películas');
   triggerResumeCheck().catch(() => {});
   document.getElementById('upload-tmdb-type')?.addEventListener('change', (e) => {
@@ -528,7 +561,7 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
 }
 
 /** Formulario para múltiples archivos (series / sagas) */
-async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
+async function renderMultiFileUploadForm({ workspace, files, client, tg, sync = null }) {
   const totalSize = files.reduce((acc, f) => acc + (f.size || 0), 0);
   const firstParsed = extractTitleAndYear(files[0].name);
   const cleanName = firstParsed.title || cleanSearchName(files[0].name);
@@ -540,13 +573,14 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
   const commonSeason = detectedSeason;
   workspace.innerHTML = `
     <div class="admin-upload-form">
-      <div style="background:rgba(56,189,248,0.1);padding:0.9rem 1.2rem;border-radius:8px;border:1px solid rgba(56,189,248,0.25);display:flex;align-items:center;justify-content:space-between;">
+      <div style="background:rgba(56,189,248,0.1);padding:0.9rem 1.2rem;border-radius:8px;border:1px solid rgba(56,189,248,0.25);display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;">
         <div>
           <strong style="color:#38bdf8;font-size:1.05rem;">${files.length} archivos seleccionados</strong>
           <div style="color:#aaa;font-size:0.85rem;margin-top:0.2rem;">Tamaño total: ${formatBytes(totalSize)}</div>
         </div>
         <button class="btn-secondary admin-btn-sm" data-focusable id="btn-change-file">Cambiar selección</button>
       </div>
+      <div id="multi-upload-account-selector-container" style="margin-top:0.6rem;"></div>
       <div class="admin-field-group">
         <label>Buscar serie o título en TMDB para todos los archivos:</label>
         <div style="display:flex;gap:0.6rem;">
@@ -639,6 +673,21 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
       secInput.value = details.name;
     }
   }, client);
+  const updateMultiAccountSelector = () => {
+    const acctContainer = document.getElementById('multi-upload-account-selector-container');
+    if (acctContainer) {
+      renderAccountSelectorInline({
+        container: acctContainer,
+        file: null,
+        sync: sync || (typeof window !== 'undefined' ? window.sync : null),
+        onChange: () => {
+          updateMultiAccountSelector();
+        }
+      });
+    }
+  };
+  updateMultiAccountSelector();
+
   await populateChannelSelect('upload-target-channel', client, 'Series');
   document.getElementById('btn-start-multi-upload')?.addEventListener('click', async () => {
     const targetSelect = document.getElementById('upload-target-channel');
