@@ -1,6 +1,6 @@
 // src/sports/livePlayer.js
 // Reproductor de directos por URL (HLS .m3u8, vídeo directo o reproductor web embebido) para la sección Eventos.
-// APK: ExoPlayer nativo (Media3 + HLS). Web: <video> con hls.js. Embebidos: <iframe> con controles OSD.
+// APK: ExoPlayer nativo (Media3 + HLS). Web: <video> con hls.js. Embebidos: <iframe> con controles OSD y navegación D-Pad.
 import { registerPlayerController, unregisterPlayerController } from '../ui/dpad.js';
 import { keepScreenOn } from '../player/wakeLock.js';
 
@@ -47,7 +47,11 @@ export async function playLiveUrl({ url, mime = '', title = 'Directo', subtitle 
             <div class="live-player-title">${esc(title)}</div>
             ${subtitle ? `<div class="live-player-subtitle">${esc(subtitle)}</div>` : ''}
           </div>
-          <span class="live-player-badge">● EN DIRECTO</span>
+          ${isIframe ? `
+            <button class="player-osd-action-btn" id="pl-btn-reload" data-focusable title="Recargar reproductor web">↻ Recargar</button>
+            <button class="player-osd-action-btn" id="pl-btn-ext" data-focusable title="Abrir en navegador externo">↗ Navegador</button>
+          ` : ''}
+          <span class="live-player-badge ${isIframe ? 'is-web' : ''}">${isIframe ? '● REPRODUCTOR WEB' : '● EN DIRECTO'}</span>
         </div>
         <div class="live-player-status" id="live-status">Conectando…</div>
       </div>
@@ -63,7 +67,10 @@ export async function playLiveUrl({ url, mime = '', title = 'Directo', subtitle 
   const showOsd = () => {
     osd?.classList.remove('is-hidden');
     clearTimeout(osdTimer);
-    osdTimer = setTimeout(() => { if (started && isPlaying) osd?.classList.add('is-hidden'); }, 4000);
+    osdTimer = setTimeout(() => {
+      // Ocultar OSD tras 4 segundos para dejar el reproductor limpio y sin estorbos
+      if (started) osd?.classList.add('is-hidden');
+    }, 4000);
   };
 
   if (useExo) {
@@ -121,17 +128,49 @@ export async function playLiveUrl({ url, mime = '', title = 'Directo', subtitle 
     showOsd();
   };
 
-  registerPlayerController({
-    close,
-    onPlayPause: togglePlay,
-    onSelect: togglePlay,
-    onUp: showOsd,
-    onDown: showOsd,
-    onLeft: showOsd,
-    onRight: showOsd,
-    onForward: showOsd,
-    onRewind: showOsd,
-  });
+  if (isIframe) {
+    // Para reproductores web integrados en iframe:
+    // Registramos solo `close` para que la tecla Volver del mando o teclado siempre cierre
+    // el reproductor y regrese al listado de eventos en TGVideo sin atrapar las flechas o el botón OK.
+    registerPlayerController({
+      close,
+    });
+
+    const reloadBtn = mount.querySelector('#pl-btn-reload');
+    if (reloadBtn) {
+      reloadBtn.onclick = (e) => {
+        e.stopPropagation();
+        const ifr = mount.querySelector('#live-iframe');
+        if (ifr) {
+          setStatus('Recargando reproductor…');
+          ifr.src = url;
+        }
+      };
+    }
+
+    const extBtn = mount.querySelector('#pl-btn-ext');
+    if (extBtn) {
+      extBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (typeof window !== 'undefined') {
+          window.open(url, '_blank', 'noopener,noreferrer');
+        }
+      };
+    }
+  } else {
+    registerPlayerController({
+      close,
+      onPlayPause: togglePlay,
+      onSelect: togglePlay,
+      onUp: showOsd,
+      onDown: showOsd,
+      onLeft: showOsd,
+      onRight: showOsd,
+      onForward: showOsd,
+      onRewind: showOsd,
+    });
+  }
+
   mount.querySelector('#pl-btn-back').onclick = close;
   mount.addEventListener('pointermove', showOsd, { passive: true });
 
@@ -156,16 +195,18 @@ export async function playLiveUrl({ url, mime = '', title = 'Directo', subtitle 
       ifr.addEventListener('load', () => {
         isPlaying = true;
         markStarted();
+        try { ifr.focus(); } catch (_) {}
       });
-      // Fallback si el origen del iframe no dispara el evento 'load' o tarda
+      // Fallback si el origen del iframe no dispara el evento 'load' o tarda en cargar assets
       setTimeout(() => {
         if (!started && !closed) {
           isPlaying = true;
           markStarted();
+          try { ifr.focus(); } catch (_) {}
         }
-      }, 3000);
+      }, 2500);
     }
-    setStatus('Cargando reproductor web…');
+    setStatus('Cargando reproductor web integrado…');
     return close;
   }
 
