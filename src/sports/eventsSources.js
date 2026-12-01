@@ -104,143 +104,174 @@ export function getCachedEvents() {
   return memoryCache;
 }
 
+const COPIED_REFS_KEY = 'tgvideo_events_copied_refs_v1';
+const COPIED_REFS_KEEP_DAYS = 3;
+const DIALOG_SCAN_TIMEOUT_MS = 25000;
+
+let cachedStorageEntity = null;
+
+function wait(ms) {
+  return new Promise(r => setTimeout(r, ms));
+}
+
+function withTimeout(promise, ms, label) {
+  let t;
+  return Promise.race([
+    promise.finally(() => clearTimeout(t)),
+    new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${label}: tiempo de espera agotado`)), ms); }),
+  ]);
+}
+
+function cleanHash(h) {
+  const s = h != null ? String(h) : '';
+  return s && s !== 'undefined' && s !== 'null' ? s : '0';
+}
+
 async function resolvePeer(tg, client, src) {
   if (!src) throw new Error('Fuente no especificada');
+  if (src.entity) {
+    try { return await client.getInputEntity(src.entity); } catch (_) {}
+  }
   const rawId = String(src.id).split('_top_')[0];
   const cleanId = rawId.replace(/^-100/, '').replace(/^-/, '');
-  const hash = src.accessHash || src.hash || '0';
-  if (hash && hash !== '0' && tg?.peerOf) {
+  const hash = cleanHash(src.accessHash || src.hash);
+  if (hash !== '0' && tg?.peerOf) {
     try {
       const p = tg.peerOf({ id: cleanId, accessHash: hash, isGroup: src.isGroup });
       if (p) return p;
     } catch (_) {}
   }
-  try {
-    return await client.getInputEntity(rawId);
-  } catch (_) {}
-  try {
-    return await client.getInputEntity(`-100${cleanId}`);
-  } catch (_) {}
+  // IDs numéricos: GramJS solo los resuelve desde su caché de entidades si se pasan como número
+  // (como texto los interpreta como teléfono/usuario y falla).
+  for (const candidate of [`-100${cleanId}`, rawId, cleanId]) {
+    const n = Number(candidate);
+    if (!Number.isFinite(n) || !Number.isSafeInteger(n)) continue;
+    try { return await client.getInputEntity(n); } catch (_) {}
+  }
   if (tg?.peerOf) return tg.peerOf({ id: cleanId, accessHash: hash, isGroup: src.isGroup });
   throw new Error('No se pudo resolver la entidad en Telegram');
 }
 
+function storageFromEntity(entity, fallbackTitle) {
+  return {
+    id: String(entity.id),
+    hash: cleanHash(entity.accessHash),
+    title: entity.title || fallbackTitle || EVENTS_STORAGE_CHANNEL_TITLE,
+    isChannel: entity.className === 'Channel',
+    isGroup: entity.className === 'Chat' || Boolean(entity.megagroup),
+  };
+}
+
+async function rememberStorage(entity) {
+  cachedStorageEntity = entity;
+  cachedStorageChannel = storageFromEntity(entity);
+  await kv.set(STORAGE_CHANNEL_KEY, cachedStorageChannel).catch(() => {});
+  return cachedStorageChannel;
+}
+
+/** Comprueba que el canal guardado sigue existiendo y es accesible. */
+async function validateStoredChannel(tg, client, stored) {
+  try {
+    const peer = await resolvePeer(tg, client, stored);
+    const entity = await withTimeout(client.getEntity(peer), 8000, 'Comprobando canal de eventos');
+    if (entity && (entity.title === EVENTS_STORAGE_CHANNEL_TITLE || !entity.title)) return entity;
+  } catch (e) {
+    console.warn('[eventos] El canal de eventos guardado ya no es válido, se buscará de nuevo:', e?.message || e);
+  }
+  return null;
+}
+
+/** Recorre TODOS los diálogos (principales y archivados) buscando el canal por título. */
+async function scanDialogsForStorage(client) {
+  let scannedOk = false;
+  let found = null;
+  for (const archived of [false, true]) {
+    try {
+      const dialogs = await withTimeout(
+        client.getDialogs(archived ? { archived: true } : {}),
+        DIALOG_SCAN_TIMEOUT_MS,
+        archived ? 'Diálogos archivados' : 'Diálogos',
+      );
+      scannedOk = true;
+      for (const d of (dialogs || [])) {
+        const entity = d?.entity;
+        if (!entity || (entity.className !== 'Channel' && entity.className !== 'Chat')) continue;
+        if ((entity.title || d.title) !== EVENTS_STORAGE_CHANNEL_TITLE) continue;
+        if (entity.left || entity.deactivated) continue;
+        // Si hay varios, se queda con el más antiguo (el original, con los eventos manuales)
+        if (!found || Number(entity.date || 0) < Number(found.date || 0)) found = entity;
+      }
+      if (found) return { found, scannedOk };
+    } catch (e) {
+      console.warn('[eventos] Error recorriendo diálogos', archived ? '(archivados)' : '', e?.message || e);
+    }
+  }
+  return { found, scannedOk };
+}
+
 /**
  * Busca o crea el canal propio "Eventos::Deportes::tgstorage" para almacenamiento unificado.
+ * Solo crea un canal nuevo si se ha podido recorrer la lista completa de chats y no existe,
+ * para no acabar con canales duplicados cuando Telegram responde lento.
  */
 export async function findOrCreateEventsStorageChannel(tg, client) {
-  if (cachedStorageChannel?.id && cachedStorageChannel?.hash && cachedStorageChannel.hash !== 'undefined') {
-    return cachedStorageChannel;
-  }
-  try {
-    const stored = await kv.get(STORAGE_CHANNEL_KEY).catch(() => null);
-    if (stored?.id && stored?.hash && stored.hash !== 'undefined' && stored.hash !== 'null') {
-      cachedStorageChannel = stored;
-      return cachedStorageChannel;
-    }
-  } catch (_) {}
+  if (cachedStorageChannel?.id && cachedStorageEntity) return cachedStorageChannel;
+  if (!client) return cachedStorageChannel;
 
-  if (!client) return null;
-
-  // 1. Buscar en diálogos activos
-  try {
-    const dialogs = await Promise.race([
-      client.getDialogs({ limit: 120 }),
-      new Promise(r => setTimeout(() => r([]), 4500)),
-    ]);
-    for (const d of (dialogs || [])) {
-      const entity = d.entity;
-      if (
-        (entity?.className === 'Channel' || entity?.className === 'Chat' || d.isChannel || d.isGroup) &&
-        (entity?.title === EVENTS_STORAGE_CHANNEL_TITLE || d.title === EVENTS_STORAGE_CHANNEL_TITLE)
-      ) {
-        cachedStorageChannel = {
-          id: String(entity.id || d.id),
-          hash: (entity?.accessHash && String(entity.accessHash) !== 'undefined') ? String(entity.accessHash) : '0',
-          title: entity?.title || d.title || EVENTS_STORAGE_CHANNEL_TITLE,
-          isChannel: true,
-        };
-        await kv.set(STORAGE_CHANNEL_KEY, cachedStorageChannel).catch(() => {});
-        return cachedStorageChannel;
-      }
-    }
-  } catch (e) {
-    console.warn('[eventos] Error buscando canal en dialogs', e);
+  const stored = cachedStorageChannel || await kv.get(STORAGE_CHANNEL_KEY).catch(() => null);
+  if (stored?.id) {
+    const entity = await validateStoredChannel(tg, client, stored);
+    if (entity) return rememberStorage(entity);
   }
 
-  // 2. Buscar en archivados
-  try {
-    const archived = await Promise.race([
-      client.getDialogs({ archived: true, limit: 120 }),
-      new Promise(r => setTimeout(() => r([]), 4000)),
-    ]);
-    for (const d of (archived || [])) {
-      const entity = d.entity;
-      if (
-        (entity?.className === 'Channel' || entity?.className === 'Chat' || d.isChannel || d.isGroup) &&
-        (entity?.title === EVENTS_STORAGE_CHANNEL_TITLE || d.title === EVENTS_STORAGE_CHANNEL_TITLE)
-      ) {
-        cachedStorageChannel = {
-          id: String(entity.id || d.id),
-          hash: (entity?.accessHash && String(entity.accessHash) !== 'undefined') ? String(entity.accessHash) : '0',
-          title: entity?.title || d.title || EVENTS_STORAGE_CHANNEL_TITLE,
-          isChannel: true,
-        };
-        await kv.set(STORAGE_CHANNEL_KEY, cachedStorageChannel).catch(() => {});
-        return cachedStorageChannel;
-      }
-    }
-  } catch (e) {
-    console.warn('[eventos] Error buscando canal en archivados', e);
+  const { found, scannedOk } = await scanDialogsForStorage(client);
+  if (found) return rememberStorage(found);
+
+  if (!scannedOk) {
+    throw new Error(`No se pudo comprobar si existe ${EVENTS_STORAGE_CHANNEL_TITLE} (Telegram no respondió). Pulsa ↻ para reintentar.`);
   }
 
-  // 3. Buscar mediante contacts.Search
-  try {
-    const searchRes = await Promise.race([
-      client.invoke(new Api.contacts.Search({ q: EVENTS_STORAGE_CHANNEL_TITLE, limit: 10 })),
-      new Promise(r => setTimeout(() => r({ chats: [] }), 3500)),
-    ]);
-    const found = (searchRes?.chats || []).find(c => c.title === EVENTS_STORAGE_CHANNEL_TITLE);
-    if (found) {
-      cachedStorageChannel = {
-        id: String(found.id),
-        hash: (found.accessHash && String(found.accessHash) !== 'undefined') ? String(found.accessHash) : '0',
-        title: found.title,
-        isChannel: true,
-      };
-      await kv.set(STORAGE_CHANNEL_KEY, cachedStorageChannel).catch(() => {});
-      return cachedStorageChannel;
-    }
-  } catch (e) {
-    console.warn('[eventos] Búsqueda de canal de eventos falló', e);
-  }
+  const res = await client.invoke(
+    new Api.channels.CreateChannel({
+      title: EVENTS_STORAGE_CHANNEL_TITLE,
+      about: 'Canal de almacenamiento centralizado de eventos deportivos de TGVideo (no eliminar)',
+      broadcast: true,
+      megagroup: false,
+    })
+  );
+  const chat = res?.chats?.[0];
+  if (!chat) throw new Error(`No se pudo crear el canal ${EVENTS_STORAGE_CHANNEL_TITLE}`);
+  return rememberStorage(chat);
+}
 
-  // 4. Crear el canal privado si no existe
-  try {
-    const res = await client.invoke(
-      new Api.channels.CreateChannel({
-        title: EVENTS_STORAGE_CHANNEL_TITLE,
-        about: 'Canal de almacenamiento centralizado de eventos deportivos de TGVideo (no eliminar)',
-        broadcast: true,
-        megagroup: false,
-      })
-    );
-    const chat = res?.chats?.[0];
-    if (chat) {
-      cachedStorageChannel = {
-        id: String(chat.id),
-        hash: (chat.accessHash && String(chat.accessHash) !== 'undefined') ? String(chat.accessHash) : '0',
-        title: chat.title || EVENTS_STORAGE_CHANNEL_TITLE,
-        isChannel: true,
-      };
-      await kv.set(STORAGE_CHANNEL_KEY, cachedStorageChannel).catch(() => {});
-      return cachedStorageChannel;
+/** Registro local de mensajes ya copiados (segunda barrera contra duplicados). */
+async function loadCopiedRefs() {
+  const data = await kv.get(COPIED_REFS_KEY).catch(() => null);
+  const minAt = Date.now() - COPIED_REFS_KEEP_DAYS * 86400000;
+  const map = new Map();
+  if (data && typeof data === 'object') {
+    for (const [ref, at] of Object.entries(data)) {
+      if (Number(at) >= minAt) map.set(ref, Number(at));
     }
-  } catch (err) {
-    console.error('[eventos] Error creando canal Eventos::Deportes::tgstorage:', err);
   }
+  return map;
+}
 
-  return cachedStorageChannel;
+async function saveCopiedRefs(map) {
+  await kv.set(COPIED_REFS_KEY, Object.fromEntries(map)).catch(() => {});
+}
+
+async function sendWithFloodRetry(client, peer, payload) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await client.sendMessage(peer, payload);
+    } catch (err) {
+      const secs = Number(err?.seconds || (String(err?.message || '').match(/FLOOD_WAIT_(\d+)/) || [])[1] || 0);
+      if (secs && secs <= 60 && attempt < 2) { await wait((secs + 1) * 1000); continue; }
+      throw err;
+    }
+  }
+  return null;
 }
 
 function sortEvents(list) {
@@ -298,8 +329,8 @@ export async function addManualEventToStorage(tg, text) {
   const storage = await findOrCreateEventsStorageChannel(tg, client);
   if (!storage) throw new Error(`No se pudo acceder al canal ${EVENTS_STORAGE_CHANNEL_TITLE}`);
 
-  const peer = await resolvePeer(tg, client, storage);
-  const sent = await client.sendMessage(peer, {
+  const peer = cachedStorageEntity ? await client.getInputEntity(cachedStorageEntity) : await resolvePeer(tg, client, storage);
+  const sent = await sendWithFloodRetry(client, peer, {
     message: clean,
     linkPreview: false,
   });
@@ -310,9 +341,11 @@ export async function addManualEventToStorage(tg, text) {
 
 /**
  * Sincroniza y lee los eventos del día:
- * 1. Lee Eventos::Deportes::tgstorage (eventos manuales y copias previas con tag #tgsrc_).
- * 2. Lee las fuentes configuradas y copia los nuevos mensajes hacia Eventos::Deportes::tgstorage sin duplicados.
- * 3. Une y deduplica todos los eventos para la vista.
+ * 1. Lee Eventos::Deportes::tgstorage (eventos manuales y copias previas con etiqueta #tgsrc_).
+ * 2. Lee las fuentes configuradas y copia UNA sola vez cada mensaje con eventos hacia
+ *    Eventos::Deportes::tgstorage (se comprueba la etiqueta en el canal y un registro local).
+ * 3. Muestra los eventos de hoy que hay en Eventos::Deportes::tgstorage (aunque no haya fuentes).
+ * Si no se puede copiar, los eventos de las fuentes se muestran igualmente y se avisa del motivo.
  */
 export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
   const cached = getCachedEvents();
@@ -322,67 +355,59 @@ export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
   if (!client) throw new Error('Cliente de Telegram no disponible');
   const sources = await loadEventSources();
   const range = getEffectiveDateRange();
+  const total = sources.length + 1;
 
   const allEvents = [];
   const errors = [];
   const copiedRefs = new Set();
-  const existingFingerprints = new Set();
+  const localRefs = await loadCopiedRefs();
+  for (const ref of localRefs.keys()) copiedRefs.add(ref);
+  let copiedCount = 0;
+  let copyFailures = 0;
+  let lastCopyError = '';
 
-  onProgress?.({ index: 0, total: sources.length + 1, name: 'Canal central Eventos::Deportes::tgstorage' });
+  onProgress?.({ index: 0, total, name: EVENTS_STORAGE_CHANNEL_TITLE });
 
-  // 1. Obtener o crear canal de almacenamiento centralizado
+  // 1. Canal central
   let storage = null;
   let storagePeer = null;
   try {
     storage = await findOrCreateEventsStorageChannel(tg, client);
-    if (storage) {
-      storagePeer = await resolvePeer(tg, client, storage);
-    }
+    if (storage) storagePeer = cachedStorageEntity ? await client.getInputEntity(cachedStorageEntity) : await resolvePeer(tg, client, storage);
   } catch (e) {
     console.warn('[eventos] No se pudo inicializar canal central:', e);
+    errors.push({ name: EVENTS_STORAGE_CHANNEL_TITLE, message: e?.message || String(e) });
   }
 
-  // 2. Leer mensajes existentes en Eventos::Deportes::tgstorage
+  // 2. Leer Eventos::Deportes::tgstorage (manuales + copias)
   if (storagePeer) {
     try {
-      const opts = { limit: MAX_STORAGE_SCAN_MESSAGES };
-      for await (const msg of client.iterMessages(storagePeer, opts)) {
+      for await (const msg of client.iterMessages(storagePeer, { limit: MAX_STORAGE_SCAN_MESSAGES })) {
         if (!msg) continue;
         const msgDate = Number(msg.date || 0);
-        // En storage permitimos mensajes del día o de últimas horas
-        if (msgDate < range.startSec && !range.isTest) break;
+        if (msgDate < range.startSec) break;
         if (msgDate > range.endSec) continue;
 
         const rawText = expandMessageText(msg);
-        if (!rawText || !/https?:\/\//i.test(rawText)) continue;
+        if (!rawText) continue;
 
-        // ¿Es un mensaje copiado de otra fuente?
+        // Registrar SIEMPRE la etiqueta (aunque este trozo no tenga enlaces) para no duplicar
         const refMatch = rawText.match(/#tgsrc_([a-zA-Z0-9_\-]+)/i);
-        const isCopied = Boolean(refMatch);
-        let srcTag = refMatch ? refMatch[1] : null;
+        const srcTag = refMatch ? refMatch[1].replace(/_p\d+$/, '') : null;
         if (srcTag) copiedRefs.add(srcTag);
-
-        // También registrar si fue reenviado directamente
         if (msg.fwdFrom) {
-          const fwdPeerId = msg.fwdFrom.channelId || msg.fwdFrom.fromId;
+          const fwdPeerId = msg.fwdFrom.fromId?.channelId || msg.fwdFrom.channelId;
           const fwdMsgId = msg.fwdFrom.channelPost || msg.fwdFrom.savedFromMsgId;
-          if (fwdPeerId && fwdMsgId) copiedRefs.add(`${fwdPeerId}_${fwdMsgId}`);
+          if (fwdPeerId && fwdMsgId) copiedRefs.add(`fwd_${fwdPeerId}_${fwdMsgId}`);
         }
+        if (!/https?:\/\//i.test(rawText)) continue;
 
-        let sourceName = 'Manual';
-        const titleMatch = rawText.match(/^[🏟️🏆📌]\s*([^\r\n]+)/m);
-        if (titleMatch) {
-          sourceName = titleMatch[1].trim();
-        } else if (isCopied) {
-          sourceName = 'Eventos (copiado)';
-        } else {
-          sourceName = 'Manual (tgstorage)';
-        }
+        const isCopied = Boolean(srcTag);
+        const header = rawText.match(/^🏟️?\s*([^\r\n]+)/m);
+        const sourceName = isCopied ? (header ? header[1].trim() : 'Eventos (copiado)') : 'Manual (tgstorage)';
+        const textForParse = rawText.replace(/#tgsrc_[a-zA-Z0-9_\-]+/gi, '');
 
-        const events = parseEventsFromText(rawText);
-        for (const ev of events) {
-          const fp = eventFingerprint(ev);
-          existingFingerprints.add(fp);
+        for (const ev of parseEventsFromText(textForParse)) {
           allEvents.push({
             ...ev,
             sourceKey: isCopied ? `storage_copied_${srcTag}` : `storage_manual_${msg.id}`,
@@ -398,15 +423,13 @@ export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
     }
   }
 
-  // 3. Escanear fuentes configuradas y copiar mensajes nuevos al canal central
+  // 3. Fuentes configuradas: copiar lo nuevo una sola vez
   let idx = 0;
   for (const src of sources) {
     idx++;
-    if (src.title === EVENTS_STORAGE_CHANNEL_TITLE || (storage && String(src.id) === String(storage.id))) {
-      continue;
-    }
+    if (storage && String(src.id).replace(/^-100/, '') === String(storage.id).replace(/^-100/, '')) continue;
     const name = src.topicTitle ? `${src.title} · ${src.topicTitle}` : src.title;
-    onProgress?.({ index: idx, total: sources.length, name });
+    onProgress?.({ index: idx, total, name });
 
     try {
       const peer = await resolvePeer(tg, client, src);
@@ -419,47 +442,53 @@ export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
         if (msgDate < range.startSec) break;
         if (msgDate > range.endSec) continue;
 
-        const refTag = `${sourceKey(src)}_${msg.id}`;
-        // Si ya está copiado en storage, saltar
-        if (copiedRefs.has(refTag)) continue;
-
         const text = expandMessageText(msg);
         if (!text || !/https?:\/\//i.test(text)) continue;
-
         const events = parseEventsFromText(text);
         if (!events.length) continue;
 
-        // Comprobar si todos los eventos del mensaje ya están en la agenda por huella
-        const hasNewEvent = events.some(ev => !existingFingerprints.has(eventFingerprint(ev)));
+        const refTag = `${sourceKey(src)}_${msg.id}`;
+        const alreadyCopied = copiedRefs.has(refTag);
 
-        // Si tenemos acceso de escritura al canal de almacenamiento central, copiarlo
-        if (storagePeer) {
-          try {
-            const cleanSourceHeader = `🏟️ ${name}`;
-            const copyContent = `${cleanSourceHeader}\n\n${text}\n\n#tgsrc_${refTag}`;
-            const chunks = chunkText(copyContent, 3900);
-            for (const chunk of chunks) {
-              await client.sendMessage(storagePeer, {
-                message: chunk,
-                linkPreview: false,
-              });
-              await new Promise(r => setTimeout(r, 220));
+        if (!alreadyCopied) {
+          let copied = false;
+          if (storagePeer) {
+            try {
+              const chunks = chunkText(`🏟️ ${name}\n\n${text}`, 3800);
+              for (let i = 0; i < chunks.length; i++) {
+                const tag = chunks.length > 1 ? `#tgsrc_${refTag}_p${i + 1}` : `#tgsrc_${refTag}`;
+                await sendWithFloodRetry(client, storagePeer, { message: `${chunks[i]}\n\n${tag}`, linkPreview: false });
+                await wait(250);
+              }
+              copied = true;
+              copiedCount++;
+              copiedRefs.add(refTag);
+              localRefs.set(refTag, Date.now());
+            } catch (copyErr) {
+              copyFailures++;
+              lastCopyError = copyErr?.errorMessage || copyErr?.message || String(copyErr);
+              console.warn('[eventos] No se pudo copiar mensaje a storage:', copyErr);
             }
-            copiedRefs.add(refTag);
-          } catch (copyErr) {
-            console.warn('[eventos] No se pudo copiar mensaje a storage:', copyErr);
+          }
+          // Si no se pudo copiar, se muestran igualmente desde la fuente
+          if (!copied) {
+            for (const ev of events) {
+              allEvents.push({ ...ev, sourceKey: sourceKey(src), sourceTitle: name, messageId: msg.id });
+            }
+            continue;
           }
         }
 
-        // Agregar los eventos a la lista
-        for (const ev of events) {
-          existingFingerprints.add(eventFingerprint(ev));
-          allEvents.push({
-            ...ev,
-            sourceKey: sourceKey(src),
-            sourceTitle: name,
-            messageId: msg.id,
-          });
+        // Ya está (o acaba de quedar) en tgstorage: si se leyó del canal ya está en la lista;
+        // si se acaba de copiar, se añade ahora para no tener que releer el canal.
+        if (!alreadyCopied) {
+          for (const ev of events) {
+            allEvents.push({ ...ev, sourceKey: `storage_copied_${refTag}`, sourceTitle: name, messageId: msg.id });
+          }
+        } else if (!storagePeer) {
+          for (const ev of events) {
+            allEvents.push({ ...ev, sourceKey: sourceKey(src), sourceTitle: name, messageId: msg.id });
+          }
         }
       }
     } catch (err) {
@@ -468,11 +497,20 @@ export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
     }
   }
 
+  if (copiedCount) await saveCopiedRefs(localRefs);
+  if (copyFailures) {
+    errors.push({
+      name: `Copia a ${EVENTS_STORAGE_CHANNEL_TITLE}`,
+      message: `${copyFailures} mensaje(s) no se pudieron copiar: ${lastCopyError}`,
+    });
+  }
+
   memoryCache = {
     dayKey: range.key,
     at: Date.now(),
     events: sortEvents(mergeDuplicates(allEvents)),
     errors,
+    copiedCount,
     storageChannel: storage,
   };
   return memoryCache;
