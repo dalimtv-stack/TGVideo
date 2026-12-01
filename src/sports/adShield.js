@@ -1,0 +1,185 @@
+// src/sports/adShield.js
+// "Modo limpio" para webs de retransmisión cargadas en el reproductor web de Eventos.
+// Descarga el HTML de la web, quita scripts e iframes de publicidad conocidos y le inyecta un
+// limpiador que, ya dentro de la página, elimina capas flotantes (anuncios con "X" por encima
+// del reproductor), popups y redirecciones. El resultado se carga en un <iframe srcdoc> aislado
+// (sandbox sin allow-same-origin ni allow-popups ni allow-top-navigation).
+//
+// Límite técnico: si el reproductor real está dentro de OTRO iframe de un tercer dominio, su
+// interior no se puede tocar desde aquí; por eso, cuando la web solo envuelve a un reproductor
+// embebido, se carga directamente ese reproductor (también limpio) en lugar de la web completa.
+
+/** Dominios de publicidad, rastreo y popunders habituales en webs de directos. */
+export const AD_HOST_PATTERNS = [
+  'doubleclick', 'googlesyndication', 'googleadservices', 'adservice.google', 'googletagmanager',
+  'google-analytics', 'adsystem', 'adnxs', 'taboola', 'outbrain', 'popads', 'popcash', 'propellerads',
+  'propu.sh', 'onclickads', 'onclkds', 'adsterra', 'exoclick', 'juicyads', 'trafficjunky', 'hilltopads',
+  'adcash', 'clickadu', 'mgid', 'revcontent', 'yllix', 'a-ads', 'coinzilla', 'bidvertiser', 'adf.ly',
+  'shorte.st', 'ouo.io', 'histats', 'clicksgear', 'popmyads', 'richpush', 'pushame', 'monetag',
+  'highperformanceformat', 'profitablecpmrate', 'effectivecpmgate', 'displayvertising', 'realsrv',
+  'adskeeper', 'acint.net', 'ad-maven', 'admaven', 'betteradsystem', 'galaksion', 'pushnami',
+  'imasdk.googleapis', 'amazon-adsystem', 'criteo', 'pubmatic', 'rubiconproject', 'openx',
+  'scorecardresearch', 'quantserve', 'hotjar', 'yandex.ru/metrika', 'mc.yandex', 'facebook.net',
+  'disqus', 'addthis', 'sharethis', 'cloudfront.net/ads', '/ads/', '/ad.js', 'adblock', 'disable-devtool',
+  'devtools-detector',
+];
+
+export function isAdUrl(url) {
+  const s = String(url || '').toLowerCase();
+  if (!s) return false;
+  return AD_HOST_PATTERNS.some(p => s.includes(p));
+}
+
+/** Puntuación de un iframe como "reproductor" (mayor = más probable). Negativo = descartar. */
+export function scorePlayerIframe(url, attrs = '') {
+  const s = String(url || '').toLowerCase();
+  if (!s || s.startsWith('about:') || s.startsWith('javascript:')) return -100;
+  if (isAdUrl(s)) return -100;
+  const a = String(attrs || '').toLowerCase();
+  let score = 0;
+  if (/embed|player|play|live|directo|stream|video|tv|canal|channel|watch|evento|m3u8|hls|cast/.test(s)) score += 5;
+  if (/youtube|twitch|dailymotion|vimeo|facebook\.com\/plugins\/video|kick\.com/.test(s)) score += 4;
+  if (/allowfullscreen|allow=["'][^"']*(fullscreen|autoplay)/.test(a)) score += 4;
+  if (/chat|comment|banner|cookie|consent|recaptcha|captcha|login|share|social|widget|newsletter/.test(s)) score -= 6;
+  const w = a.match(/width=["']?(\d+)/); const h = a.match(/height=["']?(\d+)/);
+  if ((w && Number(w[1]) > 0 && Number(w[1]) < 120) || (h && Number(h[1]) > 0 && Number(h[1]) < 90)) score -= 8;
+  if (/display\s*:\s*none|visibility\s*:\s*hidden/.test(a)) score -= 8;
+  return score;
+}
+
+/** Script que se ejecuta dentro de la página limpia, ANTES que cualquier script de la web. */
+const CLEANER_SCRIPT = String.raw`
+(function(){
+  try {
+    var noop = function(){ return null; };
+    window.open = noop;
+    try { Object.defineProperty(window, 'open', { value: noop, writable: false }); } catch(e){}
+    // Almacenamiento simulado: el origen aislado no tiene localStorage/cookies y algunos reproductores fallan sin ellos
+    var mem = function(){ var d = {}; return { getItem:function(k){ return Object.prototype.hasOwnProperty.call(d,k) ? d[k] : null; }, setItem:function(k,v){ d[k]=String(v); }, removeItem:function(k){ delete d[k]; }, clear:function(){ d={}; }, key:function(i){ return Object.keys(d)[i] || null; }, get length(){ return Object.keys(d).length; } }; };
+    ['localStorage','sessionStorage'].forEach(function(n){ try { window[n].getItem('x'); } catch(e){ try { Object.defineProperty(window, n, { value: mem() }); } catch(_){} } });
+    try { document.cookie; } catch(e){ var jar=''; try { Object.defineProperty(document, 'cookie', { get:function(){ return jar; }, set:function(v){ jar = (jar ? jar + '; ' : '') + String(v).split(';')[0]; } }); } catch(_){} }
+    window.alert = function(){}; window.confirm = function(){ return false; }; window.print = function(){};
+  } catch(e){}
+
+  var AD = ${JSON.stringify(AD_HOST_PATTERNS)};
+  function isAd(u){ u = String(u || '').toLowerCase(); if (!u) return false; for (var i=0;i<AD.length;i++){ if (u.indexOf(AD[i]) !== -1) return true; } return false; }
+
+  // Bloquear inserción de scripts/iframes de publicidad añadidos dinámicamente
+  try {
+    var origAppend = Node.prototype.appendChild, origInsert = Node.prototype.insertBefore;
+    var blocked = function(n){ try { return n && n.tagName && /^(SCRIPT|IFRAME)$/.test(n.tagName) && isAd(n.src || n.getAttribute('src')); } catch(e){ return false; } };
+    Node.prototype.appendChild = function(n){ if (blocked(n)) return n; return origAppend.call(this, n); };
+    Node.prototype.insertBefore = function(n, r){ if (blocked(n)) return n; return origInsert.call(this, n, r); };
+  } catch(e){}
+
+  // Clics "trampa" sobre enlaces que abren publicidad
+  document.addEventListener('click', function(ev){
+    var a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+    if (a && (a.target === '_blank' || isAd(a.href))) { ev.preventDefault(); ev.stopImmediatePropagation(); }
+  }, true);
+
+  function hasPlayer(el){
+    try { return !!(el.matches('video,iframe,object,embed') || el.querySelector('video, iframe:not([src*="ads"]), object, embed, [class*="jwplayer"], [class*="video-js"], [id*="player"], [class*="player"], [class*="clappr"], [class*="plyr"]')); } catch(e){ return false; }
+  }
+  function isOverlay(el){
+    if (!el || el === document.body || el === document.documentElement) return false;
+    var cs; try { cs = getComputedStyle(el); } catch(e){ return false; }
+    if (cs.position !== 'fixed' && cs.position !== 'sticky' && cs.position !== 'absolute') return false;
+    var z = parseInt(cs.zIndex, 10) || 0;
+    var r = el.getBoundingClientRect();
+    if (r.width < 40 || r.height < 30) return false;
+    var vw = window.innerWidth || 1, vh = window.innerHeight || 1;
+    var cover = (Math.min(r.width, vw) * Math.min(r.height, vh)) / (vw * vh);
+    var txt = (el.innerText || '').slice(0, 400).toLowerCase();
+    var closeLike = /(^|\s)(x|×|✕|✖|cerrar|close|skip|saltar|omitir)(\s|$)/.test(txt) || !!el.querySelector('[class*="close"],[id*="close"],[aria-label*="lose"],[aria-label*="errar"]');
+    var adLike = /anuncio|publicidad|advert|sponsor|patrocin|casino|apuesta|bet|bono|download|descarga|vpn|adblock/.test(txt) || /(^|[-_\s])(ad|ads|adv|banner|popup|pop|modal|overlay|interstitial|sticky|promo)([-_\s]|$)/i.test(String(el.className) + ' ' + el.id);
+    if (cs.position === 'absolute' && !(adLike || (closeLike && z >= 100))) return false;
+    if (hasPlayer(el)) return false;
+    try { if (el.closest('[class*="player"],[id*="player"],[class*="jw-"],[class*="vjs"],[class*="video-js"],[class*="plyr"],[class*="clappr"]') && !/anuncio|publicidad|advert|casino|apuesta|sponsor/.test(txt)) return false; } catch(e){}
+    return (z >= 10 && (cover > 0.25 || adLike || closeLike)) || (cs.position === 'fixed' && (adLike || closeLike));
+  }
+  function sweep(root){
+    try {
+      (root || document).querySelectorAll('script[src], iframe[src], img[src], a[href]').forEach(function(n){
+        var u = n.src || n.href; if (!isAd(u)) return;
+        if (n.tagName === 'A') { if (!hasPlayer(n)) n.remove(); } else n.remove();
+      });
+      document.querySelectorAll('body *').forEach(function(el){ if (isOverlay(el)) el.remove(); });
+      ['html','body'].forEach(function(t){ var e = document.querySelector(t); if (e) { e.style.setProperty('overflow','auto','important'); } });
+    } catch(e){}
+  }
+  var pending = false;
+  try {
+    new MutationObserver(function(){ if (pending) return; pending = true; setTimeout(function(){ pending = false; sweep(); }, 120); })
+      .observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['style','class'] });
+  } catch(e){}
+  document.addEventListener('DOMContentLoaded', function(){ sweep(); });
+  window.addEventListener('load', function(){ sweep(); setTimeout(sweep, 1500); setTimeout(sweep, 4000); });
+  setInterval(sweep, 3000);
+})();
+`;
+
+const CLEAN_CSS = `
+[class*="adsbygoogle"],ins.adsbygoogle,[id^="google_ads"],[id*="taboola"],[class*="taboola"],[id*="outbrain"],
+[class*="cookie-banner"],[id*="cookie-banner"],[class*="cookie-consent"],[id*="cookie-consent"],[class*="cc-window"],
+[class*="cookie-notice"],[id*="cookie-notice"],[class*="gdpr"],[id*="gdpr"]{display:none!important}
+html,body{background:#000!important}
+`;
+
+function escAttr(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+/** Devuelve el HTML limpio listo para usar en <iframe srcdoc>. */
+export function buildCleanDocument(html, pageUrl) {
+  let doc = String(html || '');
+
+  // 1. Quitar scripts externos y iframes de publicidad conocidos
+  doc = doc.replace(/<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>\s*<\/script>/gi, (m, src) => (isAdUrl(src) ? '' : m));
+  doc = doc.replace(/<iframe\b[^>]*\bsrc=["']([^"']+)["'][^>]*>[\s\S]*?<\/iframe>/gi, (m, src) => (isAdUrl(src) ? '' : m));
+  // 2. Quitar scripts en línea de redes publicitarias (popunders, adsbygoogle, etc.)
+  doc = doc.replace(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi, (m, body) => (
+    /adsbygoogle|popunder|popads|propeller|exoclick|adsterra|juicyads|onclick(?:ads|a)|monetag|disable-devtool|devtools/i.test(body) ? '' : m
+  ));
+  // 3. Quitar meta refresh (redirecciones) y CSP de la web (impediría nuestro limpiador)
+  doc = doc.replace(/<meta[^>]+http-equiv=["']?(refresh|content-security-policy)["']?[^>]*>/gi, '');
+  // 4. Quitar <base> propio para usar el nuestro
+  doc = doc.replace(/<base\b[^>]*>/gi, '');
+
+  const inject = `<base href="${escAttr(pageUrl)}"><meta name="referrer" content="no-referrer-when-downgrade"><style>${CLEAN_CSS}</style><script>${CLEANER_SCRIPT}</script>`;
+  if (/<head\b[^>]*>/i.test(doc)) return doc.replace(/<head\b[^>]*>/i, (h) => h + inject);
+  if (/<html\b[^>]*>/i.test(doc)) return doc.replace(/<html\b[^>]*>/i, (h) => `${h}<head>${inject}</head>`);
+  return `<!doctype html><html><head>${inject}</head><body>${doc}</body></html>`;
+}
+
+/**
+ * Prepara la versión limpia de una web.
+ * - Si la página solo envuelve a un reproductor embebido de otro dominio (un único iframe con
+ *   pinta de reproductor), se usa directamente ese reproductor como página a limpiar.
+ * Devuelve { srcdoc, pageUrl } o null si no se pudo descargar la web.
+ */
+export async function prepareCleanPage(url, fetchHtml) {
+  if (!url || typeof fetchHtml !== 'function') return null;
+  let pageUrl = url;
+  let html = await fetchHtml(url).catch(() => '');
+  if (!html) return null;
+
+  const hasOwnPlayer = /<video\b|jwplayer|clappr|video-js|videojs|plyr|hls\.js|hls\.min\.js|flowplayer|shaka/i.test(html);
+  if (!hasOwnPlayer) {
+    const candidates = [];
+    const re = /<iframe\b([^>]*)\bsrc=["']([^"']+)["']([^>]*)>/gi;
+    let m;
+    while ((m = re.exec(html))) {
+      let abs = '';
+      try { abs = new URL(m[2].replace(/&amp;/g, '&'), url).href; } catch (_) { continue; }
+      const score = scorePlayerIframe(abs, `${m[1]} ${m[3]}`);
+      if (score > 0) candidates.push({ url: abs, score });
+    }
+    candidates.sort((a, b) => b.score - a.score);
+    if (candidates[0] && candidates[0].score >= 5) {
+      const inner = await fetchHtml(candidates[0].url).catch(() => '');
+      if (inner) { pageUrl = candidates[0].url; html = inner; }
+    }
+  }
+  return { srcdoc: buildCleanDocument(html, pageUrl), pageUrl };
+}
