@@ -101,3 +101,7 @@ body.exoplayer-active .live-player { background: transparent; }
 .live-player-subtitle { color: #cbd5e1; font-size: .9rem; }
 .live-player-badge { color: #fff; background: #dc2626; font-weight: 800; font-size: .78rem; padding: .3rem .7rem; border-radius: 9999px; letter-spacing: .5px; }
 .live-player-status { align-self: center; margin-bottom: 45vh; color: #fff; font-size: 1.05rem; background: rgba(0,0,0,.55); padding: .6rem 1.1rem; border-radius: 10px; }
+
+.live-player-iframe { width: 100%; height: 100%; border: 0; background: #000; }
+.sports-link-item.is-web { border-color: rgba(56,189,248,.25); }
+.sports-link-item.is-web-scan:hover, .sports-link-item.is-web-scan:focus { background: rgba(56,189,248,.28) !important; border-color: #38bdf8 !important; }
