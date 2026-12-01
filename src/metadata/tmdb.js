@@ -946,6 +946,16 @@ export async function enrichTitle(title, { signal } = {}) {
   const cacheKey = `tmdb_v2:${type}:${directId || `${query.toLowerCase()}:${year || ""}`}`;
   const cached = await kv.get(cacheKey).catch(() => null);
   if (cached && (cached.poster || cached.tmdbEnriched)) {
+    if (cached.id && !cached.poster && getTmdbKey()) {
+      try {
+        const full = await fetchTmdbFullDetails(type, cached.id, signal);
+        if (full?.poster) {
+          cached.poster = full.poster;
+          if (full.backdrop && !cached.backdrop) cached.backdrop = full.backdrop;
+          await kv.set(cacheKey, cached).catch(() => {});
+        }
+      } catch (_) {}
+    }
     if (type === "movie" && cached.id && cached.collection === undefined && getTmdbKey()) {
       try {
         const full = await fetchTmdbFullDetails("movie", cached.id, signal);
