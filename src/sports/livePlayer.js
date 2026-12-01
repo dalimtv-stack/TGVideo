@@ -485,7 +485,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       }
       if (closed || seq !== loadSeq) return;
       if (!prepared?.srcdoc) {
-        setStatus('No se pudo limpiar esta web; se muestra la original.');
+        setStatus('Esta web no admite la limpieza fuerte; se muestra la original.');
         setTimeout(() => setStatus(''), 3500);
         loadOriginal();
         return;

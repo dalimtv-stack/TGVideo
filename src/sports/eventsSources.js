@@ -169,12 +169,25 @@ async function rememberStorage(entity) {
   return cachedStorageChannel;
 }
 
-/** Comprueba que el canal guardado sigue existiendo y es accesible. */
+/**
+ * ¿Sirve este chat como canal de eventos? Debe llamarse igual, seguir siendo miembro
+ * (si has salido de él, Telegram lo sigue devolviendo pero con left=true) y poder publicar.
+ */
+function isUsableStorage(entity) {
+  if (!entity || (entity.className !== 'Channel' && entity.className !== 'Chat')) return false;
+  if (entity.title !== EVENTS_STORAGE_CHANNEL_TITLE) return false;
+  if (entity.left || entity.deactivated || entity.kicked || entity.migratedTo) return false;
+  if (entity.className === 'Channel' && entity.broadcast && !entity.creator && !entity.adminRights?.postMessages) return false;
+  return true;
+}
+
+/** Comprueba que el canal guardado sigue existiendo, eres miembro y puedes publicar. */
 async function validateStoredChannel(tg, client, stored) {
   try {
     const peer = await resolvePeer(tg, client, stored);
     const entity = await withTimeout(client.getEntity(peer), 8000, 'Comprobando canal de eventos');
-    if (entity && (entity.title === EVENTS_STORAGE_CHANNEL_TITLE || !entity.title)) return entity;
+    if (isUsableStorage(entity)) return entity;
+    console.warn('[eventos] El canal de eventos guardado no se puede usar (has salido de él o no puedes publicar); se buscará otro.');
   } catch (e) {
     console.warn('[eventos] El canal de eventos guardado ya no es válido, se buscará de nuevo:', e?.message || e);
   }
@@ -195,9 +208,7 @@ async function scanDialogsForStorage(client) {
       scannedOk = true;
       for (const d of (dialogs || [])) {
         const entity = d?.entity;
-        if (!entity || (entity.className !== 'Channel' && entity.className !== 'Chat')) continue;
-        if ((entity.title || d.title) !== EVENTS_STORAGE_CHANNEL_TITLE) continue;
-        if (entity.left || entity.deactivated) continue;
+        if (!isUsableStorage(entity)) continue;
         // Si hay varios, se queda con el más antiguo (el original, con los eventos manuales)
         if (!found || Number(entity.date || 0) < Number(found.date || 0)) found = entity;
       }
@@ -222,6 +233,9 @@ export async function findOrCreateEventsStorageChannel(tg, client) {
   if (stored?.id) {
     const entity = await validateStoredChannel(tg, client, stored);
     if (entity) return rememberStorage(entity);
+    cachedStorageChannel = null;
+    cachedStorageEntity = null;
+    await kv.set(STORAGE_CHANNEL_KEY, null).catch(() => {});
   }
 
   const { found, scannedOk } = await scanDialogsForStorage(client);
@@ -361,7 +375,6 @@ export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
   const errors = [];
   const copiedRefs = new Set();
   const localRefs = await loadCopiedRefs();
-  for (const ref of localRefs.keys()) copiedRefs.add(ref);
   let copiedCount = 0;
   let copyFailures = 0;
   let lastCopyError = '';
@@ -377,6 +390,15 @@ export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
   } catch (e) {
     console.warn('[eventos] No se pudo inicializar canal central:', e);
     errors.push({ name: EVENTS_STORAGE_CHANNEL_TITLE, message: e?.message || String(e) });
+  }
+
+  // El registro local va ligado al canal concreto: si el canal cambia (p. ej. saliste del antiguo
+  // y se ha creado uno nuevo), lo copiado al antiguo no impide copiarlo al nuevo.
+  const localPrefix = storage ? `${String(storage.id)}|` : null;
+  if (localPrefix) {
+    for (const ref of localRefs.keys()) {
+      if (ref.startsWith(localPrefix)) copiedRefs.add(ref.slice(localPrefix.length));
+    }
   }
 
   // 2. Leer Eventos::Deportes::tgstorage (manuales + copias)
@@ -463,7 +485,7 @@ export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
               copied = true;
               copiedCount++;
               copiedRefs.add(refTag);
-              localRefs.set(refTag, Date.now());
+              if (localPrefix) localRefs.set(localPrefix + refTag, Date.now());
             } catch (copyErr) {
               copyFailures++;
               lastCopyError = copyErr?.errorMessage || copyErr?.message || String(copyErr);

@@ -163,6 +163,10 @@ export async function prepareCleanPage(url, fetchHtml) {
   let pageUrl = url;
   let html = await fetchHtml(url).catch(() => '');
   if (!html) return null;
+  // Webs montadas como aplicación JS (Nuxt/Next/React/Vue/Angular): reescritas en un iframe
+  // aislado su router ve "about:srcdoc" y sus llamadas a la API fallan por CORS, así que la página
+  // se rompe. Para estas webs no se aplica la limpieza fuerte (se cargará la original).
+  if (isSpaPage(html)) return null;
 
   const hasOwnPlayer = /<video\b|jwplayer|clappr|video-js|videojs|plyr|hls\.js|hls\.min\.js|flowplayer|shaka/i.test(html);
   if (!hasOwnPlayer) {
@@ -207,4 +211,9 @@ export async function findPlayerEmbedUrl(url, fetchHtml) {
   }
   candidates.sort((a, b) => b.score - a.score);
   return candidates[0]?.url || null;
+}
+
+/** ¿La web es una aplicación JS de una sola página que no sobrevive a la limpieza fuerte? */
+export function isSpaPage(html) {
+  return /window\.__NUXT__|__NEXT_DATA__|data-n-head|data-reactroot|ng-version=|window\.__INITIAL_STATE__|id=["']__nuxt["']|id=["']__next["']/i.test(String(html || ''));
 }
