@@ -106,8 +106,11 @@ function sniffPhase({ url, title, subtitle, mount }) {
  * - onError(message): fallo al arrancar o durante la reproducción (permite probar otro enlace).
  * Devuelve una función close().
  */
-export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = false, title = 'Directo', subtitle = '', mount, onClose, onError }) {
+export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = false, title = 'Directo', subtitle = '', mount, onClose, onError, pageUrl = '' }) {
   if (!mount) mount = document.getElementById('app');
+  // pageUrl: la web original del evento. `url` puede ser ya el reproductor embebido que se extrajo de ella;
+  // "Web original" y "Limpieza fuerte" deben cargar SIEMPRE la web original, no el embed.
+  const webUrl = pageUrl && /^https?:\/\//i.test(pageUrl) ? pageUrl : url;
   const isIframe = mime === 'iframe' || mime === 'text/html';
   const ExoPlayerPlugin = window.Capacitor?.Plugins?.ExoPlayerPlugin;
   const useExo = !isIframe && isNativeAndroid() && Boolean(ExoPlayerPlugin);
@@ -115,7 +118,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
   // Webs de retransmisión en el APK: extraer primero la señal real (sin web visible, sin anuncios)
   let sniffFailed = false;
   if (isIframe && !skipSniff && isNativeAndroid() && ExoPlayerPlugin && isSnifferAvailable()) {
-    const result = await sniffPhase({ url, title, subtitle, mount });
+    const result = await sniffPhase({ url: webUrl, title, subtitle, mount });
     if (result.status === 'closed') {
       mount.innerHTML = '';
       onClose?.();
@@ -191,6 +194,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
             ${subtitle ? `<div class="live-player-subtitle">${esc(subtitle)}</div>` : ''}
           </div>
           ${isIframe && !isTrustedEmbed(url) ? '<button type="button" class="player-osd-action-btn" id="pl-btn-clean" data-focusable title="Cambiar modo: solo reproductor / web original / limpieza fuerte">🎯 Solo reproductor</button>' : ''}
+          ${isIframe && !isNativeAndroid() ? '<button type="button" class="player-osd-action-btn" id="pl-btn-external" data-focusable title="Abrir la web en una pestaña nueva del navegador">↗ Abrir en navegador</button>' : ''}
           <span class="live-player-badge ${isIframe ? 'is-web' : ''}" id="live-badge">${isIframe ? '● REPRODUCTOR WEB' : '● EN DIRECTO'}</span>
         </div>
         <div class="live-player-status" id="live-status">Conectando…</div>
@@ -464,7 +468,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
         try {
           const top = topBar ? Math.ceil(topBar.getBoundingClientRect().bottom) : 0;
           removeLoaded = await openCleanViewer({
-            url,
+            url: webUrl,
             top,
             mode,
             onLoaded: () => { isPlaying = true; markStarted(); },
@@ -500,6 +504,8 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
     }
 
     const SAFE_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-presentation';
+    // Modo pedido por el usuario. Se mantiene aunque una web no admita ese modo y se muestre otra cosa,
+    // para que el botón siga rotando player → original → strong → player (antes se quedaba en "original").
     let currentMode = 'original';
     let loadSeq = 0;
 
@@ -509,23 +515,56 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       if (badge) badge.textContent = WEB_MODE_BADGE[mode];
     };
 
+    // Cambiar src y sandbox de un iframe ya cargado no siempre navega en Safari/iOS:
+    // se sustituye el iframe por uno nuevo en cada cambio de modo.
+    const freshIframe = (sandbox) => {
+      const old = mount.querySelector('#live-iframe');
+      if (!old) return null;
+      const nf = document.createElement('iframe');
+      nf.className = old.className;
+      nf.id = 'live-iframe';
+      nf.setAttribute('sandbox', sandbox);
+      nf.setAttribute('allow', 'autoplay; fullscreen; encrypted-media; picture-in-picture');
+      nf.setAttribute('allowfullscreen', '');
+      nf.setAttribute('playsinline', '');
+      nf.setAttribute('webkit-playsinline', '');
+      nf.setAttribute('referrerpolicy', 'no-referrer-when-downgrade');
+      nf.tabIndex = -1;
+      nf.addEventListener('load', () => {
+        if (!nf.getAttribute('src') && !nf.hasAttribute('srcdoc')) return;
+        isPlaying = true;
+        markStarted();
+      });
+      try { old.src = 'about:blank'; } catch (_) {}
+      old.replaceWith(nf);
+      return nf;
+    };
+
     const loadSrc = (src, mode) => {
-      if (!ifr || closed) return;
-      ifr.removeAttribute('srcdoc');
-      ifr.setAttribute('sandbox', SAFE_SANDBOX);
-      ifr.src = src;
+      if (closed) return;
+      const nf = freshIframe(SAFE_SANDBOX);
+      if (!nf) return;
+      nf.src = src;
       showMode(mode);
     };
 
-    const loadOriginal = () => loadSrc(url, 'original');
+    const loadOriginal = (mode = 'original') => loadSrc(webUrl, mode);
 
     const loadPlayerOnly = async () => {
       const seq = ++loadSeq;
+      showMode('player');
+      // Si ya nos han pasado el reproductor embebido (extraído de la web), se usa directamente
+      if (webUrl !== url) {
+        loadSrc(url, 'player');
+        setStatus('Cargando solo el reproductor…');
+        setTimeout(() => setStatus(''), 3000);
+        return;
+      }
       setStatus('Buscando el reproductor de la web…');
       let embed = null;
       try {
         embed = await Promise.race([
-          findPlayerEmbedUrl(url, (u) => fetchPageHtml(u)),
+          findPlayerEmbedUrl(webUrl, (u) => fetchPageHtml(u)),
           new Promise((resolve) => setTimeout(() => resolve(null), 9000)),
         ]);
       } catch (_) {}
@@ -533,21 +572,22 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       if (embed) {
         loadSrc(embed, 'player');
         setStatus('Cargando solo el reproductor…');
+        setTimeout(() => setStatus(''), 3000);
       } else {
-        // La web tiene su propio reproductor: se carga entera (con popups bloqueados)
-        loadSrc(url, 'player');
-        setStatus('Esta web tiene el reproductor integrado; se carga completa sin ventanas emergentes.');
+        loadSrc(webUrl, 'player');
+        setStatus('No se pudo separar el reproductor; se carga la web completa sin ventanas emergentes.');
         setTimeout(() => setStatus(''), 4000);
       }
     };
 
     const loadStrong = async () => {
       const seq = ++loadSeq;
+      showMode('strong');
       setStatus('Preparando limpieza fuerte (experimental)…');
       let prepared = null;
       try {
         prepared = await Promise.race([
-          prepareCleanPage(url, (u) => fetchPageHtml(u)),
+          prepareCleanPage(webUrl, (u) => fetchPageHtml(u)),
           new Promise((resolve) => setTimeout(() => resolve(null), CLEAN_TIMEOUT_MS)),
         ]);
       } catch (err) {
@@ -555,14 +595,15 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       }
       if (closed || seq !== loadSeq) return;
       if (!prepared?.srcdoc) {
-        setStatus('Esta web no admite la limpieza fuerte; se muestra la original.');
-        setTimeout(() => setStatus(''), 3500);
-        loadOriginal();
+        // Se mantiene el modo "strong" en el botón para que la siguiente pulsación vaya a "player"
+        loadOriginal('strong');
+        setStatus('Esta web no admite la limpieza fuerte; se muestra la original. Pulsa el botón para cambiar de modo.');
+        setTimeout(() => setStatus(''), 4000);
         return;
       }
-      ifr.setAttribute('sandbox', 'allow-scripts allow-forms allow-presentation');
-      ifr.removeAttribute('src');
-      ifr.srcdoc = prepared.srcdoc;
+      const nf = freshIframe('allow-scripts allow-forms allow-presentation');
+      if (!nf) return;
+      nf.srcdoc = prepared.srcdoc;
       showMode('strong');
       setStatus('Si no se ve bien, pulsa el botón para cambiar de modo.');
       setTimeout(() => setStatus(''), 4000);
@@ -571,15 +612,33 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
     const loadMode = async (mode) => {
       started = false;
       if (mode === 'strong') return loadStrong();
-      if (mode === 'original') { loadSeq++; setStatus('Cargando la web original…'); loadOriginal(); return; }
+      if (mode === 'original') { loadSeq++; setStatus('Cargando la web original…'); loadOriginal('original'); setTimeout(() => setStatus(''), 3000); return; }
       return loadPlayerOnly();
     };
 
     if (cleanBtn) {
-      cleanBtn.onclick = () => {
+      cleanBtn.onclick = (e) => {
+        e?.preventDefault?.();
+        e?.stopPropagation?.();
         const next = WEB_MODES[(WEB_MODES.indexOf(currentMode) + 1) % WEB_MODES.length];
         setWebModePref(next);
         loadMode(next);
+      };
+    }
+
+    // Abrir fuera (pestaña nueva de Safari/Chrome): en iPhone es la vía segura cuando la web
+    // no deja reproducir dentro de un iframe (detecta el sandbox o exige ventana propia).
+    const extBtn = mount.querySelector('#pl-btn-external');
+    if (extBtn) {
+      extBtn.onclick = (e) => {
+        e?.preventDefault?.();
+        const openFn = originalWindowOpen || window.open;
+        try {
+          const w = openFn.call(window, webUrl, '_blank', 'noopener');
+          if (!w) window.location.href = webUrl;
+        } catch (_) {
+          window.location.href = webUrl;
+        }
       };
     }
 
@@ -588,7 +647,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       await loadMode(getWebModePref());
     } else {
       setStatus('Cargando reproductor web integrado…');
-      loadOriginal();
+      loadSrc(url, 'original');
     }
     if (closed) return close;
 
