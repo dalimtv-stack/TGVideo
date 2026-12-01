@@ -254,6 +254,7 @@ jobs:
               implementation 'androidx.media3:media3-exoplayer:{media3_version}'
               implementation 'androidx.media3:media3-ui:{media3_version}'
               implementation 'androidx.media3:media3-common:{media3_version}'
+              implementation 'androidx.media3:media3-exoplayer-hls:{media3_version}'
                   """
                   g = re.sub(r'dependencies\s*\{', 'dependencies {' + media3_deps, g, count=1)
                   with open(app_gradle, "w", encoding="utf-8") as f:
@@ -292,6 +293,12 @@ jobs:
           shutil.copyfile("native/android/AppUpdaterPlugin.java", updater_plugin_file)
           print("AppUpdaterPlugin.java copiado desde native/android/.")
 
+          # StreamSnifferPlugin.java
+          sniffer_plugin_file = os.path.join(java_pkg_dir, "StreamSnifferPlugin.java")
+          if os.path.exists("native/android/StreamSnifferPlugin.java"):
+              shutil.copyfile("native/android/StreamSnifferPlugin.java", sniffer_plugin_file)
+              print("StreamSnifferPlugin.java copiado desde native/android/.")
+
           # 3. Registrar plugin en MainActivity.java
           main_activity = os.path.join(java_pkg_dir, "MainActivity.java")
           if os.path.exists(main_activity):
@@ -304,6 +311,7 @@ jobs:
                       "    public void onCreate(android.os.Bundle savedInstanceState) {\n"
                       "        registerPlugin(AppUpdaterPlugin.class);\n"
                       "        registerPlugin(ExoPlayerPlugin.class);\n"
+                      "        registerPlugin(StreamSnifferPlugin.class);\n"
                       "        super.onCreate(savedInstanceState);\n"
                       "        getWindow().setFlags(android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED, android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);\n"
                       "        if (getBridge() != null && getBridge().getWebView() != null) {\n"
