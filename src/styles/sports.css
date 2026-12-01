@@ -21,7 +21,8 @@
 .sports-config-btn:focus, .sports-config-btn.dpad-focused,
 .sports-event-card:focus, .sports-event-card.dpad-focused,
 .sports-link-item:focus, .sports-link-item.dpad-focused,
-.sports-config-item:focus, .sports-config-item.dpad-focused {
+.sports-config-item:focus, .sports-config-item.dpad-focused,
+.player-osd-action-btn:focus, .player-osd-action-btn.dpad-focused {
   outline: 3px solid var(--theme-accent, #e50914); outline-offset: 2px; transform: scale(1.015);
   box-shadow: 0 8px 28px rgba(0,0,0,.55);
 }
@@ -100,8 +101,17 @@ body.exoplayer-active .live-player { background: transparent; }
 .live-player-title { color: #fff; font-size: 1.3rem; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .live-player-subtitle { color: #cbd5e1; font-size: .9rem; }
 .live-player-badge { color: #fff; background: #dc2626; font-weight: 800; font-size: .78rem; padding: .3rem .7rem; border-radius: 9999px; letter-spacing: .5px; }
+.live-player-badge.is-web { background: #0284c7; }
 .live-player-status { align-self: center; margin-bottom: 45vh; color: #fff; font-size: 1.05rem; background: rgba(0,0,0,.55); padding: .6rem 1.1rem; border-radius: 10px; }
 
 .live-player-iframe { width: 100%; height: 100%; border: 0; background: #000; }
 .sports-link-item.is-web { border-color: rgba(56,189,248,.25); }
 .sports-link-item.is-web-scan:hover, .sports-link-item.is-web-scan:focus { background: rgba(56,189,248,.28) !important; border-color: #38bdf8 !important; }
+.player-osd-action-btn {
+  background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.22); color: #f1f5f9;
+  padding: .35rem .75rem; border-radius: 8px; font-size: .84rem; font-weight: 600; cursor: pointer;
+  transition: background .15s ease, border-color .15s ease;
+}
+.player-osd-action-btn:hover, .player-osd-action-btn:focus {
+  background: rgba(255,255,255,0.25); border-color: #fff;
+}
