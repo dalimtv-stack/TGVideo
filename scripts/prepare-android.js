@@ -59,6 +59,7 @@ function ensureMedia3Dependencies() {
     implementation 'androidx.media3:media3-exoplayer:${media3Version}'
     implementation 'androidx.media3:media3-ui:${media3Version}'
     implementation 'androidx.media3:media3-common:${media3Version}'
+    implementation 'androidx.media3:media3-exoplayer-hls:${media3Version}'
 `;
     gradle = gradle.replace(/dependencies\s*\{/, 'dependencies {' + media3Deps);
     fs.writeFileSync(BUILD_GRADLE_PATH, gradle, 'utf-8');
@@ -67,6 +68,11 @@ function ensureMedia3Dependencies() {
     gradle = gradle.replace(/implementation\s+['"]androidx\.media3:media3-exoplayer:[^'"]+['"]/g, `implementation 'androidx.media3:media3-exoplayer:${media3Version}'`);
     gradle = gradle.replace(/implementation\s+['"]androidx\.media3:media3-ui:[^'"]+['"]/g, `implementation 'androidx.media3:media3-ui:${media3Version}'`);
     gradle = gradle.replace(/implementation\s+['"]androidx\.media3:media3-common:[^'"]+['"]/g, `implementation 'androidx.media3:media3-common:${media3Version}'`);
+    gradle = gradle.replace(/implementation\s+['"]androidx\.media3:media3-exoplayer-hls:[^'"]+['"]/g, `implementation 'androidx.media3:media3-exoplayer-hls:${media3Version}'`);
+    if (!gradle.includes('androidx.media3:media3-exoplayer-hls')) {
+      // Soporte HLS (.m3u8) para los directos de Eventos
+      gradle = gradle.replace(/dependencies\s*\{/, `dependencies {\n    implementation 'androidx.media3:media3-exoplayer-hls:${media3Version}'`);
+    }
     fs.writeFileSync(BUILD_GRADLE_PATH, gradle, 'utf-8');
     console.log(`[prepare-android] Dependencias AndroidX Media3 actualizadas a (${media3Version}) en build.gradle.`);
   }
