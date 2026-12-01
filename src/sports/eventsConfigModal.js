@@ -1,7 +1,8 @@
 // src/sports/eventsConfigModal.js
 // Modal para elegir de qué canales, grupos o temas de Telegram se leen los Eventos del día.
+// Los eventos se sincronizan hacia el canal central "Eventos::Deportes::tgstorage".
 import { Api } from 'telegram';
-import { loadEventSources, saveEventSources, sourceKey } from './eventsSources.js';
+import { loadEventSources, saveEventSources, sourceKey, EVENTS_STORAGE_CHANNEL_TITLE } from './eventsSources.js';
 
 function esc(str) {
   return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -12,6 +13,8 @@ async function listDialogs(client) {
   const seen = new Set();
   const take = async (d) => {
     if (!d || !(d.isChannel || d.isGroup)) return;
+    const title = d.title || d.entity?.title || '';
+    if (title === EVENTS_STORAGE_CHANNEL_TITLE) return;
     const id = String(d.id);
     if (seen.has(id)) return;
     seen.add(id);
@@ -23,12 +26,12 @@ async function listDialogs(client) {
         }));
         topics = (res.topics || []).filter(t => t?.id).map(t => ({ id: t.id, title: t.title || `Tema #${t.id}` }));
       } catch (e) {
-        console.warn('[eventos] No se pudieron leer los temas de', d.title, e);
+        console.warn('[eventos] No se pudieron leer los temas de', title, e);
       }
     }
     out.push({
       id,
-      title: d.title || `Chat ${id}`,
+      title: title || `Chat ${id}`,
       accessHash: d.entity?.accessHash != null ? String(d.entity.accessHash) : '',
       isChannel: Boolean(d.isChannel),
       isGroup: Boolean(d.isGroup),
@@ -56,8 +59,12 @@ export async function openEventsConfigModal({ tg, onSaved, onClosed } = {}) {
   overlay.innerHTML = `
     <div class="admin-modal-card sports-config-card" role="dialog" aria-label="Configurar Eventos">
       <h2 class="sports-config-title">⚙️ Fuentes de Eventos</h2>
-      <p class="sports-config-help">Elige los canales, grupos o temas de Telegram que publican la agenda de eventos públicos. Solo se leen los mensajes de hoy.</p>
-      <input type="text" class="sports-config-filter" id="sports-config-filter" data-focusable placeholder="🔍 Filtrar por nombre…" />
+      <div class="sports-config-storage-box">
+        <span class="sports-config-storage-tag">📁 Canal central</span>
+        <strong>${esc(EVENTS_STORAGE_CHANNEL_TITLE)}</strong>
+        <p>Los eventos de las fuentes seleccionadas se copian automáticamente aquí sin duplicarse. Cualquier evento manual que añadas en este canal también se mostrará en la agenda.</p>
+      </div>
+      <input type="text" class="sports-config-filter" id="sports-config-filter" data-focusable placeholder="🔍 Filtrar fuentes por nombre…" />
       <div class="sports-config-list" id="sports-config-list"><p class="sports-config-muted">Cargando canales y grupos de Telegram…</p></div>
       <div class="sports-config-actions">
         <span class="sports-config-count" id="sports-config-count"></span>
