@@ -8,6 +8,8 @@
 import { registerPlayerController, unregisterPlayerController } from '../ui/dpad.js';
 import { keepScreenOn } from '../player/wakeLock.js';
 import { isSnifferAvailable, resolveStream, cancelSniffer } from './streamSniffer.js';
+import { prepareCleanPage } from './adShield.js';
+import { fetchPageHtml } from './webExtractor.js';
 
 function esc(str) {
   return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -18,6 +20,21 @@ function isNativeAndroid() {
 }
 
 const START_TIMEOUT_MS = 20000;
+const CLEAN_TIMEOUT_MS = 14000;
+// Reproductores oficiales que no llevan capas de publicidad propias: se cargan tal cual.
+const TRUSTED_EMBED_RE = /(^|\.)(youtube(-nocookie)?\.com|youtu\.be|twitch\.tv|vimeo\.com|dailymotion\.com)$/i;
+
+function isTrustedEmbed(url) {
+  try { return TRUSTED_EMBED_RE.test(new URL(url).hostname); } catch (_) { return false; }
+}
+
+// Preferencia recordada: modo limpio (sin publicidad) activado por defecto
+function getCleanPref() {
+  try { return localStorage.getItem('tgv_live_clean_mode') !== '0'; } catch (_) { return true; }
+}
+function setCleanPref(on) {
+  try { localStorage.setItem('tgv_live_clean_mode', on ? '1' : '0'); } catch (_) {}
+}
 const SNIFF_TIMEOUT_MS = 15000;
 
 /**
@@ -118,6 +135,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
   let hls = null;
   let originalWindowOpen = null;
   const listeners = [];
+  const cleanupExtras = [];
 
   // Bloqueo estricto de ventanas emergentes / popups en el contexto de la aplicación
   if (isIframe && typeof window !== 'undefined') {
@@ -135,7 +153,6 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
             <iframe
               class="live-player-video live-player-iframe"
               id="live-iframe"
-              src="${esc(url)}"
               sandbox="allow-scripts allow-same-origin allow-forms"
               allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
               allowfullscreen
@@ -158,7 +175,8 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
             <div class="live-player-title">${esc(title)}</div>
             ${subtitle ? `<div class="live-player-subtitle">${esc(subtitle)}</div>` : ''}
           </div>
-          <span class="live-player-badge ${isIframe ? 'is-web' : ''}">${isIframe ? '● REPRODUCTOR WEB' : '● EN DIRECTO'}</span>
+          ${isIframe && !isTrustedEmbed(url) ? '<button type="button" class="player-osd-action-btn" id="pl-btn-clean" data-focusable title="Alternar entre web limpia (sin publicidad) y web original">🛡 Limpia</button>' : ''}
+          <span class="live-player-badge ${isIframe ? 'is-web' : ''}" id="live-badge">${isIframe ? '● REPRODUCTOR WEB' : '● EN DIRECTO'}</span>
         </div>
         <div class="live-player-status" id="live-status">Conectando…</div>
       </div>
@@ -196,6 +214,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
     clearTimeout(osdTimer);
     unregisterPlayerController();
     keepScreenOn(false);
+    for (const fn of cleanupExtras.splice(0)) { try { fn(); } catch (_) {} }
 
     if (originalWindowOpen && typeof window !== 'undefined') {
       window.open = originalWindowOpen;
@@ -212,7 +231,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
     } else if (isIframe) {
       const ifr = mount.querySelector('#live-iframe');
       if (ifr) {
-        try { ifr.src = 'about:blank'; } catch (_) {}
+        try { ifr.removeAttribute('srcdoc'); ifr.src = 'about:blank'; } catch (_) {}
       }
     } else {
       try { hls?.destroy(); } catch (_) {}
@@ -299,6 +318,16 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
         }
       }
 
+      // 1b. Botón de web limpia / original
+      const cleanBtnEl = mount.querySelector('#pl-btn-clean');
+      if (cleanBtnEl) {
+        const r = cleanBtnEl.getBoundingClientRect();
+        if (cursorX >= r.left && cursorX <= r.right && cursorY >= r.top && cursorY <= r.bottom) {
+          cleanBtnEl.click();
+          return;
+        }
+      }
+
       // 2. APK nativo Android TV: simular toque físico en pantalla para pulsar Play / Pantalla completa
       if (isNativeAndroid() && ExoPlayerPlugin?.simulateClick) {
         ExoPlayerPlugin.simulateClick({
@@ -346,7 +375,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
 
   startTimer = setTimeout(() => {
     if (!started) fail('El directo no respondió a tiempo');
-  }, START_TIMEOUT_MS);
+  }, isIframe ? START_TIMEOUT_MS + CLEAN_TIMEOUT_MS : START_TIMEOUT_MS);
 
   const markStarted = () => {
     if (started || closed) return;
@@ -361,20 +390,108 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
   // Reproductor embebido mediante <iframe>
   if (isIframe) {
     const ifr = mount.querySelector('#live-iframe');
+    const viewport = mount.querySelector('#live-iframe-viewport');
+    const topBar = mount.querySelector('.live-player-top');
+    const cleanBtn = mount.querySelector('#pl-btn-clean');
+    const badge = mount.querySelector('#live-badge');
+
+    // La web empieza debajo de la barra superior (incluida la zona del notch en iPhone)
+    const fitViewport = () => {
+      if (!viewport || !topBar) return;
+      viewport.style.top = `${Math.ceil(topBar.getBoundingClientRect().bottom)}px`;
+    };
+    fitViewport();
+    let ro = null;
+    try { ro = new ResizeObserver(fitViewport); ro.observe(topBar); } catch (_) {}
+    window.addEventListener('resize', fitViewport);
+    window.addEventListener('orientationchange', fitViewport);
+    cleanupExtras.push(() => {
+      try { ro?.disconnect(); } catch (_) {}
+      window.removeEventListener('resize', fitViewport);
+      window.removeEventListener('orientationchange', fitViewport);
+    });
+
     if (ifr) {
       ifr.addEventListener('load', () => {
+        if (!ifr.getAttribute('src') && !ifr.hasAttribute('srcdoc')) return;
         isPlaying = true;
         markStarted();
       });
-      // Fallback si el origen del iframe no dispara el evento 'load' o tarda en cargar assets
-      setTimeout(() => {
-        if (!started && !closed) {
-          isPlaying = true;
-          markStarted();
-        }
-      }, 2500);
     }
-    setStatus(sniffFailed ? 'No se pudo extraer la señal directa. Cargando reproductor web…' : 'Cargando reproductor web integrado…');
+
+    const loadOriginal = () => {
+      if (!ifr || closed) return;
+      ifr.removeAttribute('srcdoc');
+      ifr.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+      ifr.src = url;
+      if (cleanBtn) cleanBtn.textContent = '🛡 Limpia';
+      if (badge) badge.textContent = '● WEB ORIGINAL';
+    };
+
+    let cleanSeq = 0;
+    const loadClean = async () => {
+      if (!ifr || closed) return false;
+      const seq = ++cleanSeq;
+      setStatus('Preparando la web sin publicidad…');
+      let prepared = null;
+      try {
+        prepared = await Promise.race([
+          prepareCleanPage(url, (u) => fetchPageHtml(u)),
+          new Promise((resolve) => setTimeout(() => resolve(null), CLEAN_TIMEOUT_MS)),
+        ]);
+      } catch (err) {
+        console.warn('[livePlayer] Modo limpio no disponible:', err);
+      }
+      if (closed || seq !== cleanSeq) return false;
+      if (!prepared?.srcdoc) return false;
+      // Sandbox estricto: sin allow-same-origin, sin popups y sin poder redirigir la app
+      ifr.setAttribute('sandbox', 'allow-scripts allow-forms allow-presentation');
+      ifr.removeAttribute('src');
+      ifr.srcdoc = prepared.srcdoc;
+      if (cleanBtn) cleanBtn.textContent = '🌐 Web original';
+      if (badge) badge.textContent = '● WEB LIMPIA';
+      return true;
+    };
+
+    if (cleanBtn) {
+      cleanBtn.onclick = async () => {
+        const goingClean = !ifr?.hasAttribute('srcdoc');
+        setCleanPref(goingClean);
+        started = false;
+        if (goingClean) {
+          const ok = await loadClean();
+          if (!ok && !closed) {
+            setStatus('No se pudo limpiar esta web; se muestra la original.');
+            setTimeout(() => setStatus(''), 3500);
+            loadOriginal();
+          }
+        } else {
+          cleanSeq++;
+          setStatus('Cargando la web original…');
+          loadOriginal();
+        }
+      };
+    }
+
+    const wantClean = cleanBtn && getCleanPref();
+    let usedClean = false;
+    if (wantClean) usedClean = await loadClean();
+    if (closed) return close;
+    if (!usedClean) {
+      if (wantClean) console.warn('[livePlayer] No se pudo preparar la web limpia; se carga la original');
+      setStatus(sniffFailed ? 'No se pudo extraer la señal directa. Cargando reproductor web…' : 'Cargando reproductor web integrado…');
+      loadOriginal();
+    } else {
+      setStatus('Cargando la web sin publicidad…');
+    }
+
+    // Fallback si el iframe no dispara el evento 'load' o tarda en cargar assets
+    setTimeout(() => {
+      if (!started && !closed) {
+        isPlaying = true;
+        markStarted();
+      }
+    }, 2500);
     return close;
   }
 
