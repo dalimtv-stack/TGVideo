@@ -7,12 +7,66 @@ import { expandMessageText, parseEventsFromText } from './eventsParser.js';
 const kv = createKV();
 export const EVENTS_SOURCES_KEY = 'sports_events_sources_v1';
 const CACHE_TTL_MS = 5 * 60 * 1000;
-const MAX_MESSAGES_PER_SOURCE = 400;
+const MAX_MESSAGES_PER_SOURCE = 600;
+
+// ============================================================================
+// CONFIGURACIÓN RÁPIDA DE PRUEBAS / DEBUG DE FECHAS
+// Para buscar eventos de días pasados (ej. fin de semana 28 y 29 de noviembre 2026):
+//   export const TEST_DATE_RANGE = { from: '2026-11-28', to: '2026-11-29' };
+// Para volver al comportamiento normal (buscar sólo mensajes de hoy):
+//   export const TEST_DATE_RANGE = null;
+//
+// También se puede activar/desactivar dinámicamente desde consola o localStorage:
+//   localStorage.setItem('tgvideo_events_date_range', JSON.stringify({ from: '2026-11-28', to: '2026-11-29' }))
+// y para volver a la normalidad:
+//   localStorage.removeItem('tgvideo_events_date_range')
+// ============================================================================
+export const TEST_DATE_RANGE = { from: '2026-11-28', to: '2026-11-29' };
 
 let memoryCache = { dayKey: '', at: 0, events: [], errors: [] };
 
-function todayKey(d = new Date()) {
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+export function getEffectiveDateRange() {
+  let range = TEST_DATE_RANGE;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const stored = window.localStorage.getItem('tgvideo_events_date_range');
+      if (stored) range = JSON.parse(stored);
+    } catch (_) {}
+  }
+  if (range?.from) {
+    const fromParts = String(range.from).split('-').map(Number);
+    const toParts = range.to ? String(range.to).split('-').map(Number) : fromParts;
+    const start = new Date(fromParts[0], (fromParts[1] || 1) - 1, fromParts[2] || 1, 0, 0, 0);
+    const end = new Date(toParts[0], (toParts[1] || 1) - 1, toParts[2] || 1, 23, 59, 59);
+    return {
+      key: `range_${range.from}_${range.to || range.from}`,
+      from: range.from,
+      to: range.to || range.from,
+      startSec: Math.floor(start.getTime() / 1000),
+      endSec: Math.floor(end.getTime() / 1000),
+      isTest: true,
+    };
+  }
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  return {
+    key: `${start.getFullYear()}-${start.getMonth() + 1}-${start.getDate()}`,
+    startSec: Math.floor(start.getTime() / 1000),
+    endSec: Infinity,
+    isTest: false,
+  };
+}
+
+export function getDateRangeLabel() {
+  const range = getEffectiveDateRange();
+  if (range.isTest) {
+    return `${range.from} al ${range.to} (Modo Pruebas)`;
+  }
+  return new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+function todayKey() {
+  return getEffectiveDateRange().key;
 }
 
 export function sourceKey(src) {
@@ -89,7 +143,7 @@ function mergeDuplicates(events) {
 }
 
 /**
- * Lee los mensajes de hoy de todas las fuentes y devuelve { events, errors }.
+ * Lee los mensajes de las fuentes dentro del rango de fechas activo y devuelve { events, errors }.
  * Usa caché en memoria de 5 minutos salvo force=true.
  */
 export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
@@ -99,9 +153,7 @@ export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
   const client = tg?.getClient?.() || tg?.client;
   if (!client) throw new Error('Cliente de Telegram no disponible');
   const sources = await loadEventSources();
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
-  const startSec = Math.floor(start.getTime() / 1000);
+  const range = getEffectiveDateRange();
 
   const all = [];
   const errors = [];
@@ -116,7 +168,9 @@ export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
       if (src.topicId) opts.replyTo = src.topicId;
       for await (const msg of client.iterMessages(peer, opts)) {
         if (!msg) continue;
-        if (Number(msg.date || 0) < startSec) break;
+        const msgDate = Number(msg.date || 0);
+        if (msgDate < range.startSec) break;
+        if (msgDate > range.endSec) continue;
         const text = expandMessageText(msg);
         if (!text || !/https?:\/\//i.test(text)) continue;
         for (const ev of parseEventsFromText(text)) {
@@ -129,6 +183,6 @@ export async function fetchTodayEvents(tg, { force = false, onProgress } = {}) {
     }
   }
 
-  memoryCache = { dayKey: todayKey(), at: Date.now(), events: sortEvents(mergeDuplicates(all)), errors };
+  memoryCache = { dayKey: range.key, at: Date.now(), events: sortEvents(mergeDuplicates(all)), errors };
   return memoryCache;
 }
