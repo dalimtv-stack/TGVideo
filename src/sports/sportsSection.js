@@ -2,7 +2,7 @@
 // Inserta la sección "Eventos" (con su botón de configuración) al principio de la pestaña Deportes.
 import { showEventsView } from './eventsView.js';
 import { openEventsConfigModal } from './eventsConfigModal.js';
-import { loadEventSources } from './eventsSources.js';
+import { loadEventSources, EVENTS_STORAGE_CHANNEL_TITLE } from './eventsSources.js';
 
 export async function mountSportsSection({ tg, sync, profile, showHome, hasItems = true }) {
   const main = document.querySelector('.home-main');
@@ -15,11 +15,11 @@ export async function mountSportsSection({ tg, sync, profile, showHome, hasItems
         <span class="sports-events-banner-icon">🏟️</span>
         <span class="sports-events-banner-text">
           <span class="sports-events-banner-title">Eventos</span>
-          <span class="sports-events-banner-sub" id="sports-events-sub">Agenda de eventos deportivos de hoy</span>
+          <span class="sports-events-banner-sub" id="sports-events-sub">Agenda centralizada en ${EVENTS_STORAGE_CHANNEL_TITLE}</span>
         </span>
         <span class="sports-events-banner-go">➔</span>
       </button>
-      <button type="button" class="sports-config-btn" data-focusable id="sports-open-config" title="Configurar Eventos">⚙️ Configurar Eventos</button>
+      <button type="button" class="sports-config-btn" data-focusable id="sports-open-config" title="Configurar Fuentes de Eventos">⚙️ Fuentes</button>
     </div>
     ${hasItems ? '' : '<p class="sports-section-hint">Aún no tienes vídeos de deportes en tus canales.</p>'}`;
   main.prepend(section);
@@ -32,9 +32,11 @@ export async function mountSportsSection({ tg, sync, profile, showHome, hasItems
 
   const sources = await loadEventSources().catch(() => []);
   const sub = section.querySelector('#sports-events-sub');
-  if (sub) sub.textContent = sources.length
-    ? `Agenda de hoy · ${sources.length} ${sources.length === 1 ? 'fuente' : 'fuentes'}`
-    : 'Sin fuentes configuradas · pulsa Configurar';
+  if (sub) {
+    sub.textContent = sources.length
+      ? `Agenda de hoy · Sincronizada con ${sources.length} ${sources.length === 1 ? 'fuente' : 'fuentes'}`
+      : `Agenda central en ${EVENTS_STORAGE_CHANNEL_TITLE}`;
+  }
 
   const active = document.activeElement;
   if (!hasItems || !active || active === document.body) {
