@@ -868,6 +868,7 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
   ];
   const isSearch = selectedSection === 'buscar' && titles.length > 0;
   if (!isSearch && !sectionDefs.some(section => section.id === selectedSection)) selectedSection = sectionDefs[0]?.id || 'inicio';
+  const enteringExternals = selectedSection === 'externos' && ACTIVE_HOME_SECTION !== 'externos';
   ACTIVE_HOME_SECTION = selectedSection;
   const activeSection = sectionDefs.find(section => section.id === selectedSection);
   const isExternalsTab = selectedSection === 'externos';
@@ -970,6 +971,7 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
         libraryViews,
         showHome,
         app: extMount,
+        restoreState: enteringExternals,
       });
     }
   }
