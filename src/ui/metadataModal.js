@@ -260,7 +260,23 @@ export function showMetadataModal(title, onUpdated, { client, peerOf, profile, s
           title.nombre = chosenName;
           title._origImages = {};
 
-          const isTv = selected.type === "tv" || title.tipo === "serie";
+          // El tipo elegido por el usuario manda: si eliges una película, deja de ser serie aunque el nombre parezca un episodio
+          const isTv = selected.type ? selected.type === "tv" : title.tipo === "serie";
+          if (!isCollection) {
+            title.tipo = isTv ? "serie" : "pelicula";
+            if (!selected.type) selected.type = isTv ? "tv" : "movie";
+          }
+          if (!isTv && Array.isArray(title.archivos)) {
+            for (const f of title.archivos) {
+              f.season = null;
+              f.episode = null;
+              f.captionEpisodeOverride = false;
+              f.identifiedAsMovie = true;
+              f.mediaType = "movie";
+            }
+          } else if (isTv && Array.isArray(title.archivos)) {
+            for (const f of title.archivos) { f.mediaType = "tv"; f.identifiedAsMovie = false; }
+          }
           let episodesBySeason = new Map();
           if (isTv && selected.id && Array.isArray(title.archivos)) {
             const seasons = [...new Set(title.archivos.map(f => Number(f.season) || 1))];
@@ -517,6 +533,7 @@ export function showMetadataModal(title, onUpdated, { client, peerOf, profile, s
                     episode: e,
                     episodeTitle: epTitle,
                     section: selected.name || existingCap.section || title.nombre,
+                    mediaType: 'tv',
                     tmdbId: selected.id,
                     imdbId: selected.imdbId || existingCap.imdbId || "",
                     director: selected.director || existingCap.director || "",
@@ -535,6 +552,7 @@ export function showMetadataModal(title, onUpdated, { client, peerOf, profile, s
                   const finalCaption = buildStandardCaption({
                     fileName: preservedFileName,
                     section: getSagaCaptionSection(title, file, selected, existingCap),
+                    mediaType: 'movie',
                     tmdbId: fileTmdbId,
                     imdbId: isCollection ? (file.imdbId || existingCap.imdbId || "") : (selected.imdbId || existingCap.imdbId || ""),
                     director: selected.director || existingCap.director || "",

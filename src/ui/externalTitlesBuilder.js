@@ -1,7 +1,7 @@
 // src/ui/externalTitlesBuilder.js
 // Construcción y agrupación de títulos para canales, grupos y temas externos.
 import { applyEpisodeOverrides, applySeriesMoves, getEpisodeSeriesMove } from './externalTitlesCache.js';
-import { isVideoMessage, getFileName, parseCaption, parseEpisode, detectTrailingSeriesMap, getTrailingSeriesForFile, detectNumberedSeriesMap, getNumberedSeriesForFile } from '../library/parse.js';
+import { isVideoMessage, getFileName, parseCaption, parseEpisode, identifiedMediaKind, detectTrailingSeriesMap, getTrailingSeriesForFile, detectNumberedSeriesMap, getNumberedSeriesForFile } from '../library/parse.js';
 import { extractTitleAndYear, extractTitlesFromCaption } from '../metadata/tmdb.js';
 import { seriesNameFromFile, normalizeMovieKey, isGenericFileName } from '../library/titles.js';
 import { getOverride, getOverrideByTmdbId } from '../metadata/overrides.js';
@@ -59,6 +59,22 @@ function resolveExternalMetadata(id, tmdbId, files, virtualId, metadataMap = {})
   return finalMeta;
 }
 
+/**
+ * ¿El usuario (o una identificación previa) ya marcó este archivo como película?
+ * Mira el tipo del caption y los overrides por mensaje y por TMDB ID.
+ */
+function fileIdentifiedKind(f, virtualId) {
+  if (!f) return null;
+  if (f.mediaType === 'movie' || f.mediaType === 'tv') return f.mediaType;
+  const rawVirtualId = String(virtualId || '').replace(/^ext-/, '');
+  const ov = (f.key ? getOverride(f.key) : null) ||
+    (f.messageId && virtualId ? getOverride(`${virtualId}:${f.messageId}`) : null) ||
+    (f.messageId && rawVirtualId ? getOverride(`${rawVirtualId}:${f.messageId}`) : null) ||
+    (f.messageId && rawVirtualId ? getOverride(`ext-${rawVirtualId}:${f.messageId}`) : null) ||
+    (f.tmdbId ? getOverrideByTmdbId(f.tmdbId) : null);
+  return identifiedMediaKind(ov);
+}
+
 const GENERIC_SERIES_NAME_RE = /^(?:serie|desconocida|unknown|sin secci[oó]n|\(sin secci[oó]n\)|video|file|input|\d+)$/i;
 
 function isValidSeriesCandidate(name) {
@@ -84,6 +100,13 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
   // Normalizar y asegurar temporada/episodio en todos los archivos detectados
   for (const f of detectedFiles) {
     if (!f) continue;
+    // Película ya identificada: nunca se le asignan temporada/episodio
+    if (fileIdentifiedKind(f, virtualId) === 'movie') {
+      f.identifiedAsMovie = true;
+      f.season = null;
+      f.episode = null;
+      continue;
+    }
     if (!f.season || f.season <= 0 || !f.episode || f.episode <= 0) {
       const epFile = parseEpisode(f.captionFileName || f.fileName || f.label || '');
       const epCap = parseEpisode(f.rawCaption || f.caption || '');
@@ -104,7 +127,7 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
     const seriesDetectedMap = new Map();
 
     for (const f of detectedFiles) {
-      const trailingInfo = getTrailingSeriesForFile(f.captionFileName || f.fileName, trailingSeriesMap);
+      const trailingInfo = f.identifiedAsMovie ? null : getTrailingSeriesForFile(f.captionFileName || f.fileName, trailingSeriesMap);
       if (trailingInfo?.candidate && isValidSeriesCandidate(trailingInfo.candidate)) {
         const normKey = normalizeMovieKey(trailingInfo.candidate);
         if (!seriesDetectedMap.has(normKey)) {
@@ -160,6 +183,32 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
     for (const sGrp of seriesDetectedMap.values()) {
       sGrp.files.sort((a, b) => ((Number(a.season) || 1) - (Number(b.season) || 1)) || ((Number(a.episode) || 1) - (Number(b.episode) || 1)) || ((Number(b.size) || 0) - (Number(a.size) || 0)) || (a.date - b.date));
       const savedMeta = resolveExternalMetadata(sGrp.id, sGrp.tmdbId, sGrp.files, virtualId, metadataMap);
+      // Si el grupo ya se identificó como película (manual o TMDB), se respeta: se crea como película
+      if (identifiedMediaKind(savedMeta) === 'movie') {
+        for (const f of sGrp.files) { f.identifiedAsMovie = true; f.season = null; f.episode = null; }
+        sGrp.files.sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0) || (b.date || 0) - (a.date || 0));
+        const movieObj = {
+          id: String(sGrp.id),
+          tipo: 'pelicula',
+          isSaga: false,
+          isCollection: savedMeta?.type === 'collection' || Boolean(savedMeta?.collection),
+          collection: savedMeta?.collection || null,
+          grupo: groupName,
+          nombre: savedMeta?.name || savedMeta?.title || sGrp.nombre,
+          yearHint: savedMeta?.year || sGrp.yearHint,
+          origen: { tipo: 'externo', channelId: String(virtualId), messageId: sGrp.files[0].messageId },
+          channel: channelRecord,
+          archivos: sGrp.files,
+          ultimoMensajeFecha: sGrp.files.reduce((m, f) => Math.max(m, f.date || 0), 0),
+          tmdbId: savedMeta?.id || sGrp.tmdbId || null,
+          imdbId: savedMeta?.imdbId || sGrp.imdbId || null,
+          metadata: savedMeta || null,
+        };
+        if (savedMeta?.poster) movieObj.poster = savedMeta.poster;
+        if (savedMeta?.background || savedMeta?.backdrop) movieObj.backdrop = savedMeta.background || savedMeta.backdrop;
+        generatedTitles.push(movieObj);
+        continue;
+      }
       const titleObj = {
         id: String(sGrp.id),
         tipo: 'serie',
@@ -264,7 +313,7 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
     }
   } else if (category === 'Series') {
     // Procesar en orden cronológico por messageId para agrupar episodios que van seguidos
-    const sortedDetectedFiles = [...detectedFiles].sort((a, b) => (Number(a.messageId) || 0) - (Number(b.messageId) || 0) || ((a.date || 0) - (b.date || 0)));
+    const sortedDetectedFiles = [...detectedFiles].filter(f => !f.identifiedAsMovie).sort((a, b) => (Number(a.messageId) || 0) - (Number(b.messageId) || 0) || ((a.date || 0) - (b.date || 0)));
     const numberedSeriesMap = detectNumberedSeriesMap(detectedFiles);
 
     const seriesTmdbMap = new Map();
@@ -447,6 +496,32 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
       if (savedMeta?.poster) titleObj.poster = savedMeta.poster;
       if (savedMeta?.background || savedMeta?.backdrop) titleObj.backdrop = savedMeta.background || savedMeta.backdrop;
       generatedTitles.push(titleObj);
+    }
+
+    // Películas colocadas por error en un canal de series, pero ya identificadas como película
+    for (const f of detectedFiles.filter(x => x.identifiedAsMovie)) {
+      const mId = `${virtualId}:${f.messageId}`;
+      const savedMeta = resolveExternalMetadata(mId, f.tmdbId, [f], virtualId, metadataMap);
+      const movieObj = {
+        id: mId,
+        tipo: 'pelicula',
+        isSaga: false,
+        isCollection: savedMeta?.type === 'collection' || Boolean(savedMeta?.collection),
+        collection: savedMeta?.collection || null,
+        grupo: groupName,
+        nombre: savedMeta?.name || savedMeta?.title || extractTitleAndYear(f.captionFileName || f.fileName || f.label || '').title || f.label,
+        yearHint: savedMeta?.year || null,
+        origen: { tipo: 'externo', channelId: String(virtualId), messageId: f.messageId },
+        channel: { ...channelRecord, category: 'Películas' },
+        archivos: [f],
+        ultimoMensajeFecha: f.date || 0,
+        tmdbId: savedMeta?.id || f.tmdbId || null,
+        imdbId: savedMeta?.imdbId || f.imdbId || null,
+        metadata: savedMeta || null,
+      };
+      if (savedMeta?.poster) movieObj.poster = savedMeta.poster;
+      if (savedMeta?.background || savedMeta?.backdrop) movieObj.backdrop = savedMeta.background || savedMeta.backdrop;
+      generatedTitles.push(movieObj);
     }
   } else {
     // Modo genérico / Documentales / Deportes / Música

@@ -8,7 +8,7 @@ import { EXT_CHANNEL_TITLES_CACHE, hideExternalFiles, unhideExternalFiles, isExt
 import { isExternalTitle } from '../library/titles.js';
 import bigInt from 'big-integer';
 import { ensureConnected } from '../core/telegram.js';
-import { parseEpisode, parseCaption } from '../library/parse.js';
+import { parseEpisode, parseCaption, identifiedMediaKind } from '../library/parse.js';
 import { startUploadTask, updateUploadTask, isTaskCancelled } from './uploadTasks.js';
 import { extractTitleAndYear, extractTitlesFromCaption } from '../metadata/tmdb.js';
 import { showMetadataModal } from './metadataModal.js';
@@ -420,6 +420,11 @@ function parseEpisodeHelper(name = '') {
  * - Serie: [Nombre de la Serie] - [temporada]x[número de episodio].ext
  */
 function isSeriesTitle(titleData, file) {
+  // Lo ya identificado (manual, TMDB o caption "Tipo:") manda sobre el canal y el nombre del archivo
+  if (file?.identifiedAsMovie || file?.mediaType === 'movie') return false;
+  const knownKind = identifiedMediaKind(titleData?.metadata && (!titleData.metadata.fromCaption || titleData.metadata.type) ? titleData.metadata : null);
+  if (knownKind === 'movie') return false;
+  if (knownKind === 'tv' || file?.mediaType === 'tv') return true;
   const channelCat = String(titleData?.channel?.category || file?.channel?.category || '').trim();
   const isMovieCat = /^pel[ií]culas?$/i.test(channelCat) || /^documental(es)?$/i.test(channelCat);
   if (isMovieCat) return false;

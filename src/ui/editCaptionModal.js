@@ -728,6 +728,7 @@ export function showEditCaptionModal({
             fileName: preservedFileName,
             season: file.season || existingCap.season || null,
             episode: file.episode || existingCap.episode || null,
+            mediaType: existingCap.mediaType || null,
             ...commonData,
           });
         } else {
@@ -738,6 +739,7 @@ export function showEditCaptionModal({
               fileName: singleFileName || file.captionFileName || file.fileName || file.label,
               season: file.season || curCap.season || null,
               episode: file.episode || curCap.episode || null,
+              mediaType: curCap.mediaType || null,
               ...commonData,
             });
         }

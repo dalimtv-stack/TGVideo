@@ -423,7 +423,7 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
         } catch (_) {}
       }
     }
-  });
+  }, client);
   const triggerResumeCheck = async () => {
     if (!isMultiPartFile(file)) return;
     const container = document.getElementById('single-upload-multipart-resume-info');
@@ -497,6 +497,7 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg }) {
       episode,
       episodeTitle: epTitleVal,
       section: section || '',
+      mediaType: isTvOrEp ? 'tv' : 'movie',
       tmdbId: document.getElementById('meta-tmdb-id')?.value?.trim() || currentTmdbExtra.id || '',
       imdbId: currentTmdbExtra.imdbId || '',
       director: currentTmdbExtra.director || '',
@@ -637,7 +638,7 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
     if (secInput && details?.name) {
       secInput.value = details.name;
     }
-  });
+  }, client);
   await populateChannelSelect('upload-target-channel', client, 'Series');
   document.getElementById('btn-start-multi-upload')?.addEventListener('click', async () => {
     const targetSelect = document.getElementById('upload-target-channel');
@@ -691,7 +692,7 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg }) {
   });
 }
 
-function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null) {
+function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null, client = null) {
   const queryInput = document.getElementById('upload-tmdb-query');
   const typeSelect = document.getElementById('upload-tmdb-type');
   const resultsDiv = document.getElementById('upload-tmdb-results');
@@ -888,6 +889,7 @@ function enqueueBatchUpload({
       episode: e,
       episodeTitle: epTitle,
       section: seriesName,
+      mediaType: 'tv',
       tmdbId,
       imdbId,
       director,
