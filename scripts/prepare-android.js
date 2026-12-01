@@ -1,7 +1,7 @@
 // scripts/prepare-android.js
 // Configura automáticamente AndroidManifest.xml, banners 16:9, aceleración de hardware,
 // WebSettings, FileProvider, dependencias Media3 y plugins nativos
-// (ExoPlayer, AppUpdater y StreamSniffer).
+// (ExoPlayer, AppUpdater, StreamSniffer y CleanWebView).
 import fs from 'fs';
 import path from 'path';
 
@@ -15,9 +15,10 @@ const NATIVE_JAVA_FILES = [
   'LocalStreamServer.java',
   'ExoPlayerPlugin.java',
   'StreamSnifferPlugin.java',
+  'CleanWebViewPlugin.java',
 ];
 // Plugins Capacitor que deben registrarse con registerPlugin(...) en MainActivity.
-const REGISTERED_PLUGINS = ['AppUpdaterPlugin', 'ExoPlayerPlugin', 'StreamSnifferPlugin'];
+const REGISTERED_PLUGINS = ['AppUpdaterPlugin', 'ExoPlayerPlugin', 'StreamSnifferPlugin', 'CleanWebViewPlugin'];
 
 function ensureNativePlugins() {
   const javaDir = path.resolve('android/app/src/main/java/com/tgvideo/app');
@@ -77,6 +78,17 @@ function ensureMedia3Dependencies() {
     fs.writeFileSync(BUILD_GRADLE_PATH, gradle, 'utf-8');
     console.log(`[prepare-android] Dependencias AndroidX Media3 actualizadas a (${media3Version}) en build.gradle.`);
   }
+}
+
+// androidx.webkit: permite inyectar el limpiador de publicidad en todos los marcos (iframes incluidos)
+// del visor nativo de webs de Eventos (CleanWebViewPlugin).
+function ensureWebkitDependency() {
+  if (!fs.existsSync(BUILD_GRADLE_PATH)) return;
+  let gradle = fs.readFileSync(BUILD_GRADLE_PATH, 'utf-8');
+  if (gradle.includes('androidx.webkit:webkit')) return;
+  gradle = gradle.replace(/dependencies\s*\{/, "dependencies {\n    implementation 'androidx.webkit:webkit:1.12.1'");
+  fs.writeFileSync(BUILD_GRADLE_PATH, gradle, 'utf-8');
+  console.log('[prepare-android] Dependencia androidx.webkit inyectada en build.gradle.');
 }
 
 function ensureFilePathsXml() {
@@ -338,6 +350,7 @@ ${registerLines}
 try {
   ensureNativePlugins();
   ensureMedia3Dependencies();
+  ensureWebkitDependency();
   ensureFilePathsXml();
   configureManifest();
   copyBanners();
