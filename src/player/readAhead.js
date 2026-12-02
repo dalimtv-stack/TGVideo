@@ -4,14 +4,30 @@
 // Por qué existe: antes solo se pedía 1 trozo de 512 KB por delante de lo que reproducía el vídeo.
 // En archivos de mucho bitrate (remux 4K de 30 GB ≈ 4-8 MB/s) eso no daba la velocidad necesaria:
 // el reproductor vaciaba el búfer en ~3 s y se paraba ~2 s esperando la siguiente petición.
-// Ahora se mantienen varias descargas en paralelo y una ventana de ~16 MB por delante.
+// Ahora se mantienen varias descargas en paralelo (repartidas en varias conexiones, ver tgDownloadPool.js)
+// y una ventana de ~48 MB por delante.
 // Lo usan los tres reproductores (ArtPlayer, nativo y ExoPlayer) porque todos leen de stream.js.
 
-export const CHUNK = 512 * 1024;   // tamaño de petición a upload.getFile (válido en GramJS)
-const AHEAD_CHUNKS = 32;           // ~16 MB por delante de la posición de reproducción
-const MAX_PREFETCH_INFLIGHT = 8;   // descargas anticipadas simultáneas
-const MAX_CACHED = 56;             // ~28 MB en memoria por archivo (parte)
-const KEEP_BEHIND = 4;             // trozos ya leídos que se conservan (pequeños retrocesos)
+import { TG_CHUNK } from './tgDownloadPool.js';
+
+export const CHUNK = TG_CHUNK;     // 1 MB: tamaño máximo de petición a upload.getFile
+const AHEAD_CHUNKS = 48;           // ~48 MB por delante de la posición de reproducción
+const MAX_PREFETCH_INFLIGHT = 12;  // descargas anticipadas simultáneas (3 por conexión)
+const MAX_CACHED = 64;             // ~64 MB en memoria por archivo (parte)
+const KEEP_BEHIND = 3;             // trozos ya leídos que se conservan (pequeños retrocesos)
+
+// Medidor de velocidad para diagnóstico: window.__tgStreamStats y un aviso en consola cada 10 s
+const stats = { bytes: 0, since: Date.now(), mbps: 0 };
+if (typeof window !== 'undefined') window.__tgStreamStats = stats;
+function countBytes(n) {
+  stats.bytes += n;
+  const dt = Date.now() - stats.since;
+  if (dt >= 10000) {
+    stats.mbps = +((stats.bytes * 8) / (dt / 1000) / 1e6).toFixed(1);
+    console.info(`[stream] velocidad de descarga: ${stats.mbps} Mbps`);
+    stats.bytes = 0; stats.since = Date.now();
+  }
+}
 
 /**
  * @param {(idx:number)=>Promise<Uint8Array>} fetchChunk descarga el trozo idx (con reintentos)
@@ -42,7 +58,7 @@ export function createChunkStore(fetchChunk, totalSize) {
 
   function start(idx) {
     const p = Promise.resolve().then(() => fetchChunk(idx));
-    p.catch(() => cache.delete(idx));
+    p.then((d) => countBytes(d?.length || 0), () => cache.delete(idx));
     cache.set(idx, p);
     return p;
   }

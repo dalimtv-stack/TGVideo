@@ -1,8 +1,8 @@
 // src/player/multiPartStream.js
 // Gestor de streaming para vídeos fragmentados en múltiples partes en Telegram.
 // Traduce rangos de bytes globales de forma transparente a las partes y offsets correspondientes.
-import bigInt from 'big-integer';
-import { ensureConnected, resetExportedSenders } from '../core/telegram.js';
+import { ensureConnected } from '../core/telegram.js';
+import { fetchTelegramChunk } from './tgDownloadPool.js';
 import { CHUNK as PART, createChunkStore, sliceChunks } from './readAhead.js';
 
 export function setupMultiPartStream(s) {
@@ -93,48 +93,11 @@ export async function ensureMultiPartReady(s) {
   await ctx.readyPromise;
 }
 
-async function fetchPartChunkWithRetry(s, part, chunkIdx, retries = 3) {
-  if (s.closed) return new Uint8Array(0);
-  for (let attempt = 1; attempt <= retries; attempt++) {
-    if (s.closed) return new Uint8Array(0);
-    try {
-      if (s.client && typeof s.client.connected === 'boolean' && !s.client.connected) {
-        await ensureConnected(s.client);
-      }
-
-      const chunkPromise = (async () => {
-        for await (const chunk of s.client.iterDownload({
-          file: part.media,
-          offset: bigInt(chunkIdx * PART),
-          requestSize: PART,
-          limit: 1,
-          fileSize: bigInt(part.size),
-        })) {
-          if (s.closed) return new Uint8Array(0);
-          return new Uint8Array(chunk);
-        }
-        return new Uint8Array(0);
-      })();
-
-      const timeoutPromise = new Promise((_, reject) => {
-        setTimeout(() => reject(new Error(`Timeout descargando chunk ${chunkIdx} de parte ${part.partNumber}`)), 14000);
-      });
-
-      return await Promise.race([chunkPromise, timeoutPromise]);
-    } catch (err) {
-      console.warn(`[multiPartStream] Error en descarga parte ${part.partNumber} chunk ${chunkIdx} (intento ${attempt}/${retries}):`, err?.message || err);
-      if (s.closed) return new Uint8Array(0);
-      if (attempt === retries) throw err;
-      await new Promise(r => setTimeout(r, 400 * attempt));
-      if (s.client) {
-        try {
-          await resetExportedSenders(s.client);
-          await ensureConnected(s.client);
-        } catch (_) {}
-      }
-    }
-  }
-  return new Uint8Array(0);
+function fetchPartChunkWithRetry(s, part, chunkIdx) {
+  return fetchTelegramChunk({
+    client: s.client, media: part.media, idx: chunkIdx, fileSize: part.size,
+    isClosed: () => s.closed, label: `multiPartStream parte ${part.partNumber}`,
+  });
 }
 
 function storeOf(s, part) {
