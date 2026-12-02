@@ -6,19 +6,23 @@
 //   Cabecera "Liga Cántabra Cadete" + líneas "18:45 Equipo A vs Equipo B" + enlace debajo
 //   "⚽️21:00🇪🇸 Liga Regional" + línea "Equipo A 🆚 Equipo B" + varios enlaces
 //   "17.30h Final autonómica de balonmano https://..."
+//   Lotes de partidos diarios con o sin hora explícita:
+//   "⚽️🇪🇸 La Liga" + "Real Sociedad 🆚 Real Madrid" + enlace https://cutt.ly/...
 
 const TIME_RE = /(?:^|[^\d])([01]?\d|2[0-3])\s?[:.hH]\s?([0-5]\d)(?!\d)\s*(?:h\b|hrs?\b)?/;
-const URL_RE = /\bhttps?:\/\/[^\s<>"'`]+/gi;
+const URL_RE = /\b(?:https?|acestream):\/\/[^\s<>"'`]+/gi;
+const EMOJI_CLEAN_RE = /[\p{Extended_Pictographic}\p{Regional_Indicator}\uFE0F\u200D\u20E3\u{E0020}-\u{E007F}]/gu;
+const PROMO_PREFIX_RE = /^(?:nunca perdida|sigue el canal|canal de respaldo|canal oficial|contacto|donaciones|redes|web oficial|soporte)\b/i;
 
 function trimUrl(url) {
   return String(url || '').replace(/[),.;:!?»”’\]]+$/u, '');
 }
 
-/** Quita emojis, banderas y separadores sobrantes conservando el texto legible. */
+/** Quita emojis, banderas, secuencias de país y separadores sobrantes conservando el texto legible. */
 export function cleanEventText(text) {
   return String(text || '')
     .replace(/🆚|\bvs\.?\b|\bv\.?s\.?\b/giu, ' vs ')
-    .replace(/[\p{Extended_Pictographic}\p{Regional_Indicator}\uFE0F\u200D\u20E3]/gu, ' ')
+    .replace(EMOJI_CLEAN_RE, ' ')
     .replace(/\s+/g, ' ')
     .replace(/^[\s\-–—|·:•*_~]+|[\s\-–—|·:•*_~]+$/g, '')
     .replace(/\s+vs\s+/gi, ' vs ')
@@ -27,6 +31,20 @@ export function cleanEventText(text) {
 
 function pad2(n) {
   return String(n).padStart(2, '0');
+}
+
+/** Comprueba si una línea describe un enfrentamiento entre dos equipos/competidores. */
+export function isMatchLine(text) {
+  const clean = cleanEventText(text);
+  if (!/\bvs\b/i.test(clean)) return false;
+  const parts = clean.split(/\bvs\b/i).map(p => p.trim());
+  return parts.length === 2 && parts[0].length >= 2 && parts[1].length >= 2;
+}
+
+/** Detecta líneas de pie de mensaje o enlaces de respaldo del canal para no asociarlos como partidos. */
+export function isPromoLine(text) {
+  const clean = cleanEventText(text).toLowerCase();
+  return PROMO_PREFIX_RE.test(clean);
 }
 
 /**
@@ -57,7 +75,8 @@ export function expandMessageText(msg) {
 
 /**
  * Parsea un texto y devuelve [{ time, minutes, title, competition, links: [url] }].
- * Solo devuelve eventos con hora y al menos un enlace.
+ * Admite eventos con hora explícita y también partidos formateados como "Equipo A vs Equipo B"
+ * agrupados bajo cabeceras de competición y seguidos de uno o varios enlaces.
  */
 export function parseEventsFromText(text) {
   const lines = String(text || '').split(/\r?\n/).map(l => l.trim());
@@ -76,6 +95,7 @@ export function parseEventsFromText(text) {
     const textPart = line.replace(URL_RE, ' ').trim();
     const timeMatch = textPart && textPart.length <= 160 ? textPart.match(TIME_RE) : null;
 
+    // 1. Línea con hora explícita (ej: 19:00 Real Sociedad vs Real Madrid)
     if (timeMatch) {
       flush();
       const h = Number(timeMatch[1]);
@@ -85,7 +105,22 @@ export function parseEventsFromText(text) {
       continue;
     }
 
+    // 2. Línea de enfrentamiento sin hora (ej: Real Sociedad 🆚 Real Madrid)
+    if (isMatchLine(textPart)) {
+      flush();
+      const matchTitle = cleanEventText(textPart);
+      cur = { time: '', minutes: null, label: matchTitle, title: matchTitle, competition: header, links: [...urls] };
+      continue;
+    }
+
     const clean = cleanEventText(textPart);
+
+    // 3. Enlaces promocionales / respaldo de canal (ej: "Nunca perdida: https://...")
+    if (isPromoLine(clean)) {
+      flush();
+      continue;
+    }
+
     if (cur) {
       if (clean) {
         if (!cur.title && cur.links.length === 0) {
@@ -107,10 +142,16 @@ export function parseEventsFromText(text) {
     const links = [...new Set(b.links)];
     if (!links.length) continue;
     let title = b.title || b.label;
-    let competition = b.title ? (b.label || b.competition) : b.competition;
+    let competition = b.competition || (b.title ? b.label : '');
     if (!title) title = competition || 'Evento';
     if (competition && competition.toLowerCase() === title.toLowerCase()) competition = '';
-    events.push({ time: b.time, minutes: b.minutes, title, competition: competition || '', links });
+    events.push({
+      time: b.time || '',
+      minutes: b.minutes != null && !isNaN(b.minutes) ? b.minutes : null,
+      title,
+      competition: competition || '',
+      links,
+    });
   }
   return events;
 }
@@ -124,7 +165,16 @@ export function classifyLink(url) {
     host = u.hostname.replace(/^www\./i, '').toLowerCase();
     path = u.pathname.toLowerCase();
   } catch (_) {
+    // Manejo de protocolos no estándar (como acestream://)
+    if (String(url || '').toLowerCase().startsWith('acestream://')) {
+      return { url, kind: 'acestream', playable: false, label: 'AceStream', host: 'acestream' };
+    }
     return { url, kind: 'web', playable: false, label: 'Enlace', host: '' };
+  }
+
+  // 0. Enlaces AceStream (acestream://...)
+  if (url.toLowerCase().startsWith('acestream://')) {
+    return { url, kind: 'acestream', playable: false, label: 'AceStream', host: 'acestream' };
   }
 
   // 1. Enlace directo HLS (.m3u8)
@@ -180,6 +230,7 @@ export function classifyLink(url) {
 
 /** Estado temporal del evento respecto a la hora local actual. */
 export function eventStatus(ev, now = new Date()) {
+  if (ev.minutes == null || isNaN(ev.minutes)) return 'upcoming';
   const nowMin = now.getHours() * 60 + now.getMinutes();
   const diff = nowMin - ev.minutes;
   if (diff < -15) return 'upcoming';
