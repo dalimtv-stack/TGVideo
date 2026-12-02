@@ -13,7 +13,7 @@ export function focusTv(el, { smooth = true } = {}) {
   el.focus({ preventScroll: true });
   const behavior = smooth ? 'smooth' : 'auto';
   const scroller = el.closest('.tv-skin');
-  if (el.closest('.tv-home-hero') || el.classList.contains('tv-profile')) {
+  if (el.closest('.tv-home-hero') || el.classList.contains('tv-profile') || el.classList.contains('tv-search-trigger')) {
     scroller?.scrollTo?.({ top: 0, behavior });
     return;
   }
@@ -40,17 +40,66 @@ export function attachTvNav(root) {
       if (dir !== 'up') return;
       e.preventDefault();
       e.stopPropagation();
-      focusTv(root.querySelector('.tv-back'));
+      const chip = root.querySelector('.tv-sort-chip.is-active') || root.querySelector('.tv-sort-chip') || root.querySelector('.tv-back');
+      focusTv(chip);
       return;
     }
     if (cur.closest('.carousel-view')) return; // botón Tráiler: lo gestiona el carrusel
 
+    // Salto directo hacia abajo desde cabecera al carrusel
+    if ((cur.classList.contains('tv-back') || cur.classList.contains('tv-sort-chip')) && dir === 'down') {
+      const stage = root.querySelector('.carousel-stage');
+      if (stage) {
+        e.preventDefault();
+        e.stopPropagation();
+        stage.focus({ preventScroll: true });
+        return;
+      }
+    }
+
+    // Navegación en pantalla de búsqueda TV
+    if (cur.id === 'tv-search-input') {
+      if (dir === 'down') {
+        const firstCard = root.querySelector('.tv-search-grid .tv-card');
+        if (firstCard) { e.preventDefault(); e.stopPropagation(); focusTv(firstCard); return; }
+      }
+      if (dir === 'left') {
+        const backBtn = root.querySelector('.tv-back');
+        if (backBtn) { e.preventDefault(); e.stopPropagation(); focusTv(backBtn); return; }
+      }
+      if (dir === 'right') {
+        const clearBtn = root.querySelector('#tv-search-clear');
+        if (clearBtn && !clearBtn.hidden) { e.preventDefault(); e.stopPropagation(); focusTv(clearBtn); return; }
+      }
+    }
+    if (cur.id === 'tv-search-clear') {
+      if (dir === 'left') { e.preventDefault(); e.stopPropagation(); focusTv(root.querySelector('#tv-search-input')); return; }
+      if (dir === 'down') {
+        const firstCard = root.querySelector('.tv-search-grid .tv-card');
+        if (firstCard) { e.preventDefault(); e.stopPropagation(); focusTv(firstCard); return; }
+      }
+    }
+    if (cur.classList.contains('tv-back') && root.classList.contains('tv-search')) {
+      if (dir === 'right' || dir === 'down') {
+        e.preventDefault();
+        e.stopPropagation();
+        focusTv(root.querySelector('#tv-search-input'));
+        return;
+      }
+    }
+    if (cur.classList.contains('tv-card') && cur.closest('.tv-search-grid') && dir === 'up') {
+      const grid = root.querySelector('.tv-search-grid');
+      const neighbor = findNeighbor(root, cur, 'up');
+      if (!neighbor || !grid.contains(neighbor)) {
+        e.preventDefault();
+        e.stopPropagation();
+        focusTv(root.querySelector('#tv-search-input'));
+        return;
+      }
+    }
+
     e.preventDefault();
     e.stopPropagation();
-    if (cur.classList.contains('tv-back') && dir === 'down') {
-      const stage = root.querySelector('.carousel-stage');
-      if (stage) { stage.focus({ preventScroll: true }); return; }
-    }
     const next = findNeighbor(root, cur, dir);
     if (next) focusTv(next);
   };
