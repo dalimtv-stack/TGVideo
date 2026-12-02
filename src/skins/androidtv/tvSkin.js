@@ -7,10 +7,12 @@ import { mountCarousel, destroyCarousel } from '../../ui/carouselView.js';
 import { profileAvatar } from '../../ui/settings.js';
 import { getCachedEvents, fetchTodayEvents } from '../../sports/eventsSources.js';
 import { eventStatus } from '../../sports/eventsParser.js';
+import { loadProgress } from '../../player/progress.js';
 import { countNews, markSectionSeen, badgeText, uploadMs } from './tvSkinPrefs.js';
-import { esc, wavesHtml, tvCardHtml, hydrateCards, bindCards } from './tvShared.js';
+import { esc, wavesHtml, tvCardHtml, hydrateCards, bindCards, titleName } from './tvShared.js';
 import { attachTvNav, focusTv } from './tvNav.js';
 import { renderTvSports } from './tvSports.js';
+import { renderTvSearch } from './tvSearch.js';
 
 export const TV_SECTIONS = [
   { id: 'peliculas', label: 'Películas' },
@@ -42,6 +44,7 @@ export function renderTvSkin(ctx) {
   const prevKey = document.activeElement?.closest?.('.tv-skin') ? document.activeElement.dataset.tvKey : null;
   destroyCarousel();
   document.documentElement.classList.add('skin-androidtv');
+  if (ctx.selectedSection === 'buscar') return renderTvSearch(app, ctx);
   const section = TV_SECTIONS.find(s => s.id === ctx.selectedSection);
   if (!section) return renderTvHome(app, ctx, prevKey);
   markSectionSeen(ctx.profile.id, section.id, section.id === 'deportes' ? liveEventsNow() : []);
@@ -57,6 +60,8 @@ export function clearTvSkinMarker() {
 function renderTvHome(app, ctx, prevKey) {
   const { profile, sectionDefs, rows, showHome, tg, sync } = ctx;
   const live = liveEventsNow();
+  const progress = loadProgress(profile.id);
+
   const menuHtml = TV_SECTIONS.map(s => {
     const n = countNews(profile.id, s.id, itemsOf(sectionDefs, s.id), s.id === 'deportes' ? live : []);
     return `<button type="button" class="tv-menu-btn" data-focusable data-section="${s.id}" data-tv-key="sec-${s.id}">
@@ -64,24 +69,38 @@ function renderTvHome(app, ctx, prevKey) {
         <span class="tv-badge" data-badge="${s.id}" ${n ? '' : 'hidden'}>${badgeText(n)}</span>
       </button>`;
   }).join('');
+
+  // Seguir viendo encima de las novedades
+  const continueRow = rows.find(r => r.id === 'continue');
   const newsRows = NEWS_ROW_IDS.map(id => rows.find(r => r.id === id)).filter(r => r?.items?.length);
-  const rowsHtml = newsRows.map(r => `
-      <section class="tv-row" data-row-id="${r.id}">
-        <h2 class="tv-row-title">${esc(NEWS_ROW_LABELS[r.id])}</h2>
-        <div class="tv-row-track">${r.items.map(t => tvCardHtml(t, { rowId: r.id })).join('')}</div>
+  const homeRows = [
+    ...(continueRow?.items?.length ? [{ id: 'continue', label: 'Seguir viendo', items: continueRow.items, wide: true }] : []),
+    ...newsRows.map(r => ({ id: r.id, label: NEWS_ROW_LABELS[r.id] || r.title, items: r.items, wide: false }))
+  ];
+
+  const rowsHtml = homeRows.map(r => `
+      <section class="tv-row ${r.id === 'continue' ? 'tv-row--continue' : ''}" data-row-id="${r.id}">
+        <h2 class="tv-row-title">${esc(r.label)}</h2>
+        <div class="tv-row-track">${r.items.map(t => tvCardHtml(t, { rowId: r.id, wide: r.wide, progress })).join('')}</div>
       </section>`).join('');
 
   app.innerHTML = `
     <div class="screen home-screen tv-skin tv-home" data-tv-screen="home">
       ${wavesHtml()}
+      <button type="button" class="tv-search-trigger" data-focusable data-tv-key="search" aria-label="Buscar en la biblioteca">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+      </button>
       <button type="button" class="tv-profile" data-focusable data-tv-key="profile" aria-label="Perfil y ajustes: ${esc(profile.name)}">
         <span class="avatar small">${profileAvatar(profile)}</span>
       </button>
       <section class="tv-home-hero">
         <nav class="tv-menu" aria-label="Categorías">${menuHtml}</nav>
-        ${newsRows.length ? '<div class="tv-hint" aria-hidden="true"><span>⌄</span>Novedades</div>' : ''}
+        ${homeRows.length ? `<div class="tv-hint" aria-hidden="true"><span>⌄</span>${esc(homeRows[0].label)}</div>` : ''}
       </section>
-      ${newsRows.length ? `<section class="tv-home-news">${rowsHtml}</section>` : ''}
+      ${homeRows.length ? `<section class="tv-home-news">${rowsHtml}</section>` : ''}
     </div>`;
 
   const root = app.querySelector('.tv-skin');
@@ -95,6 +114,7 @@ function renderTvHome(app, ctx, prevKey) {
     btn.onclick = () => showHome(tg, sync, profile, { fast: true, selectedSection: btn.dataset.section });
   });
   root.querySelector('.tv-profile').onclick = () => ctx.openProfileMenu();
+  root.querySelector('.tv-search-trigger').onclick = () => renderTvSearch(app, ctx);
 
   // Eventos en directo para el contador de Deportes (una vez por sesión, sin bloquear)
   if (!eventsRefreshStarted && tg) {
@@ -119,32 +139,88 @@ function renderTvHome(app, ctx, prevKey) {
   }, 60);
 }
 
+function sortCategoryItems(items, sortKey) {
+  const copy = [...items];
+  if (sortKey === 'año') {
+    return copy.sort((a, b) => {
+      const ya = parseInt(a?.metadata?.date || a?.metadata?.year || a?.yearHint) || 0;
+      const yb = parseInt(b?.metadata?.date || b?.metadata?.year || b?.yearHint) || 0;
+      return yb - ya || titleName(a).localeCompare(titleName(b), 'es', { numeric: true });
+    });
+  }
+  if (sortKey === 'nombre') {
+    return copy.sort((a, b) => titleName(a).localeCompare(titleName(b), 'es', { sensitivity: 'base', numeric: true }));
+  }
+  if (sortKey === 'puntuacion') {
+    return copy.sort((a, b) => {
+      const va = Number(a?.metadata?.voteAverage ?? a?.metadata?.vote_average ?? 0);
+      const vb = Number(b?.metadata?.voteAverage ?? b?.metadata?.vote_average ?? 0);
+      return vb - va || uploadMs(b) - uploadMs(a);
+    });
+  }
+  return copy.sort((a, b) => uploadMs(b) - uploadMs(a));
+}
+
 function renderTvCategory(app, ctx, section) {
   const { profile, tg, sync } = ctx;
-  // Primero las últimas subidas
-  const items = [...itemsOf(ctx.sectionDefs, section.id)].sort((a, b) => uploadMs(b) - uploadMs(a));
+  const rawItems = itemsOf(ctx.sectionDefs, section.id);
+  let currentSort = 'subida';
+  let items = sortCategoryItems(rawItems, currentSort);
+
   app.innerHTML = `
     <div class="screen home-screen tv-skin tv-category" data-tv-screen="${section.id}">
       ${wavesHtml()}
       <header class="tv-cat-header">
         <button type="button" class="tv-back" data-focusable data-tv-key="back" aria-label="Volver">‹</button>
-        <div class="tv-cat-title">${esc(section.label)} <span>· Últimas subidas</span></div>
+        <div class="tv-cat-title">${esc(section.label)}</div>
+        <div class="tv-sort-chips" role="group" aria-label="Ordenar contenido">
+          <button type="button" class="tv-sort-chip is-active" data-focusable data-sort="subida" aria-pressed="true">Subida</button>
+          <button type="button" class="tv-sort-chip" data-focusable data-sort="año" aria-pressed="false">Año</button>
+          <button type="button" class="tv-sort-chip" data-focusable data-sort="nombre" aria-pressed="false">Nombre A-Z</button>
+          <button type="button" class="tv-sort-chip" data-focusable data-sort="puntuacion" aria-pressed="false">Puntuación</button>
+        </div>
       </header>
       <div class="tv-cat-host" id="tv-carousel-host">
         ${items.length ? '' : `<div class="tv-empty"><h2>Aún no hay ${esc(section.label.toLowerCase())}</h2><p>Cuando subas contenido a tus canales aparecerá aquí.</p></div>`}
       </div>
     </div>`;
+
   const root = app.querySelector('.tv-skin');
   attachTvNav(root);
+
   const goHome = () => { destroyCarousel(); ctx.showHome(tg, sync, profile, { fast: true, selectedSection: 'inicio' }); };
   root.querySelector('.tv-back').onclick = goHome;
-  if (!items.length) { setTimeout(() => focusTv(root.querySelector('.tv-back'), { smooth: false }), 60); return; }
-  mountCarousel(root.querySelector('#tv-carousel-host'), {
-    items,
-    mode: 'posters',
-    initialId: ctx.focusTitleId,
-    allTitles: ctx.titles,
-    onOpen: (t) => { if (t) ctx.libraryViews.showDetail(tg, sync, profile, t); },
+
+  const host = root.querySelector('#tv-carousel-host');
+
+  const mountCurrentCarousel = (itemList, initialId = null) => {
+    if (!itemList.length) return;
+    destroyCarousel();
+    mountCarousel(host, {
+      items: itemList,
+      mode: 'posters',
+      initialId,
+      allTitles: ctx.titles,
+      onOpen: (t) => { if (t) ctx.libraryViews.showDetail(tg, sync, profile, t); },
+    });
+  };
+
+  root.querySelectorAll('.tv-sort-chip').forEach(chip => {
+    chip.onclick = () => {
+      const sortKey = chip.dataset.sort;
+      if (sortKey === currentSort) return;
+      currentSort = sortKey;
+      root.querySelectorAll('.tv-sort-chip').forEach(c => {
+        const active = c === chip;
+        c.classList.toggle('is-active', active);
+        c.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      items = sortCategoryItems(rawItems, currentSort);
+      mountCurrentCarousel(items);
+    };
   });
+
+  if (!items.length) { setTimeout(() => focusTv(root.querySelector('.tv-back'), { smooth: false }), 60); return; }
+  mountCurrentCarousel(items, ctx.focusTitleId);
   setTimeout(() => root.querySelector('.carousel-stage')?.focus({ preventScroll: true }), 80);
 }
