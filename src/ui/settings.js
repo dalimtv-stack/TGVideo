@@ -14,6 +14,7 @@ import { pruneOverrides, getOverridesSizeBytes } from '../metadata/overrides.js'
 import { patchRemoteProfile, saveDeviceEntry } from '../settings/profileSync.js';
 import { isFocusableShown } from './visibility.js';
 import { openSelectPicker } from './tvSelect.js';
+import { SKIN_OPTIONS, getDeviceSkin, setDeviceSkin, getTvWaves, setTvWaves } from '../skins/androidtv/tvSkinPrefs.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -967,6 +968,15 @@ function showSkinSettings(profile, sync, onChanged) {
       <div class="skin-settings-grid">
         <div class="skin-settings-col">
           <fieldset class="settings-section">
+            <legend class="settings-legend">Skin de este dispositivo</legend>
+            <input type="hidden" name="skin" value="${getDeviceSkin()}">
+            <input type="hidden" name="tvWaves" value="${getTvWaves() ? '1' : '0'}">
+            <div class="skin-choice" role="radiogroup" aria-label="Skin" style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+              ${SKIN_OPTIONS.map(o => `<button type="button" class="btn-ghost skin-choice-btn" data-focusable data-skin="${o.id}" role="radio" aria-checked="${getDeviceSkin() === o.id}" style="flex:1;font-weight:600;${getDeviceSkin() === o.id ? 'border-color:#fff;background:rgba(255,255,255,0.14);' : ''}">${o.label}</button>`).join('')}
+            </div>
+            <button type="button" class="btn-ghost" data-focusable id="btn-skin-waves" style="margin-top:0.5rem;width:100%;">Fondo animado (Android TV): ${getTvWaves() ? 'Sí' : 'No'}</button>
+          </fieldset>
+          <fieldset class="settings-section" style="margin-top:0.4rem;">
             <legend class="settings-legend">Novedades</legend>
             <button type="button" class="btn-ghost" data-focusable id="btn-skin-news">Configurar Novedades</button>
           </fieldset>
@@ -1006,6 +1016,24 @@ function showSkinSettings(profile, sync, onChanged) {
   `, 'Personaliza la apariencia de este dispositivo');
   overlay.querySelector('.settings-dialog').classList.add('settings-dialog--fullscreen');
   overlay.querySelector('#btn-skin-news').onclick = () => showNewsSettings(profile, sync, onChanged);
+  const skinInput = overlay.querySelector('[name="skin"]');
+  overlay.querySelectorAll('.skin-choice-btn').forEach(btn => {
+    btn.onclick = () => {
+      skinInput.value = btn.dataset.skin;
+      overlay.querySelectorAll('.skin-choice-btn').forEach(b => {
+        const on = b === btn;
+        b.setAttribute('aria-checked', String(on));
+        b.style.borderColor = on ? '#fff' : '';
+        b.style.background = on ? 'rgba(255,255,255,0.14)' : '';
+      });
+    };
+  });
+  const wavesInput = overlay.querySelector('[name="tvWaves"]');
+  const wavesBtn = overlay.querySelector('#btn-skin-waves');
+  wavesBtn.onclick = () => {
+    wavesInput.value = wavesInput.value === '1' ? '0' : '1';
+    wavesBtn.textContent = `Fondo animado (Android TV): ${wavesInput.value === '1' ? 'Sí' : 'No'}`;
+  };
 
   const controls = [
     ['uiScale', 'skin-scale-label', UI_SCALE_LEVELS, '--ui-scale'],
@@ -1050,7 +1078,14 @@ function showSkinSettings(profile, sync, onChanged) {
       localStorage.setItem('tgvideo_device_pixel_zoom', String(pixelZoom));
       localStorage.setItem(`tgvideo_scale_${profile.id}`, String(uiScale));
     }
+    const skin = form.elements.skin.value === 'androidtv' ? 'androidtv' : 'default';
+    const tvWaves = form.elements.tvWaves.value === '1';
+    const skinChanged = skin !== getDeviceSkin() || tvWaves !== getTvWaves();
+    setDeviceSkin(skin);
+    setTvWaves(tvWaves);
     const skinPatch = {
+      skin,
+      tv_waves: tvWaves,
       ui_scale: uiScale,
       carousel_posters_scale: carouselPostersScale,
       carousel_logos_scale: carouselLogosScale,
@@ -1060,6 +1095,7 @@ function showSkinSettings(profile, sync, onChanged) {
     applyDevicePixelZoom(pixelZoom);
     applyProfileScale(profile);
     close();
+    if (skinChanged) onChanged?.(); // redibuja la home con la skin elegida
 
     // Enfocar de forma estable el botón del modal anterior (Ajustes de dispositivo) sin recargar la pantalla detrás
     const focusPrevModal = () => {
