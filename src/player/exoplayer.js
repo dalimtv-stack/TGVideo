@@ -172,7 +172,7 @@ export async function playExoPlayer(opts) {
   };
 
   // ---- Estado del arranque (solo al iniciar): el usuario ve qué está pasando hasta el primer fotograma ----
-  const startup = { done: false, t0: 0, bytes: 0, lastBytes: 0, lastAt: 0, mbps: 0, retries: 0, big: false, sizeText: '', timer: null };
+  const startup = { done: false, t0: 0, lastByteAt: 0, bytes: 0, lastBytes: 0, lastAt: 0, mbps: 0, retries: 0, big: false, sizeText: '', timer: null };
   const fmtMB = (n) => `${(n / 1048576).toLocaleString('es-ES', { maximumFractionDigits: 1, minimumFractionDigits: 1 })} MB`;
   const fmtSize = (n) => n >= 1073741824
     ? `${(n / 1073741824).toLocaleString('es-ES', { maximumFractionDigits: 1 })} GB`
@@ -196,13 +196,14 @@ export async function playExoPlayer(opts) {
     if (startup.mbps > 0) parts.push(`${startup.mbps.toLocaleString('es-ES', { maximumFractionDigits: 1 })} MB/s`);
     if (ev && ev.bufferedTime > 0) {
       const ahead = Math.max(0, ev.bufferedTime - (ev.currentTime || 0));
-      parts.push(`búfer ${ahead.toLocaleString('es-ES', { maximumFractionDigits: 1 })} s de ${startup.big ? 5 : 2.5} s`);
+      parts.push(`búfer ${ahead.toLocaleString('es-ES', { maximumFractionDigits: 1 })} s de 2,5 s`);
     }
     if (startup.retries > 0) parts.push(`${startup.retries} reintento${startup.retries === 1 ? '' : 's'}`);
     let text = parts.join(' · ');
     if (startup.sizeText) text = `${startup.sizeText}\n${text}`;
-    const waited = (now - startup.t0) / 1000;
-    if (waited > 20) text += `\nTelegram responde lento (${Math.round(waited)} s), sigue cargando…`;
+    // Solo se avisa si de verdad no llegan datos (antes se avisaba por tiempo total, aunque descargara bien)
+    const stalled = (now - (startup.lastByteAt || startup.t0)) / 1000;
+    if (stalled > 8) text += `\nEsperando datos de Telegram (${Math.round(stalled)} s sin recibir), sigue intentándolo…`;
     return text;
   };
   const finishStartup = () => {
@@ -570,7 +571,7 @@ export async function playExoPlayer(opts) {
           headers: { 'Content-Type': 'application/octet-stream' },
           body: chunk
         });
-        if (!startup.done) startup.bytes += chunk?.length || 0;
+        if (!startup.done) { startup.bytes += chunk?.length || 0; if (chunk?.length) startup.lastByteAt = Date.now(); }
       } catch (err) {
         console.warn('[exoplayer] Error descargando bloque de Telegram:', err);
         if (!startup.done) {

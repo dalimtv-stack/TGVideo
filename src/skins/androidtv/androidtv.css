@@ -80,6 +80,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  padding-top: 14vh; /* botones algo más abajo que el centro exacto */
   box-sizing: border-box;
   scroll-snap-align: start;
   scroll-snap-stop: always;
@@ -128,31 +129,38 @@
 .tv-badge[hidden] { display: none; }
 .tv-hint {
   position: absolute !important;
-  bottom: 3.5vh;
+  bottom: 2.5vh;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   align-items: center;
-  color: rgba(255, 255, 255, 0.45);
-  font-size: clamp(0.75rem, 0.95vw, 1rem);
+  color: rgba(255, 255, 255, 0.22);
+  font-size: 1.6vh;
   letter-spacing: 0.04em;
+  pointer-events: none;
 }
 .tv-hint span { display: block; font-size: 1.5em; line-height: 1; margin-bottom: 0.15em; animation: tv-hint 2.4s ease-in-out infinite; }
 @keyframes tv-hint { 50% { transform: translateY(5px); } }
 
-/* ---- Filas horizontales (Página 2 en adelante) ---- */
-.tv-home-news {
-  min-height: 100vh;
-  min-height: 100dvh;
-  padding: 5vh 0 12vh;
-  box-sizing: border-box;
-  scroll-snap-align: start;
-  scroll-snap-stop: always;
-}
+/* ---- Filas horizontales: en Inicio cada fila es una página entera ----
+   Página 1: botones · Página 2: Seguir viendo · Página 3: Novedades en Películas · Página 4: Novedades en Series */
+.tv-home-news { padding: 0; }
 .tv-row {
   margin: 0 0 3.2vh;
   scroll-margin-top: 4vh;
+}
+.tv-home .tv-home-news > .tv-row {
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  box-sizing: border-box;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+  scroll-margin-top: 0;
 }
 .tv-row-title { margin: 0 4vw 0.6rem; font-size: clamp(1rem, 1.5vw, 1.6rem); font-weight: 700; }
 .tv-row-track {
@@ -223,7 +231,31 @@
 .tv-cat-title span { color: rgba(255, 255, 255, 0.5); font-weight: 500; }
 .tv-cat-host { height: 87vh; height: calc(100dvh - 11vh); padding-top: 2vh; box-sizing: border-box; display: flex; flex-direction: column; }
 .tv-skin .carousel-view { background: transparent; }
-.tv-skin .carousel-stage { height: clamp(320px, 54vh, 600px); }
+/* El carrusel de la skin TV se mide en alto de pantalla (vh), no en píxeles ni con la escala de
+   portadas de la skin predeterminada (que multiplicaba por 1,83 y no cabía en una TV de 540 px CSS):
+   así la portada enfocada siempre entra entera y centrada, a cualquier resolución. */
+.tv-skin .carousel-view.carousel-mode-posters .carousel-stage {
+  height: 58vh !important;
+  padding: 0 !important;
+}
+.tv-skin .carousel-view.carousel-mode-posters .carousel-track { gap: 1.2vh; }
+.tv-skin .carousel-view.carousel-mode-posters .carousel-item {
+  height: 40vh !important;
+  transform: scale(0.9) !important;
+}
+.tv-skin .carousel-view.carousel-mode-posters .carousel-item.is-active,
+.tv-skin .carousel-view.carousel-mode-posters .carousel-stage:focus .carousel-item.is-active,
+.tv-skin .carousel-view.carousel-mode-posters .carousel-stage:focus-visible .carousel-item.is-active,
+.tv-skin .carousel-view.carousel-mode-posters .carousel-stage.dpad-focused .carousel-item.is-active {
+  transform: scale(1.3) !important; /* 40vh × 1,3 = 52vh: cabe en los 58vh del escenario con el borde de foco */
+  margin: 0 5vh !important;
+}
+.tv-skin .carousel-view.carousel-mode-posters .carousel-title { font-size: 3.4vh; max-width: 80vw; }
+.tv-skin .carousel-view.carousel-mode-posters .carousel-meta { font-size: 2.1vh; }
+.tv-skin .carousel-view.carousel-mode-posters .carousel-count { font-size: 1.8vh; }
+.tv-skin .carousel-view.carousel-mode-posters .age-rating-badge { font-size: 1.7vh; }
+.tv-skin .carousel-view.carousel-mode-posters .carousel-info { gap: 0.8vh; padding-top: 1vh; overflow: hidden; }
+.tv-skin .carousel-view.carousel-mode-posters .carousel-trailer-btn { font-size: 2vh; padding: 0.9vh 2.4vh; }
 .tv-skin .carousel-stage:focus { box-shadow: none; }
 .tv-skin .carousel-info { text-align: center; align-items: center; }
 .tv-skin .carousel-title { font-weight: 800; letter-spacing: -0.01em; }
@@ -438,4 +470,4 @@
   grid-template-columns: repeat(auto-fill, minmax(clamp(130px, 11vw, 180px), 1fr));
   gap: 1.5rem 1.2rem;
   padding-bottom: 3rem;
-}
+}

@@ -93,7 +93,7 @@ export function handleBack() {
     else nextUp.remove();
     return true;
   }
-  const overlay = document.querySelector('.settings-overlay');
+  const overlay = [...document.querySelectorAll('.settings-overlay')].at(-1);
   if (overlay) {
     const closeBtn = overlay.querySelector('[aria-label="Cerrar"]');
     if (closeBtn) {
@@ -190,7 +190,9 @@ function getBottomUploadBarTarget() {
 
 function move(dir) {
   // Si hay un modal abierto, limitar la navegación a los elementos dentro del modal
-  const modalEl = document.querySelector('.tv-select-overlay') || document.querySelector('.pc-context-menu, .admin-modal-overlay, .modal-overlay, .settings-overlay, .player-tracks-overlay, .player-next-up, .carousel-trailer-modal');
+  // Con modales apilados (p. ej. Skin abierto encima de Ajustes de dispositivo) manda el ÚLTIMO abierto:
+  // antes se cogía el primero y el mando saltaba al modal de debajo.
+  const modalEl = document.querySelector('.tv-select-overlay') || [...document.querySelectorAll('.pc-context-menu, .admin-modal-overlay, .modal-overlay, .settings-overlay, .player-tracks-overlay, .player-next-up, .carousel-trailer-modal')].at(-1);
   const scope = modalEl || document;
   const items = [...scope.querySelectorAll('[data-focusable]')].filter(isFocusableShown);
   if (!items.length) return;

@@ -960,6 +960,71 @@ function deviceSettings(profile, sync, onChanged) {
   };
 }
 
+/**
+ * Mando en el modal Skin: arriba/abajo recorren los controles en orden de lectura (los botones de
+ * skin cuentan como una sola fila) y nunca salen del modal; izquierda/derecha cambian de skin o
+ * mueven el deslizador. El foco empieza en la skin elegida, no en los deslizadores.
+ */
+function attachSkinFormNav(overlay) {
+  const form = overlay.querySelector('.skin-settings-form');
+  if (!form) return;
+  const closeBtn = overlay.querySelector('[aria-label="Cerrar"]');
+  const skinBtns = () => [...form.querySelectorAll('.skin-choice-btn')];
+  const checkedSkin = () => skinBtns().find(b => b.getAttribute('aria-checked') === 'true') || skinBtns()[0];
+  const stops = () => {
+    const list = [];
+    let skinAdded = false;
+    for (const el of form.querySelectorAll('[data-focusable]')) {
+      if (!isFocusableShown(el)) continue;
+      if (el.classList.contains('skin-choice-btn')) {
+        if (!skinAdded) { list.push('skin'); skinAdded = true; }
+        continue;
+      }
+      list.push(el);
+    }
+    return list;
+  };
+  const go = (el) => {
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  };
+  form.addEventListener('keydown', (e) => {
+    const cur = document.activeElement;
+    if (!form.contains(cur)) return;
+    const isSkin = cur.classList.contains('skin-choice-btn');
+    const isRange = cur.tagName === 'INPUT' && cur.type === 'range';
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      if (isRange) return; // el deslizador cambia de valor
+      e.preventDefault();
+      e.stopPropagation();
+      if (isSkin) {
+        const btns = skinBtns();
+        const i = btns.indexOf(cur) + (e.key === 'ArrowRight' ? 1 : -1);
+        if (btns[i]) go(btns[i]);
+      }
+      return;
+    }
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    e.stopPropagation();
+    const list = stops();
+    const idx = list.indexOf(isSkin ? 'skin' : cur);
+    const next = list[idx + (e.key === 'ArrowDown' ? 1 : -1)];
+    if (next === 'skin') go(checkedSkin());
+    else if (next) go(next);
+    else if (e.key === 'ArrowUp') go(closeBtn);
+  });
+  // Desde la X de cerrar, abajo vuelve a la fila de skins
+  closeBtn?.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    e.stopPropagation();
+    go(checkedSkin());
+  });
+  setTimeout(() => go(checkedSkin()), 60);
+}
+
 // Configuración visual independiente para facilitar futuras skins.
 function showSkinSettings(profile, sync, onChanged) {
   const device = getDeviceSettings(profile);
@@ -1052,6 +1117,8 @@ function showSkinSettings(profile, sync, onChanged) {
     input.addEventListener('input', update);
     update();
   }
+  attachSkinFormNav(overlay);
+
   const zoomInput = overlay.querySelector('[name="pixelZoom"]');
   const zoomLabel = overlay.querySelector('#skin-zoom-label');
   const updateZoom = () => {

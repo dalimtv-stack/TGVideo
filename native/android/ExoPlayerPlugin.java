@@ -224,10 +224,10 @@ public class ExoPlayerPlugin extends Plugin {
             // altibajos de Telegram. Límite en MB para no agotar la memoria de los Android TV.
             loadControl = new DefaultLoadControl.Builder()
                     .setBufferDurationsMs(
-                            60000,  // minBufferMs: 60s
-                            150000, // maxBufferMs: 150s
-                            5000,   // bufferForPlaybackMs: 5s antes de empezar
-                            12000   // bufferForPlaybackAfterRebufferMs: 12s tras un corte
+                            50000,  // minBufferMs: 50s
+                            120000, // maxBufferMs: 120s
+                            2500,   // bufferForPlaybackMs: arranca con 2,5s (antes 5s: tardaba mucho en empezar)
+                            5000    // bufferForPlaybackAfterRebufferMs: 5s tras un corte (antes 12s: se quedaba «bloqueado»)
                     )
                     .setTargetBufferBytes(bigTargetBufferBytes())
                     .setBackBuffer(10000, true)

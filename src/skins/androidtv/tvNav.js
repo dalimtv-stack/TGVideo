@@ -22,10 +22,10 @@ export function focusTv(el, { smooth = true } = {}) {
     const left = el.offsetLeft - (track.clientWidth - el.offsetWidth) / 2;
     track.scrollTo({ left: Math.max(0, left), behavior });
     const row = el.closest('.tv-row');
-    const hero = scroller?.querySelector('.tv-home-hero');
-    const isFirstRow = row && (!row.previousElementSibling || !row.previousElementSibling.classList.contains('tv-row'));
-    if (isFirstRow && hero) {
-      scroller?.scrollTo?.({ top: hero.offsetHeight, behavior });
+    if (row && scroller && row.closest('.tv-home-news')) {
+      // Inicio: cada fila ocupa una página entera; se lleva su página arriba del todo
+      const top = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+      scroller.scrollTo({ top: Math.max(0, Math.round(top)), behavior });
     } else {
       row?.scrollIntoView({ block: 'center', inline: 'nearest', behavior });
     }
@@ -163,4 +163,4 @@ export function attachTvNav(root) {
   };
   root.addEventListener('keydown', onKey, true);
   return () => root.removeEventListener('keydown', onKey, true);
-}
+}

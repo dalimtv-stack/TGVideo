@@ -4,15 +4,16 @@
 // Por qué existe: antes solo se pedía 1 trozo de 512 KB por delante de lo que reproducía el vídeo.
 // En archivos de mucho bitrate (remux 4K de 30 GB ≈ 4-8 MB/s) eso no daba la velocidad necesaria:
 // el reproductor vaciaba el búfer en ~3 s y se paraba ~2 s esperando la siguiente petición.
-// Ahora se mantienen varias descargas en paralelo (repartidas en varias conexiones, ver tgDownloadPool.js)
-// y una ventana de ~16 MB por delante.
+// Ahora se mantienen unas pocas descargas en paralelo (todas por la conexión de GramJS, ver
+// tgDownloadPool.js) y una ventana de ~20 MB por delante. Más descargas a la vez no dan más
+// velocidad por una sola conexión: solo alargan cada petición hasta que vencen los tiempos de espera.
 // Lo usan los tres reproductores (ArtPlayer, nativo y ExoPlayer) porque todos leen de stream.js.
 
 import { TG_CHUNK } from './tgDownloadPool.js';
 
-export const CHUNK = TG_CHUNK;     // 1 MB: tamaño máximo de petición a upload.getFile
-const AHEAD_CHUNKS = 32;           // ~16 MB por delante de la posición de reproducción
-const MAX_PREFETCH_INFLIGHT = 8;   // descargas anticipadas simultáneas con el sender de GramJS
+export const CHUNK = TG_CHUNK;     // 512 KB: tamaño de petición que admite iterDownload de GramJS
+const AHEAD_CHUNKS = 40;           // ~20 MB por delante de la posición de reproducción
+const MAX_PREFETCH_INFLIGHT = 6;   // descargas anticipadas simultáneas por la conexión de GramJS
 const MAX_CACHED = 56;             // ~28 MB en memoria por archivo (parte)
 const KEEP_BEHIND = 4;             // trozos ya leídos que se conservan (pequeños retrocesos)
 

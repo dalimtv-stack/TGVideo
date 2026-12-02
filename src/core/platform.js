@@ -38,11 +38,12 @@ export function isAndroidTV() {
 export function applyDevicePixelZoom(customZoom) {
   if (typeof document === 'undefined') return;
 
-  // Si la skin Android TV está activa, no se aplica zoom artificial:
-  // la skin TV ya usa unidades relativas fluidas (vh, vw, clamp) optimizadas para la resolución nativa de TV.
-  const isTvSkin = document.documentElement.classList.contains('skin-androidtv') ||
-    (typeof localStorage !== 'undefined' && localStorage.getItem('tgvideo_device_skin') === 'androidtv');
-  if (isTvSkin) {
+  // Las pantallas propias de la skin Android TV (inicio, categorías, búsqueda) usan vh/vw y van sin zoom.
+  // Pero las fichas, el reproductor y el resto de pantallas son las de la skin predeterminada y
+  // necesitan el mismo zoom que sin skin: antes se quitaba el zoom en toda la app y las fichas se
+  // veían enormes en Fire TV. Por eso se mira la pantalla montada, no solo la preferencia.
+  const isTvSkinScreen = !!document.querySelector('#app .tv-skin');
+  if (isTvSkinScreen) {
     document.documentElement.style.zoom = '';
     return;
   }
@@ -111,5 +112,20 @@ export function setupTvPlatform() {
   }
 
   applyDevicePixelZoom();
+  if (tvPlatformReady) return;
+  tvPlatformReady = true;
   window.addEventListener('resize', () => applyDevicePixelZoom());
+  // Al cambiar de pantalla (skin TV ⇄ ficha) se vuelve a decidir el zoom
+  const app = document.getElementById('app');
+  if (app && typeof MutationObserver !== 'undefined') {
+    let lastTvScreen = null;
+    new MutationObserver(() => {
+      const tvScreen = !!app.querySelector(':scope > .tv-skin');
+      if (tvScreen === lastTvScreen) return;
+      lastTvScreen = tvScreen;
+      applyDevicePixelZoom();
+    }).observe(app, { childList: true });
+  }
 }
+
+let tvPlatformReady = false;

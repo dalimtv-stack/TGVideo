@@ -74,7 +74,7 @@ export function tvCardHtml(t, { rowId = '', wide = false, progress = null } = {}
   }
 
   return `
-    <button type="button" class="tv-card ${wide ? 'tv-card--wide' : ''}" data-focusable data-title="${esc(t.id)}" data-row="${esc(rowId)}">
+    <button type="button" class="tv-card ${wide ? 'tv-card--wide' : ''}" data-focusable data-title="${esc(t.id)}" data-row="${esc(rowId)}" data-tv-key="card-${esc(rowId)}-${esc(t.id)}">
       <span class="tv-card-poster" style="--pc:${seedColor((t.grupo || '') + (t.nombre || ''))}">
         ${url ? `<img class="tv-card-img" src="${esc(src)}" data-poster-url="${esc(url)}" alt="" loading="lazy" decoding="async">` : ''}
         <span class="tv-card-fallback">${esc(name)}</span>
