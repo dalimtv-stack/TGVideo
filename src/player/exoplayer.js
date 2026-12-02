@@ -136,6 +136,7 @@ export async function playExoPlayer(opts) {
       <div class="player-loading" id="pl-loading">
         <div class="spinner"></div>
         <p id="pl-status">Abriendo túnel de streaming para ExoPlayer…</p>
+        <p id="pl-substatus" style="margin-top:.5rem;max-width:85%;color:#cbd5e1;font-size:.95rem;line-height:1.4;text-shadow:0 2px 6px rgba(0,0,0,.85);"></p>
       </div>
     </div>
   `;
@@ -145,6 +146,7 @@ export async function playExoPlayer(opts) {
   const osd = mount.querySelector('#pl-osd');
   const loading = mount.querySelector('#pl-loading');
   const statusEl = mount.querySelector('#pl-status');
+  const subStatusEl = mount.querySelector('#pl-substatus');
   const titleEl = mount.querySelector('#pl-title');
   const scrubber = mount.querySelector('#pl-scrubber');
   const scrubberBuf = mount.querySelector('#pl-scrubber-buf');
@@ -168,6 +170,49 @@ export async function playExoPlayer(opts) {
   const hideLoading = () => {
     if (loading) loading.style.display = 'none';
   };
+
+  // ---- Estado del arranque (solo al iniciar): el usuario ve qué está pasando hasta el primer fotograma ----
+  const startup = { done: false, t0: 0, bytes: 0, lastBytes: 0, lastAt: 0, mbps: 0, retries: 0, big: false, sizeText: '', timer: null };
+  const fmtMB = (n) => `${(n / 1048576).toLocaleString('es-ES', { maximumFractionDigits: 1, minimumFractionDigits: 1 })} MB`;
+  const fmtSize = (n) => n >= 1073741824
+    ? `${(n / 1073741824).toLocaleString('es-ES', { maximumFractionDigits: 1 })} GB`
+    : fmtMB(n);
+  const setStartupStatus = (main, detail = '') => {
+    if (startup.done || destroyed) return;
+    if (loading) loading.style.display = 'flex';
+    if (statusEl && main) statusEl.textContent = main;
+    if (subStatusEl) subStatusEl.textContent = detail;
+  };
+  const startupDetail = (ev) => {
+    if (ev) startup.lastEv = ev; else ev = startup.lastEv;
+    const now = Date.now();
+    if (now - startup.lastAt >= 1000) {
+      const dt = (now - (startup.lastAt || startup.t0)) / 1000;
+      if (dt > 0) startup.mbps = (startup.bytes - startup.lastBytes) / 1048576 / dt;
+      startup.lastBytes = startup.bytes;
+      startup.lastAt = now;
+    }
+    const parts = [`Descargado ${fmtMB(startup.bytes)}`];
+    if (startup.mbps > 0) parts.push(`${startup.mbps.toLocaleString('es-ES', { maximumFractionDigits: 1 })} MB/s`);
+    if (ev && ev.bufferedTime > 0) {
+      const ahead = Math.max(0, ev.bufferedTime - (ev.currentTime || 0));
+      parts.push(`búfer ${ahead.toLocaleString('es-ES', { maximumFractionDigits: 1 })} s de ${startup.big ? 5 : 2.5} s`);
+    }
+    if (startup.retries > 0) parts.push(`${startup.retries} reintento${startup.retries === 1 ? '' : 's'}`);
+    let text = parts.join(' · ');
+    if (startup.sizeText) text = `${startup.sizeText}\n${text}`;
+    const waited = (now - startup.t0) / 1000;
+    if (waited > 20) text += `\nTelegram responde lento (${Math.round(waited)} s), sigue cargando…`;
+    return text;
+  };
+  const finishStartup = () => {
+    if (startup.done) return;
+    startup.done = true;
+    clearInterval(startup.timer);
+    if (subStatusEl) subStatusEl.textContent = '';
+    hideLoading();
+  };
+  if (subStatusEl) subStatusEl.style.whiteSpace = 'pre-line';
 
   // 1. Gestión de Scrubbing interactivo
   const startScrubbing = async (initialTarget) => {
@@ -525,14 +570,19 @@ export async function playExoPlayer(opts) {
           headers: { 'Content-Type': 'application/octet-stream' },
           body: chunk
         });
+        if (!startup.done) startup.bytes += chunk?.length || 0;
       } catch (err) {
         console.warn('[exoplayer] Error descargando bloque de Telegram:', err);
+        if (!startup.done) {
+          startup.retries++;
+          setStartupStatus('Reintentando un bloque de Telegram…', startupDetail(null));
+        }
         await fetch(`http://127.0.0.1:${port}/error?requestId=${encodeURIComponent(requestId)}`, { method: 'POST' }).catch(() => {});
       }
     });
 
     readyListener = await ExoPlayerPlugin.addListener('onReady', (ev) => {
-      hideLoading();
+      finishStartup();
       if (typeof document !== 'undefined') {
         document.documentElement.classList.add('exoplayer-active');
         document.body.classList.add('exoplayer-active');
@@ -549,6 +599,7 @@ export async function playExoPlayer(opts) {
 
     metricListener = await ExoPlayerPlugin.addListener('onPerformanceMetric', (ev) => {
       if (ev?.type === 'firstFrame') {
+        finishStartup();
         console.info(`[exoplayer] Tiempo hasta primer fotograma: ${ev.elapsedMs} ms`);
       } else if (ev?.type === 'decoderInit') {
         console.info(`[exoplayer] Decodificador hardware: ${ev.decoder} (${ev.durationMs} ms)`);
@@ -563,7 +614,7 @@ export async function playExoPlayer(opts) {
         iconPause.style.display = isPlaying ? 'block' : 'none';
       }
       if (isPlaying) {
-        hideLoading();
+        finishStartup();
         showOsd();
       } else {
         const fileKey = String(file?.key || file?.id || file?.messageId || '');
@@ -592,7 +643,12 @@ export async function playExoPlayer(opts) {
 
     progressListener = await ExoPlayerPlugin.addListener('onPlaybackProgress', (ev) => {
       if (destroyed) return;
-      hideLoading();
+      if (!startup.done) {
+        // Arranque: se muestra el progreso del búfer inicial en vez de ocultar el cargador
+        setStartupStatus(ev?.state === 'buffering' || !ev?.state ? 'Cargando búfer inicial…' : 'Preparando la imagen…', startupDetail(ev));
+      } else {
+        hideLoading();
+      }
 
       if (ev.duration && ev.duration > 0) {
         currentDuration = ev.duration;
@@ -652,11 +708,24 @@ export async function playExoPlayer(opts) {
     });
 
     // Iniciar reproducción nativa con ExoPlayer
+    startup.t0 = Date.now();
+    startup.lastAt = startup.t0;
+    startup.big = size > 4 * 1024 * 1024 * 1024;
+    startup.sizeText = startup.big
+      ? `Archivo grande (${fmtSize(size)}): búfer ampliado`
+      : (size > 0 ? `Archivo de ${fmtSize(size)}` : '');
+    setStartupStatus(resumeAt > 5 ? `Iniciando ExoPlayer y saltando a ${formatTime(resumeAt)}…` : 'Iniciando ExoPlayer…', startupDetail(null));
+    startup.timer = setInterval(() => {
+      if (startup.done || destroyed) { clearInterval(startup.timer); return; }
+      if (subStatusEl) subStatusEl.textContent = startupDetail(null);
+    }, 1000);
     await ExoPlayerPlugin.play({
       url: streamUrl,
       resumeAt: Math.floor(resumeAt),
-      title: displayTitle
+      title: displayTitle,
+      size
     });
+    if (!startup.done) setStartupStatus('Pidiendo los primeros datos a Telegram…', startupDetail(null));
 
     // Controles táctiles y botones
     mount.querySelector('#pl-btn-playpause').onclick = () => {
