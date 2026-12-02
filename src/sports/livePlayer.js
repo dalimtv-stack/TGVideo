@@ -10,6 +10,7 @@ import { keepScreenOn } from '../player/wakeLock.js';
 import { isSnifferAvailable, resolveStream, cancelSniffer } from './streamSniffer.js';
 import { prepareCleanPage, findPlayerEmbedUrl } from './adShield.js';
 import { fetchPageHtml } from './webExtractor.js';
+import { checkFrameable } from './frameCheck.js';
 import { isCleanViewerAvailable, openCleanViewer, closeCleanViewer, setCleanViewerTop, setCleanViewerCursor, tapCleanViewer } from './cleanWebView.js';
 
 function esc(str) {
@@ -514,6 +515,58 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
     // para que el botón siga rotando player → original → strong → player (antes se quedaba en "original").
     let currentMode = 'original';
     let loadSeq = 0;
+    // Web final (tras acortadores como cutt.ly) y si prohíbe mostrarse en un iframe
+    let targetUrl = webUrl;
+    let frameBlocked = false;
+    let frameReason = '';
+
+    const removeBlockedPanel = () => { try { mount.querySelector('#live-frame-blocked')?.remove(); } catch (_) {} };
+    const openOutside = () => {
+      const openFn = originalWindowOpen || window.open;
+      if (isNativeAndroid()) {
+        // En la APK, navegar a otra web abre el navegador del sistema
+        try { window.location.href = targetUrl; } catch (_) {}
+        return;
+      }
+      try {
+        const w = openFn.call(window, targetUrl, '_blank', 'noopener');
+        if (!w) window.location.href = targetUrl;
+      } catch (_) {
+        window.location.href = targetUrl;
+      }
+    };
+    // La web no deja verse dentro de otra app: en vez de una pantalla vacía, se explica y se dan salidas
+    const showBlocked = (mode) => {
+      showMode(mode);
+      const old = mount.querySelector('#live-iframe');
+      try { if (old) { old.removeAttribute('srcdoc'); old.src = 'about:blank'; } } catch (_) {}
+      removeBlockedPanel();
+      const panel = document.createElement('div');
+      panel.id = 'live-frame-blocked';
+      panel.style.cssText = 'position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.9rem;padding:1.5rem;text-align:center;background:#000;color:#f3f4f6;z-index:5;';
+      const apkHint = isNativeAndroid()
+        ? '<p style="margin:0;color:#cbd5e1;font-size:.95rem;max-width:34rem;">Con la última APK se abre en el visor sin publicidad, que sí puede mostrarla.</p>'
+        : '';
+      panel.innerHTML = `
+        <p style="margin:0;font-size:1.15rem;font-weight:600;max-width:34rem;">Esta web no permite verse dentro de TGVideo</p>
+        <p style="margin:0;color:#cbd5e1;font-size:.95rem;max-width:34rem;">La propia web lo bloquea (${esc(frameReason || 'protección anti-iframe')}). Ábrela en el navegador para ver el directo.</p>
+        ${apkHint}
+        <div style="display:flex;gap:.6rem;flex-wrap:wrap;justify-content:center;">
+          <button type="button" class="player-osd-action-btn" id="live-blocked-open" data-focusable>↗ Abrir en el navegador</button>
+          <button type="button" class="player-osd-action-btn" id="live-blocked-strong" data-focusable>🧹 Probar limpieza fuerte</button>
+        </div>`;
+      (viewport || mount.querySelector('.live-player') || mount).appendChild(panel);
+      panel.querySelector('#live-blocked-open')?.addEventListener('click', (e) => { e.preventDefault(); openOutside(); });
+      panel.querySelector('#live-blocked-strong')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        setWebModePref('strong');
+        loadMode('strong');
+      });
+      setStatus('');
+      isPlaying = false;
+      markStarted();
+      try { panel.querySelector('#live-blocked-open')?.focus?.(); } catch (_) {}
+    };
 
     const showMode = (mode) => {
       currentMode = mode;
@@ -542,19 +595,22 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
         markStarted();
       });
       try { old.src = 'about:blank'; } catch (_) {}
+      removeBlockedPanel();
       old.replaceWith(nf);
       return nf;
     };
 
     const loadSrc = (src, mode) => {
       if (closed) return;
+      if (frameBlocked && (src === targetUrl || src === webUrl)) { showBlocked(mode); return; }
+      if (src === webUrl) src = targetUrl;
       const nf = freshIframe(SAFE_SANDBOX);
       if (!nf) return;
       nf.src = src;
       showMode(mode);
     };
 
-    const loadOriginal = (mode = 'original') => loadSrc(webUrl, mode);
+    const loadOriginal = (mode = 'original') => loadSrc(targetUrl, mode);
 
     const loadPlayerOnly = async () => {
       const seq = ++loadSeq;
@@ -570,7 +626,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       let embed = null;
       try {
         embed = await Promise.race([
-          findPlayerEmbedUrl(webUrl, (u) => fetchPageHtml(u)),
+          findPlayerEmbedUrl(targetUrl, (u) => fetchPageHtml(u)),
           new Promise((resolve) => setTimeout(() => resolve(null), 9000)),
         ]);
       } catch (_) {}
@@ -580,7 +636,8 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
         setStatus('Cargando solo el reproductor…');
         setTimeout(() => setStatus(''), 3000);
       } else {
-        loadSrc(webUrl, 'player');
+        if (frameBlocked) { showBlocked('player'); return; }
+        loadSrc(targetUrl, 'player');
         setStatus('No se pudo separar el reproductor; se carga la web completa sin ventanas emergentes.');
         setTimeout(() => setStatus(''), 4000);
       }
@@ -593,7 +650,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       let prepared = null;
       try {
         prepared = await Promise.race([
-          prepareCleanPage(webUrl, (u) => fetchPageHtml(u)),
+          prepareCleanPage(targetUrl, (u) => fetchPageHtml(u)),
           new Promise((resolve) => setTimeout(() => resolve(null), CLEAN_TIMEOUT_MS)),
         ]);
       } catch (err) {
@@ -602,6 +659,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       if (closed || seq !== loadSeq) return;
       if (!prepared?.srcdoc) {
         // Se mantiene el modo "strong" en el botón para que la siguiente pulsación vaya a "player"
+        if (frameBlocked) { showBlocked('strong'); setStatus('La limpieza fuerte tampoco funciona con esta web.'); setTimeout(() => setStatus(''), 4000); return; }
         loadOriginal('strong');
         setStatus('Esta web no admite la limpieza fuerte; se muestra la original. Pulsa el botón para cambiar de modo.');
         setTimeout(() => setStatus(''), 4000);
@@ -646,6 +704,16 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
           window.location.href = webUrl;
         }
       };
+    }
+
+    // Resolver acortadores y comprobar si la web prohíbe el iframe (antes: pantalla vacía sin aviso)
+    if (!isTrustedEmbed(webUrl)) {
+      setStatus('Comprobando la web…');
+      const info = await checkFrameable(webUrl);
+      if (closed) return close;
+      if (info?.finalUrl && /^https?:\/\//i.test(info.finalUrl)) targetUrl = info.finalUrl;
+      frameBlocked = info?.blocked === true;
+      frameReason = info?.reason || '';
     }
 
     if (sniffFailed) setStatus('No se pudo extraer la señal directa. Cargando reproductor web…');
