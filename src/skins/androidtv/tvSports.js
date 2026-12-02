@@ -16,8 +16,8 @@ function liveFrom(data) {
 
 function eventCardsHtml(live, loading) {
   const cards = live.map((ev, i) => `
-    <button type="button" class="tv-event-card" data-focusable data-live-idx="${i}" data-tv-key="ev-${esc(ev.time)}-${esc(ev.title)}">
-      <span class="tv-event-top"><span class="tv-event-time">${esc(ev.time)}</span><span class="tv-live"><i></i>EN DIRECTO</span></span>
+    <button type="button" class="tv-event-card" data-focusable data-live-idx="${i}" data-tv-key="ev-${esc(ev.time || 'hoy')}-${esc(ev.title)}">
+      <span class="tv-event-top"><span class="tv-event-time">${esc(ev.time || 'Hoy')}</span><span class="tv-live"><i></i>EN DIRECTO</span></span>
       <span class="tv-event-title">${esc(ev.title)}</span>
       ${ev.competition ? `<span class="tv-event-comp">${esc(ev.competition)}</span>` : ''}
     </button>`).join('');
