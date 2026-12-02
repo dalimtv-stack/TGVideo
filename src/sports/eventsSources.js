@@ -7,6 +7,7 @@
 import { Api } from 'telegram';
 import { createKV } from '../core/kv.js';
 import { expandMessageText, parseEventsFromText } from './eventsParser.js';
+import { fetchDailyTelegraphAgenda, enrichEventsWithGuide } from './telegraphAgenda.js';
 import { getGlobalEventSources, refreshGlobalConfigIfStale, saveGlobalEventSources } from '../settings/global.js';
 
 const kv = createKV();
@@ -398,17 +399,35 @@ function releaseSyncLock() {
 }
 
 function sortEvents(list) {
-  return list.sort((a, b) => (a.minutes - b.minutes) || a.title.localeCompare(b.title, 'es'));
+  return list.sort((a, b) => {
+    const minA = a.minutes != null && !isNaN(a.minutes) ? a.minutes : 9999;
+    const minB = b.minutes != null && !isNaN(b.minutes) ? b.minutes : 9999;
+    return (minA - minB) || (a.time || '').localeCompare(b.time || '') || a.title.localeCompare(b.title, 'es');
+  });
 }
 
 /** Combina eventos repetidos (misma hora y título) uniendo sus enlaces. */
 function mergeDuplicates(events) {
   const map = new Map();
   for (const ev of events) {
-    const key = `${ev.time}|${ev.title.toLowerCase().replace(/[^a-z0-9áéíóúñü]+/gi, '')}`;
-    const prev = map.get(key);
+    const normTitle = ev.title.toLowerCase().replace(/🆚|\bvs\.?\b/gi, ' vs ').replace(/[^a-z0-9áéíóúñü\s]+/gi, '').replace(/\s+/g, ' ').trim();
+    const key = `${ev.time || ''}|${normTitle}`;
+    let targetKey = key;
+    if (!ev.time) {
+      for (const k of map.keys()) {
+        if (k.endsWith(`|${normTitle}`)) {
+          targetKey = k;
+          break;
+        }
+      }
+    }
+    const prev = map.get(targetKey);
     if (prev) {
       prev.links = [...new Set([...prev.links, ...ev.links])];
+      if (!prev.time && ev.time) {
+        prev.time = ev.time;
+        prev.minutes = ev.minutes;
+      }
       if (!prev.competition && ev.competition) prev.competition = ev.competition;
       if (ev.sourceTitle && !prev.sources.includes(ev.sourceTitle)) prev.sources.push(ev.sourceTitle);
       if (ev.isManual) prev.isManual = true;
@@ -504,6 +523,13 @@ async function runSync(tg, { onProgress, canCopy = true } = {}) {
   let copyStopReason = canCopy ? '' : 'Otra ventana está sincronizando; esta solo lee.';
   let skippedForLimit = 0;
 
+  // Carga previa de la agenda deportiva diaria de Telegra.ph para enriquecer mensajes sin hora o sin enlaces acestream
+  const guideDate = range.startSec ? new Date(range.startSec * 1000) : new Date();
+  const guideEvents = await fetchDailyTelegraphAgenda(guideDate).catch(e => {
+    console.warn('[eventos] No se pudo leer la agenda de Telegraph:', e);
+    return [];
+  });
+
   onProgress?.({ index: 0, total, name: EVENTS_STORAGE_CHANNEL_TITLE });
 
   // 1. Canal central
@@ -555,7 +581,9 @@ async function runSync(tg, { onProgress, canCopy = true } = {}) {
         const sourceName = isCopied ? (header ? header[1].trim() : 'Eventos (copiado)') : 'Manual (tgstorage)';
         const textForParse = rawText.replace(/#tgsrc_[a-zA-Z0-9_\-]+/gi, '');
 
-        for (const ev of parseEventsFromText(textForParse)) {
+        const storageEvents = parseEventsFromText(textForParse);
+        enrichEventsWithGuide(storageEvents, guideEvents);
+        for (const ev of storageEvents) {
           allEvents.push({
             ...ev,
             sourceKey: isCopied ? `storage_copied_${srcTag}` : `storage_manual_${msg.id}`,
@@ -594,6 +622,7 @@ async function runSync(tg, { onProgress, canCopy = true } = {}) {
         if (!text || !/https?:\/\//i.test(text)) continue;
         const events = parseEventsFromText(text);
         if (!events.length) continue;
+        enrichEventsWithGuide(events, guideEvents);
 
         const refTag = `${sourceKey(src)}_${msg.id}`;
         const fp = contentFingerprint(text);
