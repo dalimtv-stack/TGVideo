@@ -5,16 +5,16 @@
 // En archivos de mucho bitrate (remux 4K de 30 GB ≈ 4-8 MB/s) eso no daba la velocidad necesaria:
 // el reproductor vaciaba el búfer en ~3 s y se paraba ~2 s esperando la siguiente petición.
 // Ahora se mantienen varias descargas en paralelo (repartidas en varias conexiones, ver tgDownloadPool.js)
-// y una ventana de ~48 MB por delante.
+// y una ventana de ~16 MB por delante.
 // Lo usan los tres reproductores (ArtPlayer, nativo y ExoPlayer) porque todos leen de stream.js.
 
 import { TG_CHUNK } from './tgDownloadPool.js';
 
 export const CHUNK = TG_CHUNK;     // 1 MB: tamaño máximo de petición a upload.getFile
-const AHEAD_CHUNKS = 48;           // ~48 MB por delante de la posición de reproducción
-const MAX_PREFETCH_INFLIGHT = 12;  // descargas anticipadas simultáneas (3 por conexión)
-const MAX_CACHED = 64;             // ~64 MB en memoria por archivo (parte)
-const KEEP_BEHIND = 3;             // trozos ya leídos que se conservan (pequeños retrocesos)
+const AHEAD_CHUNKS = 32;           // ~16 MB por delante de la posición de reproducción
+const MAX_PREFETCH_INFLIGHT = 8;   // descargas anticipadas simultáneas con el sender de GramJS
+const MAX_CACHED = 56;             // ~28 MB en memoria por archivo (parte)
+const KEEP_BEHIND = 4;             // trozos ya leídos que se conservan (pequeños retrocesos)
 
 // Medidor de velocidad para diagnóstico: window.__tgStreamStats y un aviso en consola cada 10 s
 const stats = { bytes: 0, since: Date.now(), mbps: 0 };
