@@ -72,6 +72,19 @@ public class ExoPlayerPlugin extends Plugin {
     private long lastSeekRequestedAt = 0;
     private String activeVideoDecoder = "desconocido";
 
+    // Búfer ampliado para archivos grandes
+    private static final long BIG_FILE_BYTES = 4L * 1024L * 1024L * 1024L; // > 4 GB
+    private static final int BIG_TARGET_BUFFER_BYTES = 256 * 1024 * 1024;  // 256 MB
+    private boolean bigBufferActive = false;
+
+    /** Hasta 256 MB, pero nunca más de un tercio de la memoria disponible para la app. */
+    private static int bigTargetBufferBytes() {
+        long maxHeap = Runtime.getRuntime().maxMemory();
+        long byHeap = maxHeap > 0 ? maxHeap / 3 : BIG_TARGET_BUFFER_BYTES;
+        long target = Math.max(64L * 1024L * 1024L, Math.min((long) BIG_TARGET_BUFFER_BYTES, byHeap));
+        return (int) target;
+    }
+
     @Override
     public void load() {
         super.load();
@@ -116,6 +129,8 @@ public class ExoPlayerPlugin extends Plugin {
         String url = call.getString("url");
         String mime = call.getString("mime", "");
         long resumeAtMs = (long) (call.getData().optDouble("resumeAt", 0.0) * 1000.0);
+        // Tamaño del archivo: los vídeos de más de 4 GB (mucho bitrate) usan un búfer mayor
+        final long fileSize = call.getData().optLong("size", 0L);
         playbackRequestedAt = System.currentTimeMillis();
 
         // Cabeceras HTTP opcionales (Referer, Origin, User-Agent, Cookie...)
@@ -136,8 +151,13 @@ public class ExoPlayerPlugin extends Plugin {
 
         getActivity().runOnUiThread(() -> {
             try {
+                boolean wantBig = fileSize > BIG_FILE_BYTES;
+                if (player != null && wantBig != bigBufferActive) {
+                    // El búfer se fija al crear el reproductor: se recrea si cambia el tipo de archivo
+                    stopPlayback();
+                }
                 if (player == null) {
-                    initExoPlayer();
+                    initExoPlayer(wantBig);
                 }
 
                 if (url != null) {
@@ -195,19 +215,37 @@ public class ExoPlayerPlugin extends Plugin {
      * Inicializa ExoPlayer con LoadControl optimizado, aceleración por hardware
      * y listeners analíticos de tiempo de respuesta.
      */
-    private void initExoPlayer() {
+    private void initExoPlayer(boolean bigFile) {
+        bigBufferActive = bigFile;
         // 1. Configuración de búfer ajustada (LoadControl)
-        // Reducimos tiempos de inicio y retenemos 30s de búfer posterior para rebobinados instantáneos
-        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(
-                        25000, // minBufferMs: 25s
-                        50000, // maxBufferMs: 50s
-                        2500,  // bufferForPlaybackMs: 2.5s para evitar saltos y arranques prematuros
-                        5000   // bufferForPlaybackAfterRebufferMs: 5s para reanudar con búfer fluido
-                )
-                .setBackBuffer(30000, true) // Retener 30s de historial de fotogramas clave
-                .setPrioritizeTimeOverSizeThresholds(true)
-                .build();
+        DefaultLoadControl loadControl;
+        if (bigFile) {
+            // Vídeos de más de 4 GB (remux 4K, 30-80 Mbps): búfer mucho mayor para aguantar los
+            // altibajos de Telegram. Límite en MB para no agotar la memoria de los Android TV.
+            loadControl = new DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                            60000,  // minBufferMs: 60s
+                            150000, // maxBufferMs: 150s
+                            5000,   // bufferForPlaybackMs: 5s antes de empezar
+                            12000   // bufferForPlaybackAfterRebufferMs: 12s tras un corte
+                    )
+                    .setTargetBufferBytes(bigTargetBufferBytes())
+                    .setBackBuffer(10000, true)
+                    .setPrioritizeTimeOverSizeThresholds(false)
+                    .build();
+        } else {
+            // Reducimos tiempos de inicio y retenemos 30s de búfer posterior para rebobinados instantáneos
+            loadControl = new DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                            25000, // minBufferMs: 25s
+                            50000, // maxBufferMs: 50s
+                            2500,  // bufferForPlaybackMs: 2.5s para evitar saltos y arranques prematuros
+                            5000   // bufferForPlaybackAfterRebufferMs: 5s para reanudar con búfer fluido
+                    )
+                    .setBackBuffer(30000, true) // Retener 30s de historial de fotogramas clave
+                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .build();
+        }
 
         // 2. RenderersFactory enfocado a decodificación por hardware con MediaCodec
         DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(getContext())
@@ -564,6 +602,9 @@ public class ExoPlayerPlugin extends Plugin {
                     ret.put("duration", dur > 0 ? dur / 1000.0 : 0.0);
                     ret.put("bufferedTime", buf > 0 ? buf / 1000.0 : 0.0);
                     ret.put("isPlaying", player.isPlaying());
+                    int st = player.getPlaybackState();
+                    ret.put("state", st == Player.STATE_BUFFERING ? "buffering" : st == Player.STATE_READY ? "ready" : st == Player.STATE_ENDED ? "ended" : "idle");
+                    ret.put("bigBuffer", bigBufferActive);
                     ret.put("isScrubbing", isScrubbing);
                     notifyListeners("onPlaybackProgress", ret);
                 }

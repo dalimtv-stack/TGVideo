@@ -50,7 +50,45 @@ public class LocalStreamServer {
     private final RangeListener listener;
     private final Map<String, StreamMeta> streams = new ConcurrentHashMap<>();
     private final Map<String, CompletableFuture<byte[]>> pendingChunks = new ConcurrentHashMap<>();
-    private final ExecutorService workerPool = Executors.newFixedThreadPool(8);
+    private final ExecutorService workerPool = Executors.newFixedThreadPool(12);
+
+    // Bloques por petición a la capa de Telegram y cuántos se piden por adelantado
+    private static final long BIG_FILE_BYTES = 4L * 1024L * 1024L * 1024L; // > 4 GB
+    private static final long BLOCK_BYTES = 2L * 1024L * 1024L;
+    private static final long BIG_BLOCK_BYTES = 4L * 1024L * 1024L;
+    private static final int BLOCKS_AHEAD = 3;
+    private static final int BIG_BLOCKS_AHEAD = 4;
+
+    private static class BlockRequest {
+        final String requestId;
+        final long start;
+        final long end;
+        final CompletableFuture<byte[]> future;
+
+        BlockRequest(String requestId, long start, long end, CompletableFuture<byte[]> future) {
+            this.requestId = requestId;
+            this.start = start;
+            this.end = end;
+            this.future = future;
+        }
+    }
+
+    private BlockRequest requestBlock(String streamId, long start, long end) {
+        String reqId = UUID.randomUUID().toString();
+        CompletableFuture<byte[]> future = new CompletableFuture<>();
+        pendingChunks.put(reqId, future);
+        if (listener != null) listener.onNeedRange(streamId, start, end, reqId);
+        return new BlockRequest(reqId, start, end, future);
+    }
+
+    private byte[] awaitBlock(BlockRequest br, long timeoutSec) {
+        try {
+            return br.future.get(timeoutSec, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            pendingChunks.remove(br.requestId);
+            return null;
+        }
+    }
 
     public LocalStreamServer(RangeListener listener) {
         this.listener = listener;
@@ -136,7 +174,7 @@ public class LocalStreamServer {
 
     private void handleConnection(Socket socket) {
         try {
-            socket.setSoTimeout(30000);
+            socket.setSoTimeout(60000);
             socket.setTcpNoDelay(true);
             InputStream in = socket.getInputStream();
             OutputStream out = socket.getOutputStream();
@@ -284,39 +322,21 @@ public class LocalStreamServer {
                 return;
             }
 
-            // Bloques optimizados para ExoPlayer: 2MB máx por petición de fragmento
-            long blockSize = 2L * 1024L * 1024L;
-            if (end - start + 1 > blockSize) {
-                end = totalSize > 0 ? Math.min(totalSize - 1, start + blockSize - 1) : start + blockSize - 1;
-            }
-
-            String reqId = UUID.randomUUID().toString();
-            CompletableFuture<byte[]> chunkFuture = new CompletableFuture<>();
-            pendingChunks.put(reqId, chunkFuture);
-
-            if (listener != null) {
-                listener.onNeedRange(streamId, start, end, reqId);
-            }
-
-            byte[] chunkData;
-            try {
-                // Timeout de seguridad de 20s para descargar el chunk
-                chunkData = chunkFuture.get(20, TimeUnit.SECONDS);
-            } catch (Exception e) {
-                pendingChunks.remove(reqId);
-                String resp = "HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\n\r\n";
-                out.write(resp.getBytes(StandardCharsets.ISO_8859_1));
-                out.flush();
-                socket.close();
-                return;
-            }
-
-            if (chunkData == null) chunkData = new byte[0];
+            // Se sirve TODO el rango pedido por la misma conexión (antes se cortaba en 2 MB y ExoPlayer
+            // tenía que reconectar y reintentar cada 2 MB: en vídeos de mucho bitrate eso lo trababa).
+            // Los bloques se piden por adelantado (en paralelo) y se escriben en orden.
+            if (totalSize > 0 && end > totalSize - 1) end = totalSize - 1;
+            if (end < start) end = start;
+            final boolean bigFile = totalSize > BIG_FILE_BYTES;
+            final long blockSize = bigFile ? BIG_BLOCK_BYTES : BLOCK_BYTES;
+            final int ahead = bigFile ? BIG_BLOCKS_AHEAD : BLOCKS_AHEAD;
+            final long timeoutSec = bigFile ? 45 : 30;
+            final long length = end - start + 1;
 
             StringBuilder sb = new StringBuilder();
-            if (hasRange) {
+            if (hasRange || start > 0) {
                 sb.append("HTTP/1.1 206 Partial Content\r\n");
-                sb.append("Content-Range: bytes ").append(start).append("-").append(start + chunkData.length - 1);
+                sb.append("Content-Range: bytes ").append(start).append("-").append(end);
                 if (totalSize > 0) sb.append("/").append(totalSize);
                 else sb.append("/*");
                 sb.append("\r\n");
@@ -324,17 +344,56 @@ public class LocalStreamServer {
                 sb.append("HTTP/1.1 200 OK\r\n");
             }
             sb.append("Content-Type: ").append(meta.mime).append("\r\n");
-            sb.append("Content-Length: ").append(chunkData.length).append("\r\n");
+            if (totalSize > 0) sb.append("Content-Length: ").append(length).append("\r\n");
             sb.append("Accept-Ranges: bytes\r\n");
             sb.append("Access-Control-Allow-Origin: *\r\n");
             sb.append("Connection: close\r\n\r\n");
 
-            out.write(sb.toString().getBytes(StandardCharsets.ISO_8859_1));
-            if (chunkData.length > 0) {
-                out.write(chunkData);
+            java.util.ArrayDeque<BlockRequest> queue = new java.util.ArrayDeque<>();
+            long nextStart = start;
+            boolean headerSent = false;
+            try {
+                while (running && !socket.isClosed()) {
+                    // Mantener 'ahead' bloques pedidos por delante
+                    while (queue.size() < ahead && nextStart <= end) {
+                        long bEnd = Math.min(end, nextStart + blockSize - 1);
+                        queue.add(requestBlock(streamId, nextStart, bEnd));
+                        nextStart = bEnd + 1;
+                    }
+                    BlockRequest br = queue.poll();
+                    if (br == null) break;
+
+                    byte[] data = awaitBlock(br, timeoutSec);
+                    if (data == null || data.length == 0) {
+                        // Un reintento del bloque antes de rendirse
+                        data = awaitBlock(requestBlock(streamId, br.start, br.end), timeoutSec);
+                    }
+                    if (data == null || data.length == 0) {
+                        if (!headerSent) {
+                            String resp = "HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                            out.write(resp.getBytes(StandardCharsets.ISO_8859_1));
+                            out.flush();
+                        }
+                        // Cortar la conexión: ExoPlayer reintenta desde donde se quedó
+                        break;
+                    }
+                    if (!headerSent) {
+                        out.write(sb.toString().getBytes(StandardCharsets.ISO_8859_1));
+                        headerSent = true;
+                    }
+                    int expected = (int) (br.end - br.start + 1);
+                    out.write(data, 0, Math.min(data.length, expected));
+                    out.flush();
+                    if (data.length < expected) break; // bloque incompleto: se corta y ExoPlayer reintenta
+                }
+            } finally {
+                // ExoPlayer cerró la conexión (salto/parada) o terminó: se descartan los bloques pendientes
+                for (BlockRequest br : queue) {
+                    CompletableFuture<byte[]> f = pendingChunks.remove(br.requestId);
+                    if (f != null) f.complete(new byte[0]);
+                }
+                try { socket.close(); } catch (Exception ignored) {}
             }
-            out.flush();
-            socket.close();
         } catch (Exception ignored) {
             try { socket.close(); } catch (Exception ignored2) {}
         }
