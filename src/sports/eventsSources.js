@@ -7,7 +7,7 @@
 import { Api } from 'telegram';
 import { createKV } from '../core/kv.js';
 import { expandMessageText, parseEventsFromText } from './eventsParser.js';
-import { fetchDailyTelegraphAgenda, enrichEventsWithGuide } from './telegraphAgenda.js';
+import { fetchDailyTelegraphAgenda, enrichEventsWithGuide, matchEventTeams } from './telegraphAgenda.js';
 import { getGlobalEventSources, refreshGlobalConfigIfStale, saveGlobalEventSources } from '../settings/global.js';
 
 const kv = createKV();
@@ -408,34 +408,55 @@ function sortEvents(list) {
 
 /** Combina eventos repetidos (misma hora y título) uniendo sus enlaces. */
 function mergeDuplicates(events) {
-  const map = new Map();
+  const merged = [];
+
   for (const ev of events) {
-    const normTitle = ev.title.toLowerCase().replace(/🆚|\bvs\.?\b/gi, ' vs ').replace(/[^a-z0-9áéíóúñü\s]+/gi, '').replace(/\s+/g, ' ').trim();
-    const key = `${ev.time || ''}|${normTitle}`;
-    let targetKey = key;
-    if (!ev.time) {
-      for (const k of map.keys()) {
-        if (k.endsWith(`|${normTitle}`)) {
-          targetKey = k;
+    let existing = null;
+
+    // 1. Buscar coincidencia por equipos enfrentados o por título normalizado
+    for (const prev of merged) {
+      if (matchEventTeams(ev.title, prev.title)) {
+        // Si ambos tienen hora explícita y difieren en más de 60 minutos, son partidos distintos
+        if (ev.time && prev.time && Math.abs(ev.minutes - prev.minutes) > 60) {
+          continue;
+        }
+        existing = prev;
+        break;
+      }
+
+      const normEv = ev.title.toLowerCase().replace(/[^a-z0-9áéíóúñü]+/gi, '');
+      const normPrev = prev.title.toLowerCase().replace(/[^a-z0-9áéíóúñü]+/gi, '');
+      if (normEv && normEv === normPrev) {
+        if (!ev.time || !prev.time || ev.time === prev.time) {
+          existing = prev;
           break;
         }
       }
     }
-    const prev = map.get(targetKey);
-    if (prev) {
-      prev.links = [...new Set([...prev.links, ...ev.links])];
-      if (!prev.time && ev.time) {
-        prev.time = ev.time;
-        prev.minutes = ev.minutes;
+
+    if (existing) {
+      existing.links = [...new Set([...existing.links, ...ev.links])];
+      // Si uno de los canales no tenía hora y el otro sí la aporta, se asigna
+      if (!existing.time && ev.time) {
+        existing.time = ev.time;
+        existing.minutes = ev.minutes;
       }
-      if (!prev.competition && ev.competition) prev.competition = ev.competition;
-      if (ev.sourceTitle && !prev.sources.includes(ev.sourceTitle)) prev.sources.push(ev.sourceTitle);
-      if (ev.isManual) prev.isManual = true;
+      if (!existing.competition && ev.competition) {
+        existing.competition = ev.competition;
+      }
+      if (ev.sourceTitle && !existing.sources.includes(ev.sourceTitle)) {
+        existing.sources.push(ev.sourceTitle);
+      }
+      if (ev.isManual) existing.isManual = true;
     } else {
-      map.set(key, { ...ev, sources: [ev.sourceTitle || 'Eventos'] });
+      merged.push({
+        ...ev,
+        sources: [ev.sourceTitle || 'Eventos'],
+      });
     }
   }
-  return [...map.values()];
+
+  return merged;
 }
 
 function chunkText(text, maxLen = 3900) {
