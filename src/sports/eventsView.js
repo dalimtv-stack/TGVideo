@@ -229,7 +229,7 @@ function renderList(main, data, ctx) {
   }, 60);
 }
 
-function openEvent(ev, ctx) {
+export function openEvent(ev, ctx) {
   const links = ev.links.map(classifyLink);
   links.sort((a, b) => Number(b.playable) - Number(a.playable));
 
