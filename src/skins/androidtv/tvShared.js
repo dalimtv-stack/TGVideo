@@ -2,6 +2,7 @@
 // Piezas comunes de la skin Android TV: escape HTML, fondo de ondas, tarjetas y carátulas.
 import { memoryCache, loadPoster } from '../../metadata/posterCache.js';
 import { getTvWaves } from './tvSkinPrefs.js';
+import { titleState } from '../../player/progress.js';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -35,19 +36,52 @@ export function cardSubtitle(t) {
   return yearOf(t);
 }
 
-/** Tarjeta de título (portada vertical o miniatura apaisada con `wide`). */
-export function tvCardHtml(t, { rowId = '', wide = false } = {}) {
-  const url = wide ? (t.metadata?.backdrop || t.metadata?.poster) : t.metadata?.poster;
+/** Tarjeta de título (portada vertical o miniatura apaisada con `wide` y progreso). */
+export function tvCardHtml(t, { rowId = '', wide = false, progress = null } = {}) {
+  const url = wide ? (t?.metadata?.backdrop || t?.metadata?.poster) : t?.metadata?.poster;
   const name = titleName(t);
   const src = url ? (memoryCache.get(url) || url) : '';
+  let sub = cardSubtitle(t);
+  let progressPct = 0;
+
+  if (rowId === 'continue' && progress) {
+    const st = titleState(t, progress);
+    const nextFile = st.next || t?.archivos?.[0];
+    const p = nextFile ? progress[nextFile.key] : null;
+    if (p?.duration > 0 && p?.current_time > 0) {
+      progressPct = Math.min(100, Math.max(0, Math.round((p.current_time / p.duration) * 100)));
+    }
+    if (t?.tipo === 'serie') {
+      const epNum = nextFile?.metadata?.episode || nextFile?.numeroEpisodio;
+      const seasonNum = nextFile?.metadata?.season || nextFile?.temporada || 1;
+      const epLabel = epNum ? `T${seasonNum}·E${epNum}` : (nextFile?.label || 'Siguiente ep.');
+      if (p?.duration > 0 && p?.current_time > 0) {
+        const remMin = Math.max(1, Math.ceil((p.duration - p.current_time) / 60));
+        sub = `${epLabel} · ${remMin} min restantes`;
+      } else if (p?.current_time > 0) {
+        sub = `${epLabel} · min ${Math.floor(p.current_time / 60)}`;
+      } else {
+        sub = `${epLabel} · Siguiente`;
+      }
+    } else {
+      if (p?.duration > 0 && p?.current_time > 0) {
+        const remMin = Math.max(1, Math.ceil((p.duration - p.current_time) / 60));
+        sub = `${remMin} min restantes`;
+      } else if (p?.current_time > 0) {
+        sub = `min ${Math.floor(p.current_time / 60)}`;
+      }
+    }
+  }
+
   return `
     <button type="button" class="tv-card ${wide ? 'tv-card--wide' : ''}" data-focusable data-title="${esc(t.id)}" data-row="${esc(rowId)}">
       <span class="tv-card-poster" style="--pc:${seedColor((t.grupo || '') + (t.nombre || ''))}">
         ${url ? `<img class="tv-card-img" src="${esc(src)}" data-poster-url="${esc(url)}" alt="" loading="lazy" decoding="async">` : ''}
         <span class="tv-card-fallback">${esc(name)}</span>
+        ${progressPct > 0 ? `<span class="tv-card-progress" aria-hidden="true"><span class="tv-card-progress-fill" style="width:${progressPct}%"></span></span>` : ''}
       </span>
       <span class="tv-card-title">${esc(name)}</span>
-      <span class="tv-card-sub">${esc(cardSubtitle(t))}</span>
+      <span class="tv-card-sub">${esc(sub)}</span>
     </button>`;
 }
 
