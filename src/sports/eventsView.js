@@ -27,6 +27,7 @@ const KIND_ICON = {
   youtube: '▶',
   twitch: '▶',
   telegram: '↗',
+  acestream: '📡',
   web: '🌐',
 };
 
@@ -39,7 +40,7 @@ const STATUS_GROUPS = [
 let lastFocusedKey = null;
 
 function eventKey(ev) {
-  return `${ev.time}|${ev.title}`;
+  return `${ev.time || 'hoy'}|${ev.title}`;
 }
 
 function openExternal(url) {
@@ -202,7 +203,7 @@ function renderList(main, data, ctx) {
           const idx = events.indexOf(ev);
           const metaSources = ev.sources?.length ? ev.sources.join(' · ') : (ev.isManual ? 'Manual' : 'Eventos');
           return `<button type="button" class="sports-event-card is-${g.id}" data-focusable data-idx="${idx}" data-key="${esc(eventKey(ev))}">
-            <span class="sports-event-time">${esc(ev.time)}</span>
+            <span class="sports-event-time">${esc(ev.time || 'Hoy')}</span>
             <span class="sports-event-info">
               <span class="sports-event-title">${esc(ev.title)}</span>
               ${ev.competition ? `<span class="sports-event-comp">${esc(ev.competition)}</span>` : ''}
@@ -299,8 +300,8 @@ async function launchLink(lnk, ev, ctx) {
     return;
   }
 
-  // 2. Enlace externo que no es web (ej. Telegram t.me)
-  if (lnk.kind === 'telegram') {
+  // 2. Enlace externo que no es web (ej. Telegram t.me o AceStream acestream://)
+  if (lnk.kind === 'telegram' || lnk.kind === 'acestream') {
     openExternal(lnk.url);
     return;
   }
