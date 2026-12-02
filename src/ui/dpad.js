@@ -23,6 +23,13 @@ export function unregisterPlayerController() {
 }
 
 export function handleBack() {
+  // -1.5 Pantallas secundarias de la skin Android TV (categoría, deportes, buscador)
+  const tvSkinBackBtn = document.querySelector('.tv-skin:not(.tv-home) .tv-back');
+  if (tvSkinBackBtn) {
+    tvSkinBackBtn.click();
+    return true;
+  }
+
   // -1. Selector de opciones para mando (desplegables en Android TV)
   if (isSelectPickerOpen()) {
     closeSelectPicker();
