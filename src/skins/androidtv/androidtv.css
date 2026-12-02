@@ -7,16 +7,17 @@
   --tv-glass-border: rgba(255, 255, 255, 0.18);
   --tv-focus-glow: 0 0 0 3px rgba(255, 255, 255, 0.9), 0 0 42px rgba(167, 139, 250, 0.55);
   --tv-radius: 22px;
-  position: fixed;
-  inset: 0;
-  z-index: 1;
-  display: block;
-  height: 100%;
-  min-height: 0;
-  padding: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 1 !important;
+  display: block !important;
+  height: 100% !important;
+  min-height: 100% !important;
+  padding: 0 !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
   scrollbar-width: none;
+  scroll-behavior: smooth;
   background: #030306;
   color: #fff;
   font-family: Inter, 'SF Pro Display', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -25,6 +26,10 @@
 .tv-skin::-webkit-scrollbar { display: none; }
 .tv-skin > *:not(.tv-waves) { position: relative; z-index: 1; }
 .tv-skin [data-focusable] { outline: none; }
+
+.tv-skin.tv-home {
+  scroll-snap-type: y mandatory;
+}
 
 /* ---- Fondo de ondas (solo transform/opacity: barato en TV box) ---- */
 .tv-waves { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
@@ -65,16 +70,19 @@
 .tv-profile .avatar.small { width: clamp(40px, 3.6vw, 60px); height: clamp(40px, 3.6vw, 60px); font-size: clamp(1rem, 1.4vw, 1.5rem); }
 .tv-profile:focus, .tv-profile.dpad-focused { transform: scale(1.12); box-shadow: var(--tv-focus-glow); }
 
-/* ---- Inicio: botones de categoría ---- */
+/* ---- Inicio: botones de categoría (Página 1 completa) ---- */
 .tv-home-hero {
+  height: 100vh;
+  height: 100dvh;
   min-height: 100vh;
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding-top: 16vh; /* un poco por debajo del centro vertical */
   box-sizing: border-box;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
 }
 .tv-menu { display: flex; gap: clamp(14px, 2.2vw, 40px); flex-wrap: wrap; justify-content: center; padding: 0 3vw; }
 .tv-menu-btn {
@@ -133,9 +141,19 @@
 .tv-hint span { display: block; font-size: 1.5em; line-height: 1; margin-bottom: 0.15em; animation: tv-hint 2.4s ease-in-out infinite; }
 @keyframes tv-hint { 50% { transform: translateY(5px); } }
 
-/* ---- Filas horizontales ---- */
-.tv-home-news { padding: 4vh 0 10vh; }
-.tv-row { margin: 0 0 3.2vh; }
+/* ---- Filas horizontales (Página 2 en adelante) ---- */
+.tv-home-news {
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 5vh 0 12vh;
+  box-sizing: border-box;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+.tv-row {
+  margin: 0 0 3.2vh;
+  scroll-margin-top: 4vh;
+}
 .tv-row-title { margin: 0 4vw 0.6rem; font-size: clamp(1rem, 1.5vw, 1.6rem); font-weight: 700; }
 .tv-row-track {
   display: flex;

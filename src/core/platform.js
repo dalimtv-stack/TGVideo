@@ -38,6 +38,15 @@ export function isAndroidTV() {
 export function applyDevicePixelZoom(customZoom) {
   if (typeof document === 'undefined') return;
 
+  // Si la skin Android TV está activa, no se aplica zoom artificial:
+  // la skin TV ya usa unidades relativas fluidas (vh, vw, clamp) optimizadas para la resolución nativa de TV.
+  const isTvSkin = document.documentElement.classList.contains('skin-androidtv') ||
+    (typeof localStorage !== 'undefined' && localStorage.getItem('tgvideo_device_skin') === 'androidtv');
+  if (isTvSkin) {
+    document.documentElement.style.zoom = '';
+    return;
+  }
+
   let zoomVal = customZoom;
   if (zoomVal === undefined && typeof localStorage !== 'undefined') {
     try {

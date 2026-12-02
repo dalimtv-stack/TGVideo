@@ -22,7 +22,13 @@ export function focusTv(el, { smooth = true } = {}) {
     const left = el.offsetLeft - (track.clientWidth - el.offsetWidth) / 2;
     track.scrollTo({ left: Math.max(0, left), behavior });
     const row = el.closest('.tv-row');
-    row?.scrollIntoView({ block: 'center', inline: 'nearest', behavior });
+    const hero = scroller?.querySelector('.tv-home-hero');
+    const isFirstRow = row && (!row.previousElementSibling || !row.previousElementSibling.classList.contains('tv-row'));
+    if (isFirstRow && hero) {
+      scroller?.scrollTo?.({ top: hero.offsetHeight, behavior });
+    } else {
+      row?.scrollIntoView({ block: 'center', inline: 'nearest', behavior });
+    }
     return;
   }
   el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior });
@@ -53,6 +59,58 @@ export function attachTvNav(root) {
         e.preventDefault();
         e.stopPropagation();
         stage.focus({ preventScroll: true });
+        return;
+      }
+    }
+
+    // Navegación explícita entre páginas en Home (Hero <-> Filas de novedades)
+    if (cur.classList.contains('tv-menu-btn') && dir === 'down') {
+      const firstCard = root.querySelector('.tv-home-news .tv-row:first-of-type .tv-card');
+      if (firstCard) {
+        e.preventDefault();
+        e.stopPropagation();
+        focusTv(firstCard);
+        return;
+      }
+    }
+    if (cur.classList.contains('tv-card') && cur.closest('.tv-home-news') && dir === 'up') {
+      const curRow = cur.closest('.tv-row');
+      const isFirstRow = curRow && (!curRow.previousElementSibling || !curRow.previousElementSibling.classList.contains('tv-row'));
+      if (isFirstRow) {
+        e.preventDefault();
+        e.stopPropagation();
+        const curSec = curRow.dataset.rowId === 'new-series' ? 'series' : 'peliculas';
+        const targetBtn = root.querySelector(`.tv-menu-btn[data-section="${curSec}"]`) || root.querySelector('.tv-menu-btn');
+        focusTv(targetBtn);
+        return;
+      }
+    }
+    if ((cur.classList.contains('tv-search-trigger') || cur.classList.contains('tv-profile')) && dir === 'down') {
+      const targetBtn = cur.classList.contains('tv-profile')
+        ? (root.querySelector('.tv-menu-btn:last-of-type') || root.querySelector('.tv-menu-btn'))
+        : root.querySelector('.tv-menu-btn');
+      if (targetBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        focusTv(targetBtn);
+        return;
+      }
+    }
+    if (cur.classList.contains('tv-search-trigger') && dir === 'right') {
+      const profileBtn = root.querySelector('.tv-profile');
+      if (profileBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        focusTv(profileBtn);
+        return;
+      }
+    }
+    if (cur.classList.contains('tv-profile') && dir === 'left') {
+      const searchBtn = root.querySelector('.tv-search-trigger');
+      if (searchBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        focusTv(searchBtn);
         return;
       }
     }

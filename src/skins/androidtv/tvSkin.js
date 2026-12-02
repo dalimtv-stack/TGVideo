@@ -8,6 +8,7 @@ import { profileAvatar } from '../../ui/settings.js';
 import { getCachedEvents, fetchTodayEvents } from '../../sports/eventsSources.js';
 import { eventStatus } from '../../sports/eventsParser.js';
 import { loadProgress } from '../../player/progress.js';
+import { applyDevicePixelZoom } from '../../core/platform.js';
 import { countNews, markSectionSeen, badgeText, uploadMs } from './tvSkinPrefs.js';
 import { esc, wavesHtml, tvCardHtml, hydrateCards, bindCards, titleName } from './tvShared.js';
 import { attachTvNav, focusTv } from './tvNav.js';
@@ -44,6 +45,8 @@ export function renderTvSkin(ctx) {
   const prevKey = document.activeElement?.closest?.('.tv-skin') ? document.activeElement.dataset.tvKey : null;
   destroyCarousel();
   document.documentElement.classList.add('skin-androidtv');
+  // En Android TV la skin usa unidades de televisión nativas (vh, vw, clamp); no debe aplicarse zoom
+  document.documentElement.style.zoom = '';
   if (ctx.selectedSection === 'buscar') return renderTvSearch(app, ctx);
   const section = TV_SECTIONS.find(s => s.id === ctx.selectedSection);
   if (!section) return renderTvHome(app, ctx, prevKey);
@@ -55,6 +58,7 @@ export function renderTvSkin(ctx) {
 /** Quita la marca global de la skin (al volver a la predeterminada). */
 export function clearTvSkinMarker() {
   document.documentElement.classList.remove('skin-androidtv');
+  applyDevicePixelZoom();
 }
 
 function renderTvHome(app, ctx, prevKey) {
