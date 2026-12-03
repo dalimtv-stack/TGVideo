@@ -43,9 +43,77 @@ function eventKey(ev) {
   return `${ev.time || 'hoy'}|${ev.title}`;
 }
 
+// window.open real, guardado al cargar el módulo: el reproductor web lo sustituye mientras está abierto
+// (bloqueo de ventanas emergentes) y "Abrir en el navegador" no debe pasar por ese bloqueo.
+const NATIVE_WINDOW_OPEN = typeof window !== 'undefined' && typeof window.open === 'function' ? window.open.bind(window) : null;
+
+function isNativeApp() {
+  return Boolean(window.Capacitor?.isNativePlatform?.() || window.Capacitor?.platform === 'android');
+}
+
+/** Quita las cabeceras al estilo VLC/Kodi ("url|Referer=…") que no forman parte de la URL real. */
+function cleanExternalUrl(url) {
+  const raw = String(url || '').trim();
+  const pipe = raw.indexOf('|');
+  return pipe > 0 && /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw.slice(0, pipe) : raw;
+}
+
 function openExternal(url) {
-  const native = Boolean(window.Capacitor?.isNativePlatform?.() || window.Capacitor?.platform === 'android');
-  window.open(url, native ? '_system' : '_blank');
+  const target = cleanExternalUrl(url);
+  if (!target) return false;
+  if (isNativeApp()) {
+    // APK: window.open(…, '_system') no hace nada sin el plugin Browser; navegar a otra web sí abre
+    // el navegador del sistema (Capacitor deriva las URLs externas a Android).
+    try { window.location.href = target; return true; } catch (_) { return false; }
+  }
+  let w = null;
+  try { w = (NATIVE_WINDOW_OPEN || window.open.bind(window))(target, '_blank', 'noopener'); } catch (_) { w = null; }
+  if (w) return true;
+  // 'noopener' hace que algunos navegadores devuelvan null aunque abran la pestaña: se prueba con un enlace
+  try {
+    const a = document.createElement('a');
+    a.href = target;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return true;
+  } catch (_) {}
+  try { navigator.clipboard?.writeText?.(target); } catch (_) {}
+  showNotice('El navegador ha bloqueado la pestaña nueva. Enlace copiado al portapapeles.');
+  return false;
+}
+
+/**
+ * Control con mando de las pantallas propias con clase .player (búsqueda y error): dpad.js manda OK y
+ * flechas al "reproductor" activo, así que hay que mover el foco y pulsar los botones desde aquí.
+ * Antes OK no hacía nada y "Abrir en el navegador" / "Probar otra señal" eran inalcanzables con el mando.
+ */
+function overlayController(ov, close) {
+  const buttons = () => [...ov.querySelectorAll('button[data-focusable]')].filter(b => !b.disabled && b.offsetWidth + b.offsetHeight > 0);
+  const move = (dir) => {
+    const list = buttons();
+    if (!list.length) return;
+    const i = list.indexOf(document.activeElement);
+    const next = i < 0 ? 0 : (i + dir + list.length) % list.length;
+    list[next].focus();
+  };
+  const select = () => {
+    const el = document.activeElement;
+    if (el && ov.contains(el) && el.tagName === 'BUTTON') el.click();
+    else buttons()[0]?.focus();
+  };
+  return {
+    close,
+    onSelect: select,
+    onPlayPause: select,
+    onLeft: () => move(-1),
+    onRight: () => move(1),
+    onUp: () => move(-1),
+    onDown: () => move(1),
+  };
 }
 
 function showNotice(text) {
@@ -270,7 +338,11 @@ export function openEvent(ev, ctx) {
     overlay.remove();
     try { prevFocus?.focus?.(); } catch (_) {}
   };
-  overlay.querySelector('#sports-links-close').onclick = close;
+  // Abierto desde una lista M3U/JSON o un listado web: "Cerrar" vuelve a esa lista (ya no está en pantalla)
+  overlay.querySelector('#sports-links-close').onclick = () => {
+    close();
+    ctx?.reopenList?.();
+  };
 
   overlay.querySelectorAll('.sports-link-item').forEach(btn => {
     btn.onclick = () => {
@@ -315,7 +387,7 @@ function showSearchOverlay(title, subtitle, onCancel) {
     return true;
   };
   const cancel = () => { if (finish()) onCancel?.(); };
-  registerPlayerController({ close: cancel, onSelect: () => {}, onPlayPause: () => {} });
+  registerPlayerController(overlayController(ov, cancel));
   const back = ov.querySelector('#search-back');
   if (back) { back.onclick = cancel; try { back.focus(); } catch (_) {} }
   return { remove: finish };
@@ -354,10 +426,14 @@ function showPlayError({ message, lnk, ev, ctx, links }) {
     ov.remove();
     return true;
   };
+  // VOLVER: a la lista de donde salió el canal (lista M3U/JSON, listado web) o a la agenda
   const back = () => { if (finish()) ctx?.rerender?.(); };
-  registerPlayerController({ close: back, onSelect: () => {}, onPlayPause: () => {} });
+  registerPlayerController(overlayController(ov, back));
   ov.querySelector('#perr-back').onclick = back;
-  ov.querySelector('#perr-open').onclick = () => openExternal(lnk.rawUrl || lnk.url);
+  // Se queda en esta pantalla tras abrir fuera: al volver a la app, VOLVER regresa a la lista
+  ov.querySelector('#perr-open').onclick = () => {
+    if (openExternal(lnk.rawUrl || lnk.url)) showNotice('Abierto en el navegador. Pulsa VOLVER para regresar a la lista.');
+  };
   const nextBtn = ov.querySelector('#perr-next');
   if (nextBtn) {
     nextBtn.onclick = () => {
