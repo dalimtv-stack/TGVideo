@@ -291,8 +291,31 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
     const hintEl = mount.querySelector('#virtual-cursor-hint');
     const backBtn = mount.querySelector('#pl-btn-back');
 
-    let cursorX = Math.round(window.innerWidth / 2);
-    let cursorY = Math.round(window.innerHeight / 2);
+    // El puntero se mueve en píxeles CSS de la propia capa del reproductor (position: fixed; inset: 0).
+    // En Android TV la app aplica zoom al <html> (p. ej. 0,667 en Fire TV): window.innerWidth es la
+    // pantalla real, pero dentro de la página zoomeada cada píxel CSS ocupa menos. Antes el puntero se
+    // limitaba a innerWidth × innerHeight en unidades de la página y solo llegaba a la esquina superior
+    // izquierda (un rectángulo menor que la pantalla). Ahora el área es el tamaño real de la capa.
+    const playerEl = mount.querySelector('.live-player');
+    const zoomNow = () => parseFloat(document.documentElement.style.zoom) || 1;
+    const areaW = () => playerEl?.clientWidth || Math.round(window.innerWidth / zoomNow());
+    const areaH = () => playerEl?.clientHeight || Math.round(window.innerHeight / zoomNow());
+    // Convierte el puntero a coordenadas de pantalla (las de getBoundingClientRect/elementFromPoint),
+    // proporcionalmente al rectángulo de la capa: funciona igual con el zoom antiguo y el estándar de Chromium.
+    const toViewport = () => {
+      const pr = playerEl?.getBoundingClientRect?.();
+      if (!pr || !pr.width || !pr.height) return { x: cursorX, y: cursorY };
+      return { x: pr.left + (cursorX / areaW()) * pr.width, y: pr.top + (cursorY / areaH()) * pr.height };
+    };
+    const cursorOver = (el, pad = 20) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const v = toViewport();
+      return v.x >= r.left - pad && v.x <= r.right + pad && v.y >= r.top - pad && v.y <= r.bottom + pad;
+    };
+
+    let cursorX = Math.round(areaW() / 2);
+    let cursorY = Math.round(areaH() / 2);
     let speed = 28;
     let lastMoveTime = 0;
 
@@ -325,8 +348,10 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       }
       lastMoveTime = now;
 
-      cursorX = Math.max(12, Math.min(window.innerWidth - 12, cursorX + dx * speed));
-      cursorY = Math.max(12, Math.min(window.innerHeight - 12, cursorY + dy * speed));
+      // Velocidad igual a la vista con cualquier zoom; límites = bordes reales de la pantalla
+      const step = speed / zoomNow();
+      cursorX = Math.max(4, Math.min(areaW() - 4, cursorX + dx * step));
+      cursorY = Math.max(4, Math.min(areaH() - 4, cursorY + dy * step));
       nativeCursorShown = true;
       updateCursor();
       showOsd();
@@ -339,22 +364,16 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       }
 
       // 1. Si el puntero está sobre el botón VOLVER, cerrar
-      if (backBtn) {
-        const r = backBtn.getBoundingClientRect();
-        if (cursorX >= r.left - 20 && cursorX <= r.right + 20 && cursorY >= r.top - 20 && cursorY <= r.bottom + 20) {
-          close();
-          return;
-        }
+      if (cursorOver(backBtn)) {
+        close();
+        return;
       }
 
       // 1b. Botón de web limpia / original
       const cleanBtnEl = mount.querySelector('#pl-btn-clean');
-      if (cleanBtnEl) {
-        const r = cleanBtnEl.getBoundingClientRect();
-        if (cursorX >= r.left - 20 && cursorX <= r.right + 20 && cursorY >= r.top - 20 && cursorY <= r.bottom + 20) {
-          cleanBtnEl.click();
-          return;
-        }
+      if (cursorOver(cleanBtnEl)) {
+        cleanBtnEl.click();
+        return;
       }
 
       // 2a. Visor nativo limpio (APK): el toque va directamente a la web del visor
@@ -366,8 +385,8 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       // 2. APK nativo Android TV: simular toque físico en pantalla para pulsar Play / Pantalla completa
       if (isNativeAndroid() && ExoPlayerPlugin?.simulateClick) {
         ExoPlayerPlugin.simulateClick({
-          normalizedX: cursorX / window.innerWidth,
-          normalizedY: cursorY / window.innerHeight,
+          normalizedX: cursorX / areaW(),
+          normalizedY: cursorY / areaH(),
           x: cursorX,
           y: cursorY,
         }).catch?.(() => {});
@@ -375,7 +394,8 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
 
       // 3. Fallback web / DOM
       try {
-        const el = document.elementFromPoint(cursorX, cursorY);
+        const v = toViewport();
+        const el = document.elementFromPoint(v.x, v.y);
         if (el && el !== cursorEl && !cursorEl.contains(el)) {
           el.click?.();
         }
@@ -482,7 +502,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
           });
           if (closed) { await closeCleanViewer(); return false; }
           nativeViewerActive = true;
-          if (nativeCursorShown) setCleanViewerCursor(window.innerWidth / 2, window.innerHeight / 2, true);
+          if (nativeCursorShown) { const z = parseFloat(document.documentElement.style.zoom) || 1; setCleanViewerCursor(window.innerWidth / z / 2, window.innerHeight / z / 2, true); }
           return true;
         } catch (err) {
           console.warn('[livePlayer] Visor limpio no disponible, se usa el iframe:', err);
