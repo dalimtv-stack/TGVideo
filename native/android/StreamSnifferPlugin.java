@@ -534,6 +534,9 @@ public class StreamSnifferPlugin extends Plugin {
     private int scrapeStable = 0;
     private String scrapeHost = "";
     private JSArray scrapeBest = null;
+    private int scrapeBestMatches = -1;
+    private java.util.regex.Pattern scrapeMatch = null;   // enlaces que cuentan como "partido" (lo decide JS)
+    private String scrapeFinalUrl = "";
 
     private final Runnable scrapeTimeoutRunnable = () -> finishScrape(true);
 
@@ -557,7 +560,8 @@ public class StreamSnifferPlugin extends Plugin {
             return;
         }
         final int timeoutMs = Math.max(4000, Math.min(45000, call.getInt("timeoutMs", 14000)));
-        getActivity().runOnUiThread(() -> startScrape(call, url, timeoutMs));
+        final String pattern = call.getString("matchPattern", "");
+        getActivity().runOnUiThread(() -> startScrape(call, url, timeoutMs, pattern));
     }
 
     @PluginMethod
@@ -571,7 +575,7 @@ public class StreamSnifferPlugin extends Plugin {
         });
     }
 
-    private void startScrape(PluginCall call, String url, int timeoutMs) {
+    private void startScrape(PluginCall call, String url, int timeoutMs, String pattern) {
         if (scrapeCall != null) {
             PluginCall old = scrapeCall;
             scrapeCall = null;
@@ -584,6 +588,13 @@ public class StreamSnifferPlugin extends Plugin {
         scrapeLastCount = -1;
         scrapeStable = 0;
         scrapeBest = null;
+        scrapeBestMatches = -1;
+        scrapeFinalUrl = url;
+        scrapeMatch = null;
+        if (pattern != null && !pattern.isEmpty()) {
+            try { scrapeMatch = java.util.regex.Pattern.compile(pattern, java.util.regex.Pattern.CASE_INSENSITIVE); }
+            catch (Throwable t) { Log.w(TAG, "Patrón de partidos no válido: " + pattern); }
+        }
         scrapeHost = hostOf(url);
         try {
             scrapeView = createScrapeView();
@@ -606,13 +617,28 @@ public class StreamSnifferPlugin extends Plugin {
         } catch (Throwable t) {
             return;
         }
-        int n = arr.length();
-        if (scrapeBest == null || n >= scrapeBest.length()) scrapeBest = arr;
+        // Con patrón: se cuentan solo los enlaces de partidos. Así no se da por terminada la lectura cuando
+        // solo está el menú de la web y los partidos aún no han llegado (Nuxt/Vue los cargan después).
+        int n = scrapeMatch != null ? countMatches(arr) : arr.length();
+        if (scrapeBest == null || n >= scrapeBestMatches) { scrapeBest = arr; scrapeBestMatches = n; }
         if (n > 0 && n == scrapeLastCount) scrapeStable++;
         else scrapeStable = 0;
         scrapeLastCount = n;
-        // Webs montadas con JS: se espera a que la página cargue y el listado deje de crecer
-        if (scrapeLoaded && scrapeTicks >= 3 && scrapeStable >= 2) finishScrape(false);
+        Log.i(TAG, "Listado: " + arr.length() + " enlaces, " + n + (scrapeMatch != null ? " de partidos" : "") + " (s" + scrapeTicks + ")");
+        boolean enough = scrapeMatch == null || n >= 2;
+        if (scrapeLoaded && enough && scrapeTicks >= 3 && scrapeStable >= 2) finishScrape(false);
+    }
+
+    private int countMatches(JSArray arr) {
+        int c = 0;
+        for (int i = 0; i < arr.length(); i++) {
+            try {
+                Object o = arr.get(i);
+                String h = o instanceof org.json.JSONObject ? ((org.json.JSONObject) o).optString("href", "") : "";
+                if (scrapeMatch.matcher(h).find()) c++;
+            } catch (Throwable ignored) {}
+        }
+        return c;
     }
 
     private void finishScrape(boolean timedOut) {
@@ -625,6 +651,8 @@ public class StreamSnifferPlugin extends Plugin {
         JSObject res = new JSObject();
         res.put("links", links);
         res.put("timedOut", timedOut);
+        res.put("finalUrl", scrapeFinalUrl);
+        res.put("matchCount", Math.max(0, scrapeBestMatches));
         call.resolve(res);
     }
 
@@ -695,7 +723,7 @@ public class StreamSnifferPlugin extends Plugin {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 String h = url == null ? "" : hostOf(url);
-                if (!h.isEmpty()) scrapeHost = h;
+                if (!h.isEmpty()) { scrapeHost = h; scrapeFinalUrl = url; }
             }
 
             @Override
