@@ -38,6 +38,38 @@ export async function openCustomLink(link, ctx = {}) {
   if (!link?.url || opening) return;
   opening = true;
   const host = linkHost(link.url);
+  // Lista abierta (M3U/JSON o listado web) y la entrada elegida: al cerrar el reproductor, pulsar VOLVER
+  // en el aviso de error o "Cerrar" en el selector de señales se vuelve a ESTA lista, no a Deportes.
+  const view = { kind: '', closed: false };
+  let reopening = false;
+  const reopenList = async () => {
+    if (reopening || view.closed || !view.kind) return;
+    reopening = true;
+    try {
+      if (view.kind === 'playlist') await tryOpenPlaylist({ url: view.url || link.url, title: link.title || host, host, onPick: openPicked, view });
+      else if (view.kind === 'listing') await tryOpenListing({ url: link.url, title: link.title || host, host, onPick: openMatch, onOpenWeb: () => openAsSingleEvent(link, ctx), view });
+    } catch (err) {
+      console.warn('[customLinks] No se pudo reabrir la lista:', err?.message || err);
+    } finally {
+      reopening = false;
+    }
+  };
+  const listCtx = {
+    ...ctx,
+    // La pantalla de debajo se vacía al abrir el reproductor: se repinta y encima se reabre la lista
+    rerender: async (...args) => {
+      try { await ctx.rerender?.(...args); } catch (_) {}
+      await reopenList();
+    },
+    reopenList,
+  };
+  const openMatch = (m) => openEvent({
+    title: m.title,
+    time: m.time || '',
+    competition: m.competition || host,
+    links: [m.url],
+    isManual: true,
+  }, listCtx);
   const openPicked = (ev) => openEvent({
     title: ev.title,
     time: ev.time || '',
@@ -45,24 +77,22 @@ export async function openCustomLink(link, ctx = {}) {
     links: ev.links,
     headers: ev.headers || {},
     isManual: true,
-  }, ctx);
+  }, listCtx);
   try {
     // 1. Lista JSON / M3U
-    if (await tryOpenPlaylist({ url: link.url, title: link.title || host, host, onPick: openPicked })) return;
+    view.kind = 'playlist';
+    if (await tryOpenPlaylist({ url: link.url, title: link.title || host, host, onPick: openPicked, view })) return;
     // 2. Portada web con varios partidos
+    view.kind = 'listing';
     const handled = await tryOpenListing({
       url: link.url,
       title: link.title || host,
       host,
-      onPick: (m) => openEvent({
-        title: m.title,
-        time: m.time || '',
-        competition: m.competition || host,
-        links: [m.url],
-        isManual: true,
-      }, ctx),
+      onPick: openMatch,
       onOpenWeb: () => openAsSingleEvent(link, ctx),
+      view,
     });
+    if (!handled) view.kind = '';
     if (!handled) openAsSingleEvent(link, ctx);
   } catch (err) {
     console.warn('[customLinks] Error abriendo la URL:', err?.message || err);
