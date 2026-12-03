@@ -459,3 +459,7 @@ body.exoplayer-active .live-player { background: transparent; }
 @keyframes sports-listing-spin { to { transform: rotate(360deg); } }
 .sports-listing-notice { position: fixed; left: 50%; bottom: 6vh; transform: translateX(-50%) translateY(20px); max-width: 80vw; padding: .8rem 1.2rem; border-radius: 10px; background: rgba(20,20,24,.95); color: #fff; font-size: 1rem; line-height: 1.35; box-shadow: 0 6px 24px rgba(0,0,0,.5); opacity: 0; pointer-events: none; transition: opacity .25s, transform .25s; z-index: 99999; }
 .sports-listing-notice.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* Listas JSON / M3U de URLs personalizadas (playlistImport.js) */
+.sports-playlist-logo { width: 2.2rem; height: 2.2rem; flex: 0 0 2.2rem; object-fit: contain; border-radius: 6px; background: rgba(255,255,255,.06); }
+.sports-playlist-overlay .sports-link-host { white-space: nowrap; flex-shrink: 0; }
