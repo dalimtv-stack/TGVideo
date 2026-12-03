@@ -236,7 +236,7 @@ export function openEvent(ev, ctx) {
 
   // Si solo hay un enlace disponible:
   if (links.length === 1) {
-    launchLink(links[0], ev, ctx);
+    launchLink(links[0], ev, ctx, links);
     return;
   }
 
@@ -276,7 +276,7 @@ export function openEvent(ev, ctx) {
     btn.onclick = () => {
       const lnk = links[Number(btn.dataset.idx)];
       close();
-      if (lnk) launchLink(lnk, ev, ctx);
+      if (lnk) launchLink(lnk, ev, ctx, links);
     };
   });
 
@@ -321,9 +321,58 @@ function showSearchOverlay(title, subtitle, onCancel) {
   return { remove: finish };
 }
 
-async function launchLink(lnk, ev, ctx) {
+// Fallo de reproducción: antes el reproductor se cerraba y quedaba la pantalla en negro sin explicación.
+// Ahora se dice por qué y se ofrece otra señal del mismo evento, abrirlo fuera o volver.
+function showPlayError({ message, lnk, ev, ctx, links }) {
+  const others = (links || []).filter(l => l !== lnk && l.url !== lnk.url);
+  const ov = document.createElement('div');
+  ov.className = 'player live-player sports-search-overlay sports-play-error';
+  ov.style.background = '#000';
+  ov.innerHTML = `
+    <div class="live-player-osd">
+      <div class="live-player-top">
+        <button type="button" class="player-osd-back-btn live-player-back-btn" id="perr-back" data-focusable><span class="live-player-back-icon">←</span><span class="live-player-back-label">VOLVER</span></button>
+        <div class="live-player-titles">
+          <div class="live-player-title">${esc(ev.title)}</div>
+          <div class="live-player-subtitle">${esc(lnk.host || '')}</div>
+        </div>
+      </div>
+      <div class="live-player-status" style="display:block;max-width:40rem;margin:18vh auto 0;text-align:center;">
+        <p style="margin:0 0 1.2rem;font-size:1.1rem;">${esc(message || 'No se pudo reproducir el enlace')}</p>
+        <div style="display:flex;gap:.6rem;flex-wrap:wrap;justify-content:center;">
+          ${others.length ? `<button type="button" class="player-osd-action-btn" id="perr-next" data-focusable>▶ Probar otra señal (${others.length})</button>` : ''}
+          <button type="button" class="player-osd-action-btn" id="perr-open" data-focusable>↗ Abrir en el navegador</button>
+        </div>
+      </div>
+    </div>`;
+  document.body.appendChild(ov);
+  let done = false;
+  const finish = () => {
+    if (done) return false;
+    done = true;
+    unregisterPlayerController();
+    ov.remove();
+    return true;
+  };
+  const back = () => { if (finish()) ctx?.rerender?.(); };
+  registerPlayerController({ close: back, onSelect: () => {}, onPlayPause: () => {} });
+  ov.querySelector('#perr-back').onclick = back;
+  ov.querySelector('#perr-open').onclick = () => openExternal(lnk.rawUrl || lnk.url);
+  const nextBtn = ov.querySelector('#perr-next');
+  if (nextBtn) {
+    nextBtn.onclick = () => {
+      if (!finish()) return;
+      if (others.length === 1) launchLink(others[0], ev, ctx, others);
+      else openEvent({ ...ev, links: others.map(l => l.rawUrl || l.url) }, ctx);
+    };
+  }
+  setTimeout(() => (nextBtn || ov.querySelector('#perr-open'))?.focus(), 60);
+}
+
+async function launchLink(lnk, ev, ctx, links = [lnk]) {
   const subtitle = [ev.time, ev.competition].filter(Boolean).join(' · ');
   const title = ev.title;
+  const onError = (message) => showPlayError({ message, lnk, ev, ctx, links });
 
   // 1. Enlace reproducible directamente (HLS, MP4, embed de YouTube o Twitch)
   if (lnk.playable) {
@@ -336,6 +385,7 @@ async function launchLink(lnk, ev, ctx) {
       title,
       subtitle,
       onClose: () => ctx?.rerender?.(),
+      onError,
     });
     return;
   }
@@ -378,6 +428,7 @@ async function launchLink(lnk, ev, ctx) {
       subtitle,
       isWebPage: candidate.kind === 'iframe' || candidate.mime === 'iframe',
       onClose: () => ctx?.rerender?.(),
+      onError,
     });
     return;
   }
@@ -390,5 +441,6 @@ async function launchLink(lnk, ev, ctx) {
     subtitle,
     isWebPage: true,
     onClose: () => ctx?.rerender?.(),
+    onError,
   });
 }
