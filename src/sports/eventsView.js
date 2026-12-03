@@ -330,6 +330,8 @@ async function launchLink(lnk, ev, ctx) {
     playLiveUrl({
       url: lnk.url,
       mime: lnk.mime,
+      // Cabeceras de las listas M3U/JSON (#EXTVLCOPT, "url|Referer=…", headers del JSON) para ExoPlayer
+      headers: ev.headers?.[lnk.rawUrl || lnk.url] || ev.headers?.[lnk.url] || null,
       rawUrl: lnk.rawUrl || lnk.url,
       title,
       subtitle,

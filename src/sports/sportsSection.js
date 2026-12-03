@@ -3,7 +3,7 @@
 import { showEventsView } from './eventsView.js';
 import { openEventsConfigModal } from './eventsConfigModal.js';
 import { loadEventSources, loadEventLinks, clearEventsStorageChannel, EVENTS_STORAGE_CHANNEL_TITLE } from './eventsSources.js';
-import { openCustomLink, linkHost } from './customLinks.js';
+import { openCustomLink, linkHost, linkIcon } from './customLinks.js';
 
 function esc(str) {
   return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -18,7 +18,7 @@ function paintLinksRow(section, links, ctx) {
   row.setAttribute('aria-label', 'URLs personalizadas');
   row.innerHTML = links.map((l, i) => `
     <button type="button" class="sports-custom-link-card" data-focusable data-link-idx="${i}" title="${esc(l.url)}">
-      <span class="sports-custom-link-icon" aria-hidden="true">🔗</span>
+      <span class="sports-custom-link-icon" aria-hidden="true">${linkIcon(l.url)}</span>
       <span class="sports-custom-link-text">
         <span class="sports-custom-link-title">${esc(l.title)}</span>
         <span class="sports-custom-link-host">${esc(linkHost(l.url))}</span>

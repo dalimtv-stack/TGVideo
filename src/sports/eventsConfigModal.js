@@ -72,10 +72,10 @@ export async function openEventsConfigModal({ tg, onSaved, onClosed } = {}) {
       </div>
       <div class="sports-links-config">
         <h3 class="sports-links-config-title">🔗 URLs personalizadas</h3>
-        <p class="sports-config-help">Cada URL aparece como una tarjeta en Deportes, en todas las skins y dispositivos.</p>
+        <p class="sports-config-help">Cada URL aparece como una tarjeta en Deportes, en todas las skins y dispositivos. Puede ser una web, un directo (.m3u8/.mp4) o una lista de canales/eventos en JSON o M3U.</p>
         <div class="sports-links-config-form">
           <input type="text" class="sports-config-filter sports-links-name" id="sports-link-name" data-focusable maxlength="80" placeholder="Nombre (opcional)" />
-          <input type="url" class="sports-config-filter sports-links-url" id="sports-link-url" data-focusable inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="https://…" />
+          <input type="url" class="sports-config-filter sports-links-url" id="sports-link-url" data-focusable inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="https://… (web, directo, lista .json o .m3u)" />
           <button type="button" class="btn-primary sports-links-add" id="sports-link-add" data-focusable>➕ Añadir</button>
         </div>
         <p class="sports-links-config-error" id="sports-link-error" hidden></p>
