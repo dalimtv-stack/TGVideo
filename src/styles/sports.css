@@ -446,3 +446,14 @@ body.exoplayer-active .live-player { background: transparent; }
   background: #1a1e27; border-top: 1px solid rgba(255,255,255,.1); flex-wrap: wrap;
 }
 .sports-config-card .sports-links-config-list { max-height: 24vh; max-height: 24dvh; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+
+/* Listado de partidos de una URL personalizada (webListing.js) */
+.sports-listing-sub { opacity: .75; }
+.sports-listing-item { display: flex; align-items: center; gap: .8rem; text-align: left; }
+.sports-listing-main { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
+.sports-listing-main .sports-link-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sports-listing-comp { font-size: .82em; opacity: .7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sports-listing-live { color: #ff4d4d; font-weight: 700; font-size: .85em; white-space: nowrap; }
+.sports-listing-loading { display: flex; align-items: center; gap: .8rem; padding: 1.4rem .4rem; opacity: .85; }
+.sports-listing-spinner { width: 1.4rem; height: 1.4rem; border-radius: 50%; border: 3px solid rgba(255,255,255,.25); border-top-color: #fff; animation: sports-listing-spin .9s linear infinite; }
+@keyframes sports-listing-spin { to { transform: rotate(360deg); } }
