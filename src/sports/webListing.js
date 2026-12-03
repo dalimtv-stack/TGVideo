@@ -231,7 +231,7 @@ function showLoading(title, host) {
 /**
  * Muestra los partidos encontrados. onPick(match) abre uno; onOpenWeb() abre la web completa.
  */
-export function showListing({ title, host, matches, onPick, onOpenWeb, prevFocus }) {
+export function showListing({ title, host, matches, onPick, onOpenWeb, prevFocus, view = null }) {
   const liveCount = matches.filter(m => m.live).length;
   const sub = `${matches.length} partidos${liveCount ? ` · ${liveCount} en directo` : ''} · ${host}`;
   const ov = overlayShell(title, sub, `
@@ -252,24 +252,35 @@ export function showListing({ title, host, matches, onPick, onOpenWeb, prevFocus
     ov.remove();
     if (restore) { try { prevFocus?.focus?.(); } catch (_) {} }
   };
-  ov.querySelector('#sports-links-close').onclick = () => close(true);
-  ov.querySelector('#sports-listing-web').onclick = () => { close(false); onOpenWeb?.(); };
+  ov.querySelector('#sports-links-close').onclick = () => { if (view) view.closed = true; close(true); };
+  ov.querySelector('#sports-listing-web').onclick = () => { if (view) view.closed = false; close(false); onOpenWeb?.(); };
   ov.querySelectorAll('.sports-listing-item').forEach(btn => {
     btn.onclick = () => {
       const m = matches[Number(btn.dataset.idx)];
+      if (view) { view.item = Number(btn.dataset.idx); view.closed = false; }
       close(false);
       if (m) onPick?.(m);
     };
   });
-  setTimeout(() => ov.querySelector('.sports-listing-item')?.focus(), 60);
+  setTimeout(() => {
+    const idx = Number.isInteger(view?.item) ? view.item : null;
+    const target = (idx !== null && ov.querySelector(`.sports-listing-item[data-idx="${idx}"]`)) || ov.querySelector('.sports-listing-item');
+    target?.focus();
+    if (idx !== null) target?.scrollIntoView?.({ block: 'center' });
+  }, 60);
 }
 
 /**
  * Intenta abrir la URL como listado de partidos. Devuelve true si se ha encargado (lista mostrada
  * o búsqueda cancelada por el usuario) y false si hay que abrirla como una web normal.
  */
-export async function tryOpenListing({ url, title, host, onPick, onOpenWeb }) {
+export async function tryOpenListing({ url, title, host, onPick, onOpenWeb, view = null }) {
   if (!mayBeListing(url)) return false;
+  // Reapertura del mismo listado (volver del reproductor): sin volver a leer la web
+  if (view?.matches?.length && view.url === url) {
+    showListing({ title, host, matches: view.matches, onPick, onOpenWeb, prevFocus: document.activeElement, view });
+    return true;
+  }
   const cached = cache.get(url);
   const fresh = cached && Date.now() - cached.at < CACHE_TTL_MS;
   const loading = fresh ? null : showLoading(title, host);
@@ -289,6 +300,7 @@ export async function tryOpenListing({ url, title, host, onPick, onOpenWeb }) {
     if (reason) showNotice(`Sin lista de partidos: ${reason}. Se abre la web.`);
     return false;
   }
-  showListing({ title, host, matches, onPick, onOpenWeb, prevFocus: loading?.prevFocus || document.activeElement });
+  if (view) Object.assign(view, { url, matches, item: view.url === url ? view.item : null, closed: false });
+  showListing({ title, host, matches, onPick, onOpenWeb, prevFocus: loading?.prevFocus || document.activeElement, view });
   return true;
 }
