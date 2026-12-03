@@ -4,7 +4,7 @@
 // fila de URLs personalizadas (Fuentes → URLs personalizadas, sincronizadas entre dispositivos).
 // Reutiliza la agenda de "Eventos::Deportes::tgstorage" y el lanzador de eventos de sports/.
 import { getCachedEvents, fetchTodayEvents, loadEventLinks } from '../../sports/eventsSources.js';
-import { openCustomLink, linkHost } from '../../sports/customLinks.js';
+import { openCustomLink, linkHost, linkIcon } from '../../sports/customLinks.js';
 import { eventStatus } from '../../sports/eventsParser.js';
 import { openEvent, showEventsView } from '../../sports/eventsView.js';
 import { markSectionSeen, uploadMs } from './tvSkinPrefs.js';
@@ -37,7 +37,7 @@ function eventCardsHtml(live, loading) {
 function linkCardsHtml(links) {
   return links.map((l, i) => `
     <button type="button" class="tv-event-card tv-event-card--link" data-focusable data-link-idx="${i}" data-tv-key="lnk-${esc(l.id)}" title="${esc(l.url)}">
-      <span class="tv-event-top"><span class="tv-event-time" aria-hidden="true">🔗</span></span>
+      <span class="tv-event-top"><span class="tv-event-time" aria-hidden="true">${linkIcon(l.url)}</span></span>
       <span class="tv-event-title">${esc(l.title)}</span>
       <span class="tv-event-comp">${esc(linkHost(l.url))}</span>
     </button>`).join('');
