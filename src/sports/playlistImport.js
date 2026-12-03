@@ -197,8 +197,10 @@ function kindIcon(ev) {
 /**
  * Muestra la lista. onPick(ev) abre una entrada. Atrás/Cerrar: en la vista de un grupo vuelve a los
  * grupos; en la vista principal cierra.
+ * view (opcional): objeto donde se recuerda el grupo y la entrada abiertos para volver a ellos
+ * (al salir del reproductor o del aviso de error se reabre la lista en el mismo sitio).
  */
-export function showPlaylist({ title, host, format, events, onPick, prevFocus }) {
+export function showPlaylist({ title, host, format, events, onPick, prevFocus, view = null }) {
   const ov = overlayShell(title);
   const sub = ov.querySelector('.sports-listing-sub');
   const listEl = ov.querySelector('.sports-links-list');
@@ -206,7 +208,7 @@ export function showPlaylist({ title, host, format, events, onPick, prevFocus })
   const groups = groupsOf(events);
   const useGroups = groups.length > 1 && events.length >= GROUP_STEP_MIN_ITEMS;
   let groupScroll = 0;
-  let lastGroupIdx = 0;
+  let lastGroupIdx = Number.isInteger(view?.group) ? view.group : 0;
 
   const close = (restore = true) => {
     ov.remove();
@@ -228,20 +230,27 @@ export function showPlaylist({ title, host, format, events, onPick, prevFocus })
           <span class="sports-link-host">${g.list.length}</span>
         </button>`).join('')}`;
     actions.innerHTML = '<button type="button" class="btn-secondary" id="sports-links-close" data-focusable>Cerrar</button>';
-    actions.querySelector('#sports-links-close').onclick = () => close(true);
+    actions.querySelector('#sports-links-close').onclick = () => { if (view) view.closed = true; close(true); };
+    if (view) { view.group = null; view.item = null; }
     listEl.querySelectorAll('[data-group]').forEach(btn => {
       btn.onclick = () => {
         groupScroll = listEl.scrollTop;
         lastGroupIdx = Number(btn.dataset.group);
-        const g = lastGroupIdx < 0 ? { name: 'Todas las entradas', list: events } : groups[lastGroupIdx];
-        renderItems(g.list, g.name);
+        openGroup(lastGroupIdx, null);
       };
     });
     listEl.scrollTop = groupScroll;
     setTimeout(() => (listEl.querySelector(`[data-group="${lastGroupIdx}"]`) || listEl.querySelector('[data-group]'))?.focus({ preventScroll: false }), 40);
   };
 
-  const renderItems = (list, groupName) => {
+  const openGroup = (idx, focusIdx) => {
+    const g = idx < 0 ? { name: 'Todas las entradas', list: events } : groups[idx];
+    if (!g) return renderGroups();
+    if (view) view.group = idx;
+    renderItems(g.list, g.name, focusIdx);
+  };
+
+  const renderItems = (list, groupName, focusIdx = null) => {
     const shown = list.slice(0, MAX_RENDER);
     const more = list.length - shown.length;
     sub.textContent = `${groupName ? `${groupName} · ` : ''}${list.length} entradas · ${format.toUpperCase()} · ${host}${more > 0 ? ` · se muestran ${MAX_RENDER}` : ''}`;
@@ -259,19 +268,32 @@ export function showPlaylist({ title, host, format, events, onPick, prevFocus })
     actions.innerHTML = useGroups
       ? '<button type="button" class="btn-secondary" id="sports-links-close" data-focusable>← Grupos</button>'
       : '<button type="button" class="btn-secondary" id="sports-links-close" data-focusable>Cerrar</button>';
-    actions.querySelector('#sports-links-close').onclick = () => (useGroups ? renderGroups() : close(true));
+    actions.querySelector('#sports-links-close').onclick = () => {
+      if (useGroups) return renderGroups();
+      if (view) view.closed = true;
+      close(true);
+    };
     listEl.querySelectorAll('[data-idx]').forEach(btn => {
       btn.onclick = () => {
         const ev = shown[Number(btn.dataset.idx)];
+        if (view) { view.item = Number(btn.dataset.idx); view.closed = false; }
         close(false);
         if (ev) onPick?.(ev);
       };
     });
     listEl.scrollTop = 0;
-    setTimeout(() => listEl.querySelector('[data-idx]')?.focus(), 40);
+    setTimeout(() => {
+      const target = (Number.isInteger(focusIdx) && listEl.querySelector(`[data-idx="${focusIdx}"]`)) || listEl.querySelector('[data-idx]');
+      target?.focus();
+      if (Number.isInteger(focusIdx)) target?.scrollIntoView?.({ block: 'center' });
+    }, 40);
   };
 
-  if (useGroups) renderGroups();
+  // Reapertura tras ver un canal: mismo grupo y misma entrada
+  if (view && Number.isInteger(view.item) && (!useGroups || Number.isInteger(view.group))) {
+    if (useGroups) openGroup(view.group, view.item);
+    else renderItems(events, '', view.item);
+  } else if (useGroups) renderGroups();
   else renderItems(events, '');
 }
 
@@ -280,8 +302,13 @@ export function showPlaylist({ title, host, format, events, onPick, prevFocus })
  * error o cancelada) y false si no es una lista (web normal o directo HLS) y hay que seguir como siempre.
  * onPick(ev) recibe { title, time, competition, links[], headers{url: {...}} }.
  */
-export async function tryOpenPlaylist({ url, title, host, onPick }) {
+export async function tryOpenPlaylist({ url, title, host, onPick, view = null }) {
   if (!mayBePlaylist(url)) return false;
+  // Reapertura de la misma lista (volver del reproductor): sin descargar de nuevo
+  if (view?.res && view.url === url && view.res.events?.length) {
+    showPlaylist({ title: view.title || title, host, format: view.res.format, events: view.res.events, onPick: view.pick || onPick, prevFocus: document.activeElement, view });
+    return true;
+  }
   const strong = looksLikePlaylistUrl(url);
   const cached = cache.get(url);
   const fresh = cached && Date.now() - cached.at < CACHE_TTL_MS;
@@ -307,11 +334,16 @@ export async function tryOpenPlaylist({ url, title, host, onPick }) {
   const pick = (ev) => {
     // Entrada que es otra lista → sublista
     if (ev.links.length === 1 && looksLikePlaylistUrl(ev.links[0])) {
-      tryOpenPlaylist({ url: ev.links[0], title: ev.title, host, onPick });
+      tryOpenPlaylist({ url: ev.links[0], title: ev.title, host, onPick, view });
       return;
     }
     onPick?.(ev);
   };
-  showPlaylist({ title, host, format: res.format, events: res.events, onPick: pick, prevFocus: loading?.prevFocus || document.activeElement });
+  if (view) {
+    // Lista nueva (o sublista): se recuerda para reabrirla en el mismo grupo/entrada
+    if (view.url !== url) { view.group = null; view.item = null; }
+    Object.assign(view, { url, title, res: { format: res.format, events: res.events }, pick, closed: false });
+  }
+  showPlaylist({ title, host, format: res.format, events: res.events, onPick: pick, prevFocus: loading?.prevFocus || document.activeElement, view });
   return true;
 }
