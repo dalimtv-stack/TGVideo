@@ -13,6 +13,7 @@ import { getTelegramAccountType, setTelegramAccountType } from '../settings/acco
 import { pruneOverrides, getOverridesSizeBytes } from '../metadata/overrides.js';
 import { patchRemoteProfile, saveDeviceEntry } from '../settings/profileSync.js';
 import { isFocusableShown } from './visibility.js';
+import { isStreamDiagEnabled, setStreamDiagEnabled, isBenchPending, setBenchPending } from '../player/streamDiag.js';
 import { openSelectPicker } from './tvSelect.js';
 import { SKIN_OPTIONS, getDeviceSkin, setDeviceSkin, getTvWaves, setTvWaves } from '../skins/androidtv/tvSkinPrefs.js';
 
@@ -567,6 +568,20 @@ function developerSettings(profile, sync) {
             </small>
           </div>
         </label>
+        <label class="settings-checkbox-label" data-focusable tabindex="0" style="display:flex;align-items:flex-start;gap:0.75rem;padding:0.85rem;margin-top:0.6rem;cursor:pointer;border-radius:6px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.12);">
+          <input type="checkbox" name="stream_diag" ${isStreamDiagEnabled() ? 'checked' : ''} style="width:20px;height:20px;margin-top:2px;cursor:pointer;">
+          <div style="display:flex;flex-direction:column;gap:0.3rem;">
+            <strong style="color:#fff;font-size:0.95rem;">Mostrar velocidad en el reproductor</strong>
+            <small style="color:rgba(255,255,255,0.7);font-size:0.82rem;line-height:1.35;">Panel arriba a la derecha con la velocidad real de Telegram, el búfer por delante y las esperas del reproductor.</small>
+          </div>
+        </label>
+        <label class="settings-checkbox-label" data-focusable tabindex="0" style="display:flex;align-items:flex-start;gap:0.75rem;padding:0.85rem;margin-top:0.6rem;cursor:pointer;border-radius:6px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.12);">
+          <input type="checkbox" name="stream_bench" ${isBenchPending() ? 'checked' : ''} style="width:20px;height:20px;margin-top:2px;cursor:pointer;">
+          <div style="display:flex;flex-direction:column;gap:0.3rem;">
+            <strong style="color:#fff;font-size:0.95rem;">Prueba de velocidad en el próximo vídeo</strong>
+            <small style="color:rgba(255,255,255,0.7);font-size:0.82rem;line-height:1.35;">10 s después de abrir un vídeo mide la velocidad con 1, 2, 4, 8 y 12 descargas a la vez (unos 40 s). Pausa el vídeo mientras mide. Se desmarca sola.</small>
+          </div>
+        </label>
       </fieldset>
 
       <p class="settings-status" role="status" style="margin-top:0.75rem;font-size:0.85rem;color:#4ade80;display:none;"></p>
@@ -610,6 +625,8 @@ function developerSettings(profile, sync) {
     e.preventDefault();
     const enabled = form.elements.dev_log.checked;
     setDevLogEnabled(enabled);
+    setStreamDiagEnabled(form.elements.stream_diag.checked);
+    setBenchPending(form.elements.stream_bench.checked);
     if (enabled) {
       startDevLogging({
         getClient: typeof window !== 'undefined' && window.tg?.getClient,

@@ -1,101 +1,300 @@
 // src/player/readAhead.js
-// Almacén de trozos con lectura anticipada (read-ahead) para el streaming desde Telegram.
+// Almacén de trozos con lectura anticipada CONTINUA (ventana deslizante) para el streaming desde Telegram.
 //
-// Por qué existe: antes solo se pedía 1 trozo de 512 KB por delante de lo que reproducía el vídeo.
-// En archivos de mucho bitrate (remux 4K de 30 GB ≈ 4-8 MB/s) eso no daba la velocidad necesaria:
-// el reproductor vaciaba el búfer en ~3 s y se paraba ~2 s esperando la siguiente petición.
-// Ahora se mantienen unas pocas descargas en paralelo (todas por la conexión de GramJS, ver
-// tgDownloadPool.js) y una ventana de ~20 MB por delante. Más descargas a la vez no dan más
-// velocidad por una sola conexión: solo alargan cada petición hasta que vencen los tiempos de espera.
-// Lo usan los tres reproductores (ArtPlayer, nativo y ExoPlayer) porque todos leen de stream.js.
+// Qué cambia respecto a la versión anterior:
+//  - La descarga la dirige el propio almacén: cada vez que termina un trozo (o el reproductor lee uno)
+//    se rellenan los huecos de la ventana hasta `concurrency` descargas en vuelo. Antes la cola se
+//    reconstruía solo en prefetch() y se descartaba entera en cada llamada.
+//  - Los trozos que pide el reproductor cuentan dentro del límite de descargas simultáneas.
+//  - Varios "cursores" (posiciones de lectura): ExoPlayer puede leer a la vez el índice del MKV (final
+//    del archivo) y la reproducción, o seguir drenando una conexión vieja tras un salto. El cursor más
+//    reciente manda y tiene la ventana completa; los demás solo una ventana corta y caducan.
+//  - Expulsión de caché por distancia al cursor, no "lo de detrás, luego lo más lejano".
+//  - Diagnóstico: MB/s, mín/máx por segundo, latencia por trozo, lag del hilo JS (indicador de CPU),
+//    MB listos por delante y cuántas veces el reproductor tuvo que esperar un trozo.
+//  - Ajustes sin recompilar: window.__tgTune = { concurrency, aheadChunks, maxCached, keepBehind, lanes }
+//    o localStorage 'tgvideo_tune' (JSON).
+//
+// Misma API que antes (CHUNK, createChunkStore, sliceChunks): stream.js y multiPartStream.js no cambian.
+// fetchChunk recibe ahora (idx, lane); lane es 0 mientras `lanes` = 1 y permite repartir luego los
+// trozos entre varias conexiones sin tocar este archivo.
 
 import { TG_CHUNK } from './tgDownloadPool.js';
 
-export const CHUNK = TG_CHUNK;     // 512 KB: tamaño de petición que admite iterDownload de GramJS
-const AHEAD_CHUNKS = 40;           // ~20 MB por delante de la posición de reproducción
-const MAX_PREFETCH_INFLIGHT = 6;   // descargas anticipadas simultáneas por la conexión de GramJS
-const MAX_CACHED = 56;             // ~28 MB en memoria por archivo (parte)
-const KEEP_BEHIND = 4;             // trozos ya leídos que se conservan (pequeños retrocesos)
+export const CHUNK = TG_CHUNK;          // 512 KB: tamaño de petición que admite iterDownload de GramJS
 
-// Medidor de velocidad para diagnóstico: window.__tgStreamStats y un aviso en consola cada 10 s
-const stats = { bytes: 0, since: Date.now(), mbps: 0 };
-if (typeof window !== 'undefined') window.__tgStreamStats = stats;
-function countBytes(n) {
-  stats.bytes += n;
-  const dt = Date.now() - stats.since;
-  if (dt >= 10000) {
-    stats.mbps = +((stats.bytes * 8) / (dt / 1000) / 1e6).toFixed(1);
-    console.info(`[stream] velocidad de descarga: ${stats.mbps} Mbps`);
-    stats.bytes = 0; stats.since = Date.now();
+const DEFAULTS = {
+  concurrency: 8,      // descargas simultáneas por archivo (las pedidas por el reproductor incluidas)
+  aheadChunks: 80,     // ventana por delante del cursor principal: ~40 MB
+  maxCached: 120,      // ~60 MB en memoria por archivo (parte)
+  keepBehind: 4,       // trozos ya leídos que se conservan (pequeños retrocesos)
+  lanes: 1,            // reparto de trozos entre conexiones (1 = una sola)
+};
+const BACKGROUND_CONCURRENCY = 2;       // almacén que aún no ha leído nadie (precarga de la parte siguiente)
+const BACK_NEAR = 8;                    // un acceso a ≤8 trozos por detrás del cursor sigue siendo el mismo cursor
+const SECONDARY_AHEAD = 8;              // lectura anticipada de los cursores que no son el más reciente
+const SECONDARY_TTL_MS = 15000;
+const MAX_CURSORS = 3;
+const FAIL_BACKOFF_MS = 2000;           // un trozo fallado no se vuelve a precargar hasta pasado este tiempo
+const TICK_MS = 100;
+const REPORT_MS = 5000;
+
+const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+function tune() {
+  let t = {};
+  try { t = JSON.parse(localStorage.getItem('tgvideo_tune') || '{}') || {}; } catch (_) { /* sin localStorage */ }
+  if (typeof window !== 'undefined' && window.__tgTune) t = { ...t, ...window.__tgTune };
+  const out = { ...DEFAULTS };
+  for (const k of Object.keys(DEFAULTS)) {
+    const v = Number(t[k]);
+    if (Number.isFinite(v) && v >= 1) out[k] = Math.floor(v);
   }
+  out.maxCached = Math.max(out.maxCached, out.aheadChunks + 16);
+  return out;
+}
+
+// ---------- Diagnóstico ----------
+// window.__tgStreamStats se actualiza cada 5 s: { mbps (Mbps), mBps (MB/s), minMBps, maxMBps, latencyMs,
+// lagMs, lagMaxMs, inflight, aheadMB, cached, starved, starvedMs, errors, bytesTotal }
+const stats = {
+  mbps: 0, mBps: 0, minMBps: 0, maxMBps: 0, latencyMs: 0, lagMs: 0, lagMaxMs: 0,
+  inflight: 0, aheadMB: 0, cached: 0, starved: 0, starvedMs: 0, errors: 0, bytesTotal: 0,
+};
+if (typeof window !== 'undefined') window.__tgStreamStats = stats;
+export const getStreamStats = () => stats;
+
+const win = { bytes: 0, n: 0, latSum: 0, since: now(), sec: [], starved: 0, starvedMs: 0 };
+let lagSum = 0, lagN = 0, lagMax = 0, lastTick = 0, ticker = null, tickCount = 0;
+const stores = new Set();
+let lastFetcher = null;
+let lastSize = 0;
+
+function recordChunk(bytes, ms) {
+  stats.bytesTotal += bytes;
+  win.bytes += bytes; win.n++; win.latSum += ms;
+  const s = Math.floor((now() - win.since) / 1000);
+  if (s >= 0) win.sec[s] = (win.sec[s] || 0) + bytes;
+}
+
+function report(t) {
+  const dt = Math.max(0.001, (t - win.since) / 1000);
+  let lo = Infinity, hi = 0;
+  for (let s = 0, full = Math.floor(dt); s < full; s++) {
+    const v = win.sec[s] || 0;
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  if (!Number.isFinite(lo)) lo = 0;
+  let top = null;
+  for (const s of stores) if (!top || s.info().touch > top.info().touch) top = s;
+  const info = top ? top.info() : null;
+  stats.mBps = +(win.bytes / dt / 1e6).toFixed(2);
+  stats.mbps = +((win.bytes * 8) / dt / 1e6).toFixed(1);
+  stats.minMBps = +(lo / 1e6).toFixed(2);
+  stats.maxMBps = +(hi / 1e6).toFixed(2);
+  stats.latencyMs = win.n ? Math.round(win.latSum / win.n) : 0;
+  stats.lagMs = lagN ? Math.round(lagSum / lagN) : 0;
+  stats.lagMaxMs = Math.round(lagMax);
+  stats.inflight = info?.inflight ?? 0;
+  stats.cached = info?.cached ?? 0;
+  stats.aheadMB = info ? +((info.aheadChunks * CHUNK) / 1e6).toFixed(1) : 0;
+  stats.starved = win.starved;
+  stats.starvedMs = Math.round(win.starvedMs);
+  if (win.bytes > 0 || win.starved > 0) {
+    console.info(`[stream] ${stats.mBps} MB/s (${stats.mbps} Mbps; por segundo ${stats.minMBps}-${stats.maxMBps}) · `
+      + `latencia ${stats.latencyMs} ms · en vuelo ${stats.inflight} · listo por delante ${stats.aheadMB} MB · `
+      + `lag JS ${stats.lagMs}/${stats.lagMaxMs} ms · esperas del reproductor ${stats.starved} (${stats.starvedMs} ms)`);
+  }
+  win.bytes = 0; win.n = 0; win.latSum = 0; win.since = t; win.sec = []; win.starved = 0; win.starvedMs = 0;
+  lagSum = 0; lagN = 0; lagMax = 0;
+}
+
+// Un único temporizador compartido: mide el lag del hilo JS (si el cifrado MTProto lo satura, se nota
+// aquí), informa cada 5 s y reactiva cada segundo las colas por si algún aviso se hubiera perdido.
+function startTicker() {
+  if (ticker || typeof setInterval === 'undefined') return;
+  lastTick = now(); win.since = lastTick; tickCount = 0;
+  ticker = setInterval(() => {
+    const t = now();
+    const lag = Math.max(0, t - lastTick - TICK_MS);
+    lastTick = t;
+    lagSum += lag; lagN++; if (lag > lagMax) lagMax = lag;
+    if (++tickCount % 10 === 0) for (const s of stores) s.pump();
+    if (t - win.since >= REPORT_MS) report(t);
+  }, TICK_MS);
+}
+function stopTicker() {
+  if (ticker && stores.size === 0) { clearInterval(ticker); ticker = null; }
 }
 
 /**
- * @param {(idx:number)=>Promise<Uint8Array>} fetchChunk descarga el trozo idx (con reintentos)
+ * @param {(idx:number, lane:number)=>Promise<Uint8Array>} fetchChunk descarga el trozo idx (con reintentos)
  * @param {number} totalSize tamaño del archivo en bytes
  */
 export function createChunkStore(fetchChunk, totalSize) {
-  const cache = new Map();   // idx -> Promise<Uint8Array>
-  const queue = [];          // índices pendientes de precarga
-  let inflight = 0;
-  let pos = 0;               // último trozo pedido por el reproductor
-  let closed = false;
+  const T = tune();
   const numChunks = Math.max(1, Math.ceil((Number(totalSize) || 0) / CHUNK));
+  const cache = new Map();      // idx -> Promise<Uint8Array>
+  const ready = new Set();      // idx ya descargados
+  const badUntil = new Map();   // idx -> instante hasta el que no se precarga (tras un fallo)
+  const cursors = [];           // { pos, count, t }: posiciones de lectura
+  let inflight = 0;
+  let closed = false;
+  let demanded = false;         // false hasta que alguien lee: precarga en segundo plano
+  let touch = 0;
 
-  const inWindow = (idx) => idx >= pos - KEEP_BEHIND && idx <= pos + AHEAD_CHUNKS + 2;
+  // ---- cursores ----
+  const near = (c, idx) => idx >= c.pos - BACK_NEAR && idx <= c.pos + T.aheadChunks + 8;
 
-  function evict() {
-    if (cache.size <= MAX_CACHED) return;
-    // Primero lo que queda por detrás; después lo más lejano por delante
-    const keys = [...cache.keys()].sort((a, b) => a - b);
-    for (const k of keys) {
-      if (cache.size <= MAX_CACHED) return;
-      if (k < pos - KEEP_BEHIND) cache.delete(k);
+  function ordered() { // más reciente primero; caducan los antiguos salvo el principal
+    cursors.sort((a, b) => b.t - a.t);
+    const t = Date.now();
+    for (let i = cursors.length - 1; i > 0; i--) if (t - cursors[i].t > SECONDARY_TTL_MS) cursors.splice(i, 1);
+    return cursors;
+  }
+
+  function cursorFor(idx) {
+    let best = null;
+    for (const c of cursors) {
+      if (near(c, idx) && (!best || Math.abs(idx - c.pos) < Math.abs(idx - best.pos))) best = c;
     }
-    for (let i = keys.length - 1; i >= 0 && cache.size > MAX_CACHED; i--) {
-      if (keys[i] > pos + AHEAD_CHUNKS) cache.delete(keys[i]);
+    return best;
+  }
+
+  function addCursor(idx, count) {
+    ordered();
+    while (cursors.length >= MAX_CURSORS) cursors.pop();
+    const c = { pos: idx, count, t: Date.now() };
+    cursors.push(c);
+    return c;
+  }
+
+  // ---- expulsión de caché por distancia al cursor más cercano ----
+  function evict() {
+    if (cache.size <= T.maxCached) return;
+    const list = ordered();
+    const scoreOf = (i) => {
+      let best = Infinity;
+      for (const c of list) {
+        const d = i >= c.pos ? i - c.pos : (c.pos - i <= T.keepBehind ? c.pos - i : 10000 + (c.pos - i));
+        if (d < best) best = d;
+      }
+      return best;
+    };
+    const keys = [...cache.keys()].map(k => [k, scoreOf(k)]).sort((a, b) => b[1] - a[1]);
+    for (const [k] of keys) {
+      if (cache.size <= T.maxCached) break;
+      cache.delete(k); ready.delete(k);
     }
   }
 
+  // ---- descarga ----
   function start(idx) {
-    const p = Promise.resolve().then(() => fetchChunk(idx));
-    p.then((d) => countBytes(d?.length || 0), () => cache.delete(idx));
+    inflight++;
+    const t0 = now();
+    const p = Promise.resolve().then(() => fetchChunk(idx, idx % T.lanes));
     cache.set(idx, p);
+    p.then((d) => {
+      const n = d?.length || 0;
+      if (n === 0 && idx < numChunks - 1) { // vacío: se trata como fallo para poder reintentarlo
+        if (cache.get(idx) === p) cache.delete(idx);
+        badUntil.set(idx, Date.now() + FAIL_BACKOFF_MS);
+        return;
+      }
+      if (cache.get(idx) === p) ready.add(idx);
+      recordChunk(n, now() - t0);
+    }, () => {
+      if (cache.get(idx) === p) cache.delete(idx);
+      badUntil.set(idx, Date.now() + FAIL_BACKOFF_MS);
+      stats.errors++;
+    }).finally(() => {
+      inflight--;
+      if (!closed) { evict(); pump(); }
+    });
     return p;
   }
 
+  // Siguiente trozo a descargar: primero la ventana del cursor más reciente, luego las de los demás
+  function nextToFetch() {
+    const list = ordered();
+    const t = Date.now();
+    for (let k = 0; k < list.length; k++) {
+      const c = list[k];
+      const len = k === 0 ? c.count : Math.min(c.count, SECONDARY_AHEAD);
+      const last = Math.min(numChunks - 1, c.pos + len);
+      for (let i = c.pos; i <= last; i++) {
+        if (cache.has(i)) continue;
+        if ((badUntil.get(i) || 0) > t) continue;
+        return i;
+      }
+    }
+    return -1;
+  }
+
   function pump() {
-    while (!closed && inflight < MAX_PREFETCH_INFLIGHT && queue.length) {
-      const idx = queue.shift();
-      if (cache.has(idx) || !inWindow(idx)) continue; // tras un salto, se descarta lo que ya no sirve
-      inflight++;
-      start(idx).catch(() => {}).finally(() => { inflight--; pump(); });
+    if (closed) return;
+    const limit = demanded ? T.concurrency : Math.min(BACKGROUND_CONCURRENCY, T.concurrency);
+    while (inflight < limit) {
+      const idx = nextToFetch();
+      if (idx < 0) break;
+      start(idx);
     }
   }
 
-  return {
+  const api = {
     numChunks,
-    /** Trozo pedido por el reproductor: tiene prioridad sobre la cola de precarga. */
+    /** Trozo pedido por el reproductor: se descarga ya (cuenta en el límite) y mueve la ventana. */
     get(idx) {
       if (closed) return Promise.resolve(new Uint8Array(0));
-      pos = idx;
+      demanded = true;
+      touch = Date.now();
+      let c = cursorFor(idx);
+      if (!c) c = addCursor(idx, T.aheadChunks);
+      c.pos = idx; c.count = T.aheadChunks; c.t = touch;
+      const wasReady = ready.has(idx);
       const p = cache.get(idx) || start(idx);
+      if (!wasReady) {
+        const t0 = now();
+        p.then(() => {
+          const w = now() - t0;
+          if (w >= 20) { win.starved++; win.starvedMs += w; }
+        }, () => {});
+      }
       evict();
+      pump(); // la ventana avanza con el reproductor sin esperar a un prefetch() externo
       return p;
     },
-    /** Encola la ventana de lectura anticipada a partir de fromIdx. */
-    prefetch(fromIdx, count = AHEAD_CHUNKS) {
+    /** Pide una ventana desde fromIdx. Si ya hay un cursor cerca solo reactiva la cola. */
+    prefetch(fromIdx, count) {
       if (closed) return;
-      queue.length = 0; // la posición manda: se recalcula la cola entera
-      const last = Math.min(numChunks - 1, fromIdx + count - 1);
-      for (let i = fromIdx; i <= last; i++) if (!cache.has(i)) queue.push(i);
+      const idx = Math.max(0, Math.min(numChunks - 1, Math.floor(Number(fromIdx)) || 0));
+      if (!cursorFor(idx)) addCursor(idx, Math.max(1, Math.floor(Number(count)) || T.aheadChunks));
       pump();
     },
+    pump,
     /** Cuántos trozos quedan por precargar (para encadenar con la siguiente parte). */
     remainingAfter(idx) { return numChunks - 1 - idx; },
-    clear() { closed = true; queue.length = 0; cache.clear(); },
+    info() {
+      const c = ordered()[0];
+      let ahead = 0;
+      if (c) for (let i = c.pos + 1; i < numChunks && ready.has(i); i++) ahead++;
+      return { touch, inflight, cached: cache.size, aheadChunks: ahead };
+    },
+    clear() {
+      closed = true;
+      cache.clear(); ready.clear(); badUntil.clear(); cursors.length = 0;
+      stores.delete(api);
+      stopTicker();
+    },
     isClosed() { return closed; },
   };
+
+  stores.add(api);
+  lastFetcher = fetchChunk;
+  lastSize = Number(totalSize) || 0;
+  startTicker();
+  return api;
 }
 
 /** Copia a un único Uint8Array el rango [start, end] a partir de los trozos descargados. */
@@ -109,4 +308,50 @@ export function sliceChunks(chunks, firstIdx, start, end) {
     if (to > from) { out.set(c.subarray(from, to), pos); pos += to - from; }
   });
   return pos === out.length ? out : out.slice(0, pos);
+}
+
+// ---------- Banco de pruebas: window.__tgBench() ----------
+// Con un vídeo abierto y EN PAUSA (no reproduciendo), mide la descarga pura con distinta concurrencia por
+// la misma conexión. Lectura:
+//  - MB/s sube con la concurrencia → el límite era la latencia: sirve la ventana deslizante.
+//  - MB/s plano y lag JS alto → cuello de botella de CPU (cifrado en JS): Workers o descarga nativa.
+//  - MB/s plano y lag JS bajo → límite por conexión/servidor: varias conexiones.
+if (typeof window !== 'undefined') {
+  window.__tgBench = async (levels = [1, 2, 4, 8, 12], seconds = 8) => {
+    if (!lastFetcher) { console.warn('[bench] abre un vídeo y ponlo en pausa antes de medir.'); return null; }
+    const total = Math.max(1, Math.ceil(lastSize / CHUNK));
+    const rows = [];
+    let base = Math.floor(total * 0.6);
+    for (const c of levels) {
+      let next = base, bytes = 0, n = 0, errs = 0, latSum = 0, lagS = 0, lagC = 0, lagM = 0;
+      let last = now();
+      const lt = setInterval(() => {
+        const t = now(); const lag = Math.max(0, t - last - 50); last = t;
+        lagS += lag; lagC++; if (lag > lagM) lagM = lag;
+      }, 50);
+      const t0 = now();
+      const endAt = t0 + seconds * 1000;
+      await Promise.all(Array.from({ length: c }, async () => {
+        while (now() < endAt) {
+          const i = (next++) % total;
+          const s = now();
+          try { const d = await lastFetcher(i, 0); bytes += d?.length || 0; n++; latSum += now() - s; } catch (_) { errs++; }
+        }
+      }));
+      clearInterval(lt);
+      const dt = (now() - t0) / 1000;
+      rows.push({
+        concurrencia: c,
+        'MB/s': +(bytes / dt / 1e6).toFixed(2),
+        Mbps: +((bytes * 8) / dt / 1e6).toFixed(1),
+        'latencia ms': n ? Math.round(latSum / n) : 0,
+        'lag JS ms (medio/máx)': `${Math.round(lagS / Math.max(1, lagC))}/${Math.round(lagM)}`,
+        errores: errs,
+      });
+      base = (next + 600) % total; // zona distinta para cada nivel, sin repetir lo ya descargado
+    }
+    console.table(rows);
+    window.__tgBenchResult = rows;
+    return rows;
+  };
 }

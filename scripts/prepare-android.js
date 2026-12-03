@@ -123,6 +123,11 @@ function configureManifest() {
     );
   }
 
+  // 2b. Más memoria para el búfer de ExoPlayer (bigTargetBufferBytes usa 1/3 del heap)
+  if (!m.includes('android:largeHeap=')) {
+    m = m.replace('<application', '<application android:largeHeap="true"');
+  }
+
   // 2. Banner, cleartext y aceleración por hardware en <application>
   if (!m.includes('android:banner=')) {
     m = m.replace('<application', '<application android:banner="@drawable/banner" android:logo="@drawable/banner" android:usesCleartextTraffic="true" android:hardwareAccelerated="true"');

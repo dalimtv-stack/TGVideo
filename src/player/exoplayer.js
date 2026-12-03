@@ -568,7 +568,8 @@ export async function playExoPlayer(opts) {
         }
         await fetch(`http://127.0.0.1:${port}/chunk?requestId=${encodeURIComponent(requestId)}`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/octet-stream' },
+          // text/plain = petición «simple»: sin OPTIONS previo (ni conexión extra) por cada bloque
+          headers: { 'Content-Type': 'text/plain' },
           body: chunk
         });
         if (!startup.done) { startup.bytes += chunk?.length || 0; if (chunk?.length) startup.lastByteAt = Date.now(); }

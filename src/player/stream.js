@@ -4,6 +4,7 @@ import { resetExportedSenders } from '../core/telegram.js';
 import { fetchTelegramChunk } from './tgDownloadPool.js';
 import { setupMultiPartStream, readMultiPartRange, closeMultiPartStream } from './multiPartStream.js';
 import { CHUNK as PART, createChunkStore, sliceChunks } from './readAhead.js';
+import { startStreamDiag, stopStreamDiag } from './streamDiag.js';
 
 const streams = new Map(); // id -> { client, peer, media, size, mime, store: almacén con lectura anticipada, closed: boolean }
 let listening = false;
@@ -96,10 +97,12 @@ export function openStream({ client, peer, media, size, mime, name = 'video', fi
   }
 
   streams.set(id, streamData);
+  startStreamDiag();
   return {
     id,
     url: `/tgstream/${id}/${encodeURIComponent(name)}`,
     close: () => {
+      if (!streamData.closed) stopStreamDiag();
       streamData.closed = true;
       streamData.store?.clear();
       if (streamData.isMultiPart) {

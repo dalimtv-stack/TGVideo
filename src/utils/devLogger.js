@@ -29,6 +29,7 @@ export function hookConsole() {
 
   const originalLog = console.log;
   const originalWarn = console.warn;
+  const originalInfo = console.info;
   const originalError = console.error;
 
   const formatLogArg = (a) => {
@@ -64,6 +65,12 @@ export function hookConsole() {
   console.log = function (...args) {
     pushEntry('INFO', args);
     return originalLog.apply(console, args);
+  };
+
+  // console.info también entra en el log (readAhead.js escribe ahí sus resúmenes [stream])
+  console.info = function (...args) {
+    pushEntry('INFO', args);
+    return originalInfo.apply(console, args);
   };
 
   console.warn = function (...args) {
