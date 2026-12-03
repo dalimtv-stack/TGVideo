@@ -14,6 +14,9 @@ const CACHE_TTL_MS = 2 * 60 * 1000;
 const SCRAPE_TIMEOUT_MS = 14000;
 const MIN_MATCHES = 2;
 const cache = new Map();
+// Patrón (sintaxis común JS/Java) que usa la APK para esperar a que aparezcan enlaces de partidos
+// y no darse por satisfecha con el menú de la web. Debe ser coherente con isMatchPath().
+const MATCH_PATTERN = '-vs-|-v-|match[-_]?[0-9]{3,}|-[0-9]{5,}/[^/?#]+\\.html?';
 
 const SPORT_ICON = {
   football: '⚽', soccer: '⚽', futbol: '⚽', basketball: '🏀', baloncesto: '🏀', tennis: '🎾', tenis: '🎾',
@@ -79,15 +82,13 @@ function sportOf(path) {
 
 /** Convierte los enlaces de la página en partidos { url, title, time, competition, live, icon }. */
 export function matchesFromAnchors(anchors, pageUrl) {
-  let pageHost = '';
-  try { pageHost = new URL(pageUrl).hostname; } catch (_) {}
   const seen = new Set();
   const out = [];
   for (const a of anchors || []) {
     let u;
     try { u = new URL(a.href, pageUrl); } catch (_) { continue; }
     if (!/^https?:$/.test(u.protocol)) continue;
-    if (pageHost && baseDomain(u.hostname) !== baseDomain(pageHost)) continue;
+    // Sin filtro de dominio: estas webs redirigen a dominios espejo que cambian a menudo
     const key = u.origin + u.pathname;
     if (seen.has(key) || !isMatchPath(u.pathname)) continue;
     seen.add(key);
@@ -134,10 +135,13 @@ export function mayBeListing(url) {
   try { return !isMatchPath(new URL(url).pathname); } catch (_) { return false; }
 }
 
-/** Lee los partidos de una URL. Devuelve [] si no parece un listado. */
+/**
+ * Lee los partidos de una URL. Devuelve { matches, reason } — reason explica por qué no hay lista
+ * (se muestra en pantalla para saber dónde falla sin necesidad de Logcat).
+ */
 export async function readListing(url) {
   const hit = cache.get(url);
-  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.matches;
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return { matches: hit.matches, reason: '' };
   let anchors = [];
   // 1. HTML del servidor (rápido; vale para webs que no se montan con JavaScript)
   try {
@@ -145,14 +149,47 @@ export async function readListing(url) {
     if (html) anchors = anchorsFromHtml(html, url);
   } catch (_) {}
   let matches = matchesFromAnchors(anchors, url);
-  // 2. APK: página renderizada en el WebView oculto
-  if (matches.length < MIN_MATCHES && isListingReaderAvailable()) {
-    const rendered = await scrapePageLinks({ url, timeoutMs: SCRAPE_TIMEOUT_MS });
-    matches = matchesFromAnchors(rendered, url);
+  let reason = '';
+  if (matches.length < MIN_MATCHES) {
+    if (!isListingReaderAvailable()) {
+      reason = window.Capacitor?.isNativePlatform?.()
+        ? 'Esta APK no tiene el lector de listados: instala la APK nueva'
+        : 'La web monta los partidos con JavaScript; solo se pueden leer desde la APK';
+    } else {
+      // 2. APK: página renderizada en el WebView oculto (espera hasta ver enlaces de partidos)
+      try {
+        const rendered = await scrapePageLinks({ url, timeoutMs: SCRAPE_TIMEOUT_MS, matchPattern: MATCH_PATTERN });
+        matches = matchesFromAnchors(rendered, rendered.finalUrl || url);
+        console.info(`[webListing] ${rendered.length} enlaces leídos, ${matches.length} partidos (${rendered.finalUrl || url})`);
+        if (matches.length < MIN_MATCHES) {
+          reason = rendered.length
+            ? `Leída la web (${rendered.length} enlaces) pero no se reconocen partidos`
+            : `La web no ha mostrado enlaces${rendered.timedOut ? ' a tiempo' : ''}`;
+        }
+      } catch (err) {
+        if (err?.code === 'CANCELLED') throw err;
+        reason = `No se pudo leer la web: ${err?.message || err}`;
+      }
+    }
   }
   if (matches.length < MIN_MATCHES) matches = [];
-  cache.set(url, { at: Date.now(), matches });
-  return matches;
+  if (matches.length) cache.set(url, { at: Date.now(), matches });
+  return { matches, reason };
+}
+
+/** Aviso breve en pantalla (abajo) */
+function showNotice(text) {
+  let el = document.getElementById('sports-listing-notice');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'sports-listing-notice';
+    el.className = 'sports-listing-notice';
+    document.body.appendChild(el);
+  }
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 6000);
 }
 
 function overlayShell(title, subtitle, bodyHtml, actionsHtml) {
@@ -237,16 +274,21 @@ export async function tryOpenListing({ url, title, host, onPick, onOpenWeb }) {
   const fresh = cached && Date.now() - cached.at < CACHE_TTL_MS;
   const loading = fresh ? null : showLoading(title, host);
   let matches = [];
+  let reason = '';
   try {
-    matches = await readListing(url);
+    ({ matches, reason } = await readListing(url));
   } catch (err) {
-    console.warn('[webListing] No se pudo leer el listado:', err?.message || err);
+    reason = err?.message || String(err);
+    console.warn('[webListing] No se pudo leer el listado:', reason);
   }
   if (loading) {
     if (loading.state.cancelled) return true;
     loading.close();
   }
-  if (!matches.length) return false;
+  if (!matches.length) {
+    if (reason) showNotice(`Sin lista de partidos: ${reason}. Se abre la web.`);
+    return false;
+  }
   showListing({ title, host, matches, onPick, onOpenWeb, prevFocus: loading?.prevFocus || document.activeElement });
   return true;
 }

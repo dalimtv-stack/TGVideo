@@ -63,13 +63,13 @@ export function isListingReaderAvailable() {
  * Lee todos los enlaces de una web montada con JavaScript (listados de partidos de Nuxt/Vue/React…)
  * cargándola en un WebView oculto nativo. Devuelve [{ href, text, group, live }].
  */
-export async function scrapePageLinks({ url, timeoutMs = 14000 } = {}) {
+export async function scrapePageLinks({ url, timeoutMs = 14000, matchPattern = '' } = {}) {
   const plugin = getPlugin();
   if (typeof plugin?.scrapeLinks !== 'function') throw new Error('Lectura de listados no disponible (requiere APK nueva)');
   let guard = null;
   try {
     const res = await Promise.race([
-      plugin.scrapeLinks({ url, timeoutMs }),
+      plugin.scrapeLinks({ url, timeoutMs, matchPattern }),
       new Promise((_, reject) => {
         guard = setTimeout(() => {
           const err = new Error('Tiempo de espera agotado leyendo la página');
@@ -78,7 +78,11 @@ export async function scrapePageLinks({ url, timeoutMs = 14000 } = {}) {
         }, timeoutMs + 4000);
       }),
     ]);
-    return Array.isArray(res?.links) ? res.links : [];
+    const links = Array.isArray(res?.links) ? res.links : [];
+    // Se adjuntan los datos de diagnóstico sin cambiar el tipo devuelto (array)
+    links.finalUrl = res?.finalUrl || url;
+    links.timedOut = Boolean(res?.timedOut);
+    return links;
   } finally {
     clearTimeout(guard);
   }
