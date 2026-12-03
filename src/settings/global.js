@@ -130,7 +130,7 @@ export async function saveGlobalConfig(sync, options = {}) {
 // que se sube a Telegram, para que todos los dispositivos vean los mismos canales.
 // ---------------------------------------------------------------------------
 
-/** Bloque { sources, updated_at } guardado en la configuración global (o null). */
+/** Bloque { sources, links, updated_at } guardado en la configuración global (o null). */
 export function getGlobalEventSources() {
   return config.events && Array.isArray(config.events.sources) ? structuredClone(config.events) : null;
 }
@@ -143,12 +143,19 @@ export async function refreshGlobalConfigIfStale(sync, maxAgeMs = 60000) {
 }
 
 /** Guarda las fuentes de Eventos para todos los dispositivos (sube la configuración global). */
-export async function saveGlobalEventSources(sync, sources, updatedAt = Date.now()) {
+export async function saveGlobalEventSources(sync, sources, updatedAt = Date.now(), links) {
   // Traer antes lo último de la nube para no pisar otros ajustes cambiados en otro dispositivo
   if (sync && typeof sync.pullGlobalConfig === 'function') {
     await loadGlobalConfig(sync).catch(() => {});
   }
-  const events = { sources: structuredClone(Array.isArray(sources) ? sources : []), updated_at: updatedAt };
+  // URLs personalizadas de Eventos: viajan en el mismo bloque (misma marca de tiempo).
+  // Si no se indican, se conservan las que ya hubiera para no borrarlas al guardar solo canales.
+  const keepLinks = Array.isArray(links) ? links : (Array.isArray(config.events?.links) ? config.events.links : []);
+  const events = {
+    sources: structuredClone(Array.isArray(sources) ? sources : []),
+    links: structuredClone(keepLinks),
+    updated_at: updatedAt,
+  };
   const next = { ...config, events, updated_at: Date.now() };
   config = next;
   await kv.set(KEY, config);
