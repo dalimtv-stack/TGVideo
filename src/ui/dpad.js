@@ -4,7 +4,7 @@ import { App } from '@capacitor/app';
 import { removeActiveMenu, openContextMenuForFocusedElement, isMenuKey } from './contextMenu.js';
 import { openSelectPicker, closeSelectPicker, isSelectPickerOpen } from './tvSelect.js';
 import { isShown, isFocusableShown } from './visibility.js';
-import { getSportsBanner, handleSportsSectionNav } from './dpadSports.js';
+import { getSportsBanner, getSportsBottomTarget, handleSportsSectionNav } from './dpadSports.js';
 
 let onBack = null;
 let initialized = false;
@@ -636,7 +636,7 @@ function move(dir) {
           // primer candidato realmente visible.
           const screen = cur.closest('.grid-screen, .home-screen') || document;
           const isVisible = (el) => isFocusableShown(el);
-          const sportsBanner = curGrid.closest('.home-main') ? getSportsBanner() : null;
+          const sportsBanner = curGrid.closest('.home-main') ? getSportsBottomTarget() : null;
           if (sportsBanner) { focusAndReveal(sportsBanner); return; }
           const selectors = [
             '.grid-sort-bar [data-focusable].active',

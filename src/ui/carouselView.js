@@ -659,8 +659,9 @@ export function mountCarousel(host, { items: rawItems, mode = 'posters', initial
       }
       case 'ArrowUp': {
         stop();
-        // Pestaña Deportes: encima del carrusel está la tarjeta de Eventos
-        const sportsBanner = document.querySelector('.home-main .sports-section #sports-open-events');
+        // Pestaña Deportes: encima del carrusel están las URLs personalizadas (si hay) o la tarjeta de Eventos
+        const sportsBanner = document.querySelector('.home-main .sports-section .sports-links-row [data-focusable]')
+          || document.querySelector('.home-main .sports-section #sports-open-events');
         if (sportsBanner && sportsBanner.offsetParent !== null) {
           sportsBanner.focus({ preventScroll: true });
           sportsBanner.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
