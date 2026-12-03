@@ -531,9 +531,6 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
     }
 
     const SAFE_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-presentation';
-    // Webs completas (portadas, listados de partidos): sus enlaces target=_blank necesitan allow-popups para
-    // responder al clic. Sin allow-top-navigation: la web no puede sacar a TGVideo de la app.
-    const PAGE_SANDBOX = `${SAFE_SANDBOX} allow-popups allow-popups-to-escape-sandbox`;
     // Modo pedido por el usuario. Se mantiene aunque una web no admita ese modo y se muestre otra cosa,
     // para que el botón siga rotando player → original → strong → player (antes se quedaba en "original").
     let currentMode = 'original';
@@ -577,6 +574,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
         <div style="display:flex;gap:.6rem;flex-wrap:wrap;justify-content:center;">
           <button type="button" class="player-osd-action-btn" id="live-blocked-open" data-focusable>↗ Abrir en el navegador</button>
           <button type="button" class="player-osd-action-btn" id="live-blocked-strong" data-focusable>🧹 Probar limpieza fuerte</button>
+          <button type="button" class="player-osd-action-btn" id="live-blocked-force" data-focusable>▶ Intentar cargarla igualmente</button>
         </div>`;
       (viewport || mount.querySelector('.live-player') || mount).appendChild(panel);
       panel.querySelector('#live-blocked-open')?.addEventListener('click', (e) => { e.preventDefault(); openOutside(); });
@@ -584,6 +582,17 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
         e.preventDefault();
         setWebModePref('strong');
         loadMode('strong');
+      });
+      // La comprobación puede equivocarse (acortadores, protecciones anti-bots): se deja intentarlo
+      panel.querySelector('#live-blocked-force')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        frameBlocked = false;
+        frameReason = '';
+        removeBlockedPanel();
+        started = false;
+        setStatus('Cargando la web…');
+        loadOriginal('original');
+        setTimeout(() => setStatus(''), 3000);
       });
       setStatus('');
       isPlaying = false;
@@ -623,17 +632,17 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       return nf;
     };
 
-    const loadSrc = (src, mode, sandbox = SAFE_SANDBOX) => {
+    const loadSrc = (src, mode) => {
       if (closed) return;
       if (frameBlocked && (src === targetUrl || src === webUrl)) { showBlocked(mode); return; }
       if (src === webUrl) src = targetUrl;
-      const nf = freshIframe(sandbox);
+      const nf = freshIframe(SAFE_SANDBOX);
       if (!nf) return;
       nf.src = src;
       showMode(mode);
     };
 
-    const loadOriginal = (mode = 'original') => loadSrc(targetUrl, mode, PAGE_SANDBOX);
+    const loadOriginal = (mode = 'original') => loadSrc(targetUrl, mode);
 
     const loadPlayerOnly = async () => {
       const seq = ++loadSeq;
@@ -660,7 +669,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
         setTimeout(() => setStatus(''), 3000);
       } else {
         if (frameBlocked) { showBlocked('player'); return; }
-        loadSrc(targetUrl, 'player', PAGE_SANDBOX);
+        loadSrc(targetUrl, 'player');
         setStatus('No se pudo separar el reproductor; se carga la web completa sin ventanas emergentes.');
         setTimeout(() => setStatus(''), 4000);
       }
