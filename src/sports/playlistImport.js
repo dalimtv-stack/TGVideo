@@ -10,6 +10,7 @@ import { looksLikePlaylistUrl, isAmbiguousM3u8, parsePlaylist } from './playlist
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 9000;
+const NATIVE_READ_TIMEOUT_MS = 20000; // listas grandes (TDTChannels JSON ≈ 500 KB)
 const GROUP_STEP_MIN_ITEMS = 40;   // con menos entradas se muestra todo directamente
 const MAX_RENDER = 600;            // tope de filas pintadas a la vez (rendimiento en Android TV)
 const cache = new Map();
@@ -38,20 +39,79 @@ export function playlistIcon(url) {
   return looksLikePlaylistUrl(url) ? '📋' : '';
 }
 
-async function fetchText(url) {
-  // Un .m3u8 en la web: solo descarga directa y corta (si es un directo HLS no se pierde tiempo en proxies)
-  if (isAmbiguousM3u8(url) && !isNative()) {
-    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const t = setTimeout(() => ctl?.abort(), 4000);
-    try {
-      const res = await fetch(url, { signal: ctl?.signal, credentials: 'omit' });
-      return res.ok ? await res.text() : '';
-    } catch (_) {
-      return '';
-    } finally {
-      clearTimeout(t);
-    }
+function withTimeout(ms) {
+  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const t = setTimeout(() => ctl?.abort(), ms);
+  return { signal: ctl?.signal, done: () => clearTimeout(t) };
+}
+
+/** Descarga directa en el navegador (solo funciona si el servidor de la lista permite CORS). */
+async function fetchDirect(url, ms) {
+  const to = withTimeout(ms);
+  try {
+    const res = await fetch(url, { signal: to.signal, credentials: 'omit' });
+    return res.ok ? await res.text() : '';
+  } catch (_) {
+    return '';
+  } finally {
+    to.done();
   }
+}
+
+/** Función propia de Vercel (/api/playlist): descarga la lista desde el servidor, sin CORS. */
+async function fetchViaApi(url, ms) {
+  const to = withTimeout(ms);
+  try {
+    const res = await fetch(`/api/playlist?url=${encodeURIComponent(url)}`, { signal: to.signal, credentials: 'omit' });
+    if (res.ok) return { text: await res.text(), error: '' };
+    let error = '';
+    try { error = (await res.json())?.error || ''; } catch (_) {}
+    return { text: '', error: error || `HTTP ${res.status}`, status: res.status };
+  } catch (_) {
+    return { text: '', error: '' };
+  } finally {
+    to.done();
+  }
+}
+
+/** APK: descarga nativa (sin CORS) pidiendo siempre texto, sea cual sea el Content-Type. */
+async function fetchNative(url) {
+  const http = window.Capacitor?.Plugins?.CapacitorHttp;
+  if (!http?.get) return fetchPageHtml(url, FETCH_TIMEOUT_MS);
+  try {
+    const res = await http.get({
+      url,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Accept: 'application/json, audio/x-mpegurl, application/vnd.apple.mpegurl, text/plain, */*',
+      },
+      responseType: 'text',
+      connectTimeout: FETCH_TIMEOUT_MS,
+      readTimeout: NATIVE_READ_TIMEOUT_MS,
+    });
+    if (res?.status && res.status >= 400) return '';
+    const d = res?.data;
+    if (typeof d === 'string') return d;
+    return d ? JSON.stringify(d) : '';
+  } catch (_) {
+    return fetchPageHtml(url, FETCH_TIMEOUT_MS);
+  }
+}
+
+let lastFetchError = '';
+
+async function fetchText(url) {
+  lastFetchError = '';
+  if (isNative()) return fetchNative(url);
+  // Web: 1) directo (si hay CORS), 2) función propia /api/playlist, 3) proxies públicos
+  const direct = await fetchDirect(url, isAmbiguousM3u8(url) ? 4000 : 6000);
+  if (direct) return direct;
+  const api = await fetchViaApi(url, 15000);
+  if (api.text) return api.text;
+  // 415 = es un directo HLS o una web: no se pierde tiempo en proxies
+  if (api.status === 415) return '';
+  if (api.error) lastFetchError = api.error;
+  if (isAmbiguousM3u8(url)) return '';
   return fetchPageHtml(url, FETCH_TIMEOUT_MS);
 }
 
@@ -61,7 +121,7 @@ export async function readPlaylist(url) {
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return { format: hit.format, events: hit.events, reason: '' };
   let text = '';
   try { text = await fetchText(url); } catch (_) {}
-  if (!text) return { format: '', events: [], reason: 'No se pudo descargar la lista' };
+  if (!text) return { format: '', events: [], reason: lastFetchError ? `No se pudo descargar la lista (${lastFetchError})` : 'No se pudo descargar la lista' };
   const { format, events } = parsePlaylist(text, url);
   if (format === 'hls') return { format, events: [], reason: '' };
   if (!format) return { format, events: [], reason: 'El contenido no es una lista JSON ni M3U' };
