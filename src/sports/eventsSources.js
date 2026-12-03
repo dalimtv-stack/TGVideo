@@ -84,6 +84,45 @@ export function sourceKey(src) {
 }
 
 const EVENTS_SOURCES_AT_KEY = 'sports_events_sources_updated_at_v1';
+export const EVENTS_LINKS_KEY = 'sports_events_links_v1';
+
+/** Normaliza una URL escrita por el usuario (añade https:// si falta). Devuelve '' si no es válida. */
+export function normalizeLinkUrl(raw) {
+  let url = String(raw || '').trim();
+  if (!url) return '';
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) url = `https://${url}`;
+  try {
+    const u = new URL(url);
+    if (/^https?:$/.test(u.protocol) && !u.hostname.includes('.')) return '';
+    return u.href;
+  } catch (_) {
+    return '';
+  }
+}
+
+/** URLs personalizadas de Eventos: [{ id, title, url, added_at }] sin duplicados. */
+export function normalizeLinks(list) {
+  const seen = new Set();
+  const out = [];
+  for (const l of (Array.isArray(list) ? list : [])) {
+    const url = normalizeLinkUrl(l?.url);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    let host = url;
+    try { host = new URL(url).hostname.replace(/^www\./, '') || url; } catch (_) {}
+    out.push({
+      id: String(l?.id || `lnk_${Date.now().toString(36)}_${out.length}`),
+      title: String(l?.title || '').trim().slice(0, 80) || host,
+      url,
+      added_at: Number(l?.added_at) || 0,
+    });
+  }
+  return out;
+}
+
+async function localLinks() {
+  return normalizeLinks(await kv.get(EVENTS_LINKS_KEY).catch(() => null));
+}
 
 function syncInstance() {
   return typeof window !== 'undefined' ? window.sync || null : null;
@@ -116,6 +155,7 @@ function unionSources(a, b) {
  */
 export async function loadEventSources() {
   const local = normalizeSources(await kv.get(EVENTS_SOURCES_KEY).catch(() => null));
+  const links = await localLinks();
   const localAt = Number(await kv.get(EVENTS_SOURCES_AT_KEY).catch(() => 0)) || 0;
   const sync = syncInstance();
   if (sync) {
@@ -128,43 +168,66 @@ export async function loadEventSources() {
   const remoteAt = Number(remote?.updated_at) || 0;
 
   // Migración: fuentes locales de antes de la sincronización → fusionar y subir
-  if (!localAt && local.length) {
+  if (!localAt && (local.length || links.length)) {
     const merged = unionSources(local, remote?.sources);
+    const mergedLinks = normalizeLinks([...links, ...(remote?.links || [])]);
     const at = Date.now();
     await kv.set(EVENTS_SOURCES_KEY, merged).catch(() => {});
+    await kv.set(EVENTS_LINKS_KEY, mergedLinks).catch(() => {});
     await kv.set(EVENTS_SOURCES_AT_KEY, at).catch(() => {});
-    if (sync) saveGlobalEventSources(sync, merged, at).catch(e => console.warn('[eventos] No se pudieron subir las fuentes', e));
+    if (sync) saveGlobalEventSources(sync, merged, at, mergedLinks).catch(e => console.warn('[eventos] No se pudieron subir las fuentes', e));
     return merged;
   }
   if (remote && remoteAt > localAt) {
     const list = normalizeSources(remote.sources);
     await kv.set(EVENTS_SOURCES_KEY, list).catch(() => {});
+    // Versiones antiguas no guardaban "links": en ese caso se conservan las locales
+    if (Array.isArray(remote.links)) await kv.set(EVENTS_LINKS_KEY, normalizeLinks(remote.links)).catch(() => {});
     await kv.set(EVENTS_SOURCES_AT_KEY, remoteAt).catch(() => {});
     if (JSON.stringify(list) !== JSON.stringify(local)) invalidateEventsCache();
     return list;
   }
   // Lo local es más nuevo que la nube (p. ej. se guardó sin conexión): subirlo
   if (sync && localAt > remoteAt) {
-    saveGlobalEventSources(sync, local, localAt).catch(e => console.warn('[eventos] No se pudieron subir las fuentes', e));
+    saveGlobalEventSources(sync, local, localAt, links).catch(e => console.warn('[eventos] No se pudieron subir las fuentes', e));
   }
   return local;
 }
 
-export async function saveEventSources(list) {
+/**
+ * Guarda las fuentes de Telegram y, si se indican, las URLs personalizadas.
+ * Ambas comparten marca de tiempo y viajan juntas a la configuración global.
+ */
+export async function saveEventSources(list, links) {
   const clean = normalizeSources(list);
+  const cleanLinks = Array.isArray(links) ? normalizeLinks(links) : await localLinks();
   const at = Date.now();
   await kv.set(EVENTS_SOURCES_KEY, clean);
+  await kv.set(EVENTS_LINKS_KEY, cleanLinks);
   await kv.set(EVENTS_SOURCES_AT_KEY, at);
   invalidateEventsCache();
   const sync = syncInstance();
   if (sync) {
     try {
-      await saveGlobalEventSources(sync, clean, at);
+      await saveGlobalEventSources(sync, clean, at, cleanLinks);
     } catch (e) {
       console.warn('[eventos] Fuentes guardadas en este dispositivo; falló la subida a Telegram', e);
     }
   }
   return clean;
+}
+
+/** URLs personalizadas sincronizadas (primero actualiza desde la nube si hace falta). */
+export async function loadEventLinks() {
+  await loadEventSources().catch(() => null);
+  return localLinks();
+}
+
+/** Guarda solo las URLs personalizadas, conservando las fuentes de Telegram. */
+export async function saveEventLinks(links) {
+  const sources = normalizeSources(await kv.get(EVENTS_SOURCES_KEY).catch(() => null));
+  await saveEventSources(sources, links);
+  return localLinks();
 }
 
 export function invalidateEventsCache() {

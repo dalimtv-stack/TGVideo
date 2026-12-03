@@ -2,7 +2,34 @@
 // Inserta la sección "Eventos" (con su botón de configuración) al principio de la pestaña Deportes.
 import { showEventsView } from './eventsView.js';
 import { openEventsConfigModal } from './eventsConfigModal.js';
-import { loadEventSources, clearEventsStorageChannel, EVENTS_STORAGE_CHANNEL_TITLE } from './eventsSources.js';
+import { loadEventSources, loadEventLinks, clearEventsStorageChannel, EVENTS_STORAGE_CHANNEL_TITLE } from './eventsSources.js';
+import { openCustomLink, linkHost } from './customLinks.js';
+
+function esc(str) {
+  return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/** Fila de tarjetas con las URLs personalizadas (debajo de la fila de Eventos). */
+function paintLinksRow(section, links, ctx) {
+  section.querySelector('.sports-links-row')?.remove();
+  if (!links.length) return;
+  const row = document.createElement('div');
+  row.className = 'sports-links-row';
+  row.setAttribute('aria-label', 'URLs personalizadas');
+  row.innerHTML = links.map((l, i) => `
+    <button type="button" class="sports-custom-link-card" data-focusable data-link-idx="${i}" title="${esc(l.url)}">
+      <span class="sports-custom-link-icon" aria-hidden="true">🔗</span>
+      <span class="sports-custom-link-text">
+        <span class="sports-custom-link-title">${esc(l.title)}</span>
+        <span class="sports-custom-link-host">${esc(linkHost(l.url))}</span>
+      </span>
+    </button>`).join('');
+  const hint = section.querySelector('.sports-section-hint');
+  if (hint) section.insertBefore(row, hint); else section.appendChild(row);
+  row.querySelectorAll('.sports-custom-link-card').forEach(card => {
+    card.onclick = () => openCustomLink(links[Number(card.dataset.linkIdx)], ctx);
+  });
+}
 
 export async function mountSportsSection({ tg, sync, profile, showHome, hasItems = true }) {
   const main = document.querySelector('.home-main');
@@ -26,9 +53,17 @@ export async function mountSportsSection({ tg, sync, profile, showHome, hasItems
   main.prepend(section);
 
   section.querySelector('#sports-open-events').onclick = () => showEventsView({ tg, sync, profile, showHome });
+  const linkCtx = {
+    tg, sync, profile, showHome,
+    rerender: () => showHome(tg, sync, profile, { fast: true, selectedSection: 'deportes' }),
+  };
   section.querySelector('#sports-open-config').onclick = () => openEventsConfigModal({
     tg,
-    onSaved: () => showEventsView({ tg, sync, profile, showHome, force: true }),
+    onSaved: async () => {
+      // Repinta las tarjetas de URLs (por si se han añadido o quitado) y abre la agenda
+      paintLinksRow(section, await loadEventLinks().catch(() => []), linkCtx);
+      showEventsView({ tg, sync, profile, showHome, force: true });
+    },
   });
 
   const clearBtn = section.querySelector('#sports-clear-storage');
@@ -63,6 +98,8 @@ export async function mountSportsSection({ tg, sync, profile, showHome, hasItems
   };
 
   const sources = await loadEventSources().catch(() => []);
+  if (!section.isConnected) return;
+  paintLinksRow(section, await loadEventLinks().catch(() => []), linkCtx);
   const sub = section.querySelector('#sports-events-sub');
   if (sub) {
     sub.textContent = sources.length

@@ -284,7 +284,7 @@ export function openEvent(ev, ctx) {
 }
 
 async function launchLink(lnk, ev, ctx) {
-  const subtitle = `${ev.time}${ev.competition ? ` · ${ev.competition}` : ''}`;
+  const subtitle = [ev.time, ev.competition].filter(Boolean).join(' · ');
   const title = ev.title;
 
   // 1. Enlace reproducible directamente (HLS, MP4, embed de YouTube o Twitch)
