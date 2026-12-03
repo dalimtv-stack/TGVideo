@@ -72,7 +72,8 @@ const CLEANER_SCRIPT = String.raw`
     Node.prototype.insertBefore = function(n, r){ if (blocked(n)) return n; return origInsert.call(this, n, r); };
   } catch(e){}
 
-  // Clics "trampa" sobre enlaces que abren publicidad
+  // Enlaces: la publicidad se bloquea y los enlaces legítimos los abre TGVideo (el padre carga la página
+  // siguiente en este mismo visor). Sin allow-popups: nada se abre fuera de TGVideo.
   function sameSite(h){
     try {
       var x = new URL(h, document.baseURI).hostname.replace(/^www\./, ''), y = new URL(document.baseURI).hostname.replace(/^www\./, '');
@@ -80,16 +81,24 @@ const CLEANER_SCRIPT = String.raw`
       return x === y || x.slice(-(y.length + 1)) === '.' + y || y.slice(-(x.length + 1)) === '.' + x;
     } catch(e){ return false; }
   }
-  document.addEventListener('click', function(ev){
+  function navLink(ev){
     var a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
-    if (!a) return;
-    if (isAd(a.href)) { ev.preventDefault(); ev.stopImmediatePropagation(); return; }
-    if (a.target === '_blank') {
-      // Enlace legítimo del mismo sitio (partido, canal…): se abre en el propio visor; el resto se bloquea
-      if (sameSite(a.href)) a.target = '_self';
-      else { ev.preventDefault(); ev.stopImmediatePropagation(); }
-    }
+    if (!a) return null;
+    var raw = a.getAttribute('href') || '';
+    if (!raw || raw.charAt(0) === '#' || /^(javascript|mailto|tel):/i.test(raw)) return null;
+    return /^https?:/i.test(a.href) ? a : null;
+  }
+  document.addEventListener('click', function(ev){
+    var a = navLink(ev); if (!a) return;
+    // Publicidad y ventanas nuevas hacia otros sitios: bloqueadas
+    if (isAd(a.href) || (a.target === '_blank' && !sameSite(a.href))) { ev.preventDefault(); ev.stopImmediatePropagation(); }
   }, true);
+  document.addEventListener('click', function(ev){
+    if (ev.defaultPrevented) return; // la propia web ya gestionó el clic (pestañas, reproductor…)
+    var a = navLink(ev); if (!a) return;
+    ev.preventDefault();
+    try { parent.postMessage({ tgvNav: a.href }, '*'); } catch(e){}
+  }, false);
 
   function hasPlayer(el){
     try { return !!(el.matches('video,iframe,object,embed') || el.querySelector('video, iframe:not([src*="ads"]), object, embed, [class*="jwplayer"], [class*="video-js"], [id*="player"], [class*="player"], [class*="clappr"], [class*="plyr"]')); } catch(e){ return false; }
@@ -144,7 +153,7 @@ function escAttr(s) {
 }
 
 /** Devuelve el HTML limpio listo para usar en <iframe srcdoc>. */
-export function buildCleanDocument(html, pageUrl) {
+export function buildCleanDocument(html, pageUrl, { allowImages = false } = {}) {
   let doc = String(html || '');
 
   // 1. Quitar scripts externos y iframes de publicidad conocidos
@@ -160,7 +169,7 @@ export function buildCleanDocument(html, pageUrl) {
   doc = doc.replace(/<base\b[^>]*>/gi, '');
 
   // Sin imágenes de la web externa (banners, carteles de apuestas…): solo se permiten las incrustadas
-  const noImages = `<meta http-equiv="Content-Security-Policy" content="img-src data: blob:"><style>img,picture,svg image{visibility:hidden!important}*{background-image:none!important}</style>`;
+  const noImages = allowImages ? '' : `<meta http-equiv="Content-Security-Policy" content="img-src data: blob:"><style>img,picture,svg image{visibility:hidden!important}*{background-image:none!important}</style>`;
   const inject = `<base href="${escAttr(pageUrl)}"><meta name="referrer" content="no-referrer-when-downgrade">${noImages}<style>${CLEAN_CSS}</style><script>${CLEANER_SCRIPT}</script>`;
   if (/<head\b[^>]*>/i.test(doc)) return doc.replace(/<head\b[^>]*>/i, (h) => h + inject);
   if (/<html\b[^>]*>/i.test(doc)) return doc.replace(/<html\b[^>]*>/i, (h) => `${h}<head>${inject}</head>`);
@@ -173,7 +182,7 @@ export function buildCleanDocument(html, pageUrl) {
  *   pinta de reproductor), se usa directamente ese reproductor como página a limpiar.
  * Devuelve { srcdoc, pageUrl } o null si no se pudo descargar la web.
  */
-export async function prepareCleanPage(url, fetchHtml) {
+export async function prepareCleanPage(url, fetchHtml, { allowImages = false } = {}) {
   if (!url || typeof fetchHtml !== 'function') return null;
   let pageUrl = url;
   let html = await fetchHtml(url).catch(() => '');
@@ -200,7 +209,7 @@ export async function prepareCleanPage(url, fetchHtml) {
       if (inner) { pageUrl = candidates[0].url; html = inner; }
     }
   }
-  return { srcdoc: buildCleanDocument(html, pageUrl), pageUrl };
+  return { srcdoc: buildCleanDocument(html, pageUrl, { allowImages }), pageUrl };
 }
 
 /**

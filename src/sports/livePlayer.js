@@ -194,7 +194,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
             <div class="live-player-title">${esc(title)}</div>
             ${subtitle ? `<div class="live-player-subtitle">${esc(subtitle)}</div>` : ''}
           </div>
-          ${isIframe && !isTrustedEmbed(url) ? '<button type="button" class="player-osd-action-btn" id="pl-btn-clean" data-focusable title="Cambiar modo: solo reproductor / web original / limpieza fuerte">🎯 Solo reproductor</button>' : ''}
+          ${isIframe && !isTrustedEmbed(url) ? '<button type="button" class="player-osd-action-btn" id="pl-btn-clean" data-focusable title="Cambiar modo: solo reproductor / web original / limpieza fuerte">🎯 Solo reproductor</button><button type="button" class="player-osd-action-btn" id="pl-btn-webback" data-focusable style="display:none" title="Volver a la página anterior de la web">⟵ Página anterior</button>' : ''}
           ${isIframe && !isNativeAndroid() ? '<button type="button" class="player-osd-action-btn" id="pl-btn-external" data-focusable title="Abrir la web en una pestaña nueva del navegador">↗ Abrir en navegador</button>' : ''}
           <span class="live-player-badge ${isIframe ? 'is-web' : ''}" id="live-badge">${isIframe ? '● REPRODUCTOR WEB' : '● EN DIRECTO'}</span>
         </div>
@@ -366,6 +366,13 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       // 1. Si el puntero está sobre el botón VOLVER, cerrar
       if (cursorOver(backBtn)) {
         close();
+        return;
+      }
+
+      // 1a. Botón "Página anterior" de la web
+      const webBackEl = mount.querySelector('#pl-btn-webback');
+      if (webBackEl && webBackEl.style.display !== 'none' && cursorOver(webBackEl)) {
+        webBackEl.click();
         return;
       }
 
@@ -668,21 +675,28 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
         setStatus('Cargando solo el reproductor…');
         setTimeout(() => setStatus(''), 3000);
       } else {
-        if (frameBlocked) { showBlocked('player'); return; }
-        loadSrc(targetUrl, 'player');
-        setStatus('No se pudo separar el reproductor; se carga la web completa sin ventanas emergentes.');
-        setTimeout(() => setStatus(''), 4000);
+        // Web sin reproductor separable (portada, listado de partidos…): se muestra la web limpia con imágenes y
+        // sus enlaces se abren DENTRO de TGVideo. Si no se puede limpiar, loadStrong carga la original.
+        return loadStrong('player');
       }
     };
 
-    const loadStrong = async () => {
+    // labelMode: modo que se muestra en el botón ('strong' = elegido por el usuario; 'player' = por defecto,
+    // con imágenes permitidas porque aquí la web es navegable y no solo un reproductor)
+    let lastStrongLabel = 'strong';
+    const navHistory = [];
+    const webBackBtn = mount.querySelector('#pl-btn-webback');
+    const updateWebBack = () => { if (webBackBtn) webBackBtn.style.display = navHistory.length ? '' : 'none'; };
+
+    const loadStrong = async (labelMode = 'strong') => {
       const seq = ++loadSeq;
-      showMode('strong');
-      setStatus('Preparando limpieza fuerte (experimental)…');
+      lastStrongLabel = labelMode;
+      showMode(labelMode);
+      setStatus(labelMode === 'strong' ? 'Preparando limpieza fuerte (experimental)…' : 'Cargando la web…');
       let prepared = null;
       try {
         prepared = await Promise.race([
-          prepareCleanPage(targetUrl, (u) => fetchPageHtml(u)),
+          prepareCleanPage(targetUrl, (u) => fetchPageHtml(u), { allowImages: labelMode !== 'strong' }),
           new Promise((resolve) => setTimeout(() => resolve(null), CLEAN_TIMEOUT_MS)),
         ]);
       } catch (err) {
@@ -691,23 +705,54 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       if (closed || seq !== loadSeq) return;
       if (!prepared?.srcdoc) {
         // Se mantiene el modo "strong" en el botón para que la siguiente pulsación vaya a "player"
-        if (frameBlocked) { showBlocked('strong'); setStatus('La limpieza fuerte tampoco funciona con esta web.'); setTimeout(() => setStatus(''), 4000); return; }
-        loadOriginal('strong');
-        setStatus('Esta web no admite la limpieza fuerte; se muestra la original. Pulsa el botón para cambiar de modo.');
+        if (frameBlocked) { showBlocked(labelMode); setStatus('La limpieza fuerte tampoco funciona con esta web.'); setTimeout(() => setStatus(''), 4000); return; }
+        loadOriginal(labelMode);
+        setStatus('Esta web no se puede integrar; se muestra la original (sus enlaces pueden no abrirse). Pulsa el botón para cambiar de modo.');
         setTimeout(() => setStatus(''), 4000);
         return;
       }
       const nf = freshIframe('allow-scripts allow-forms allow-presentation');
       if (!nf) return;
       nf.srcdoc = prepared.srcdoc;
-      showMode('strong');
+      showMode(labelMode);
       setStatus('Si no se ve bien, pulsa el botón para cambiar de modo.');
       setTimeout(() => setStatus(''), 4000);
     };
 
+    // Enlaces pulsados dentro de la web limpia: el script inyectado avisa y TGVideo carga la página siguiente
+    // en este mismo visor (sin ventanas nuevas ni salir de la app).
+    const onNavMessage = (e) => {
+      const next = e?.data?.tgvNav;
+      if (closed || typeof next !== 'string' || !/^https?:\/\//i.test(next)) return;
+      const cur = mount.querySelector('#live-iframe');
+      if (!cur || e.source !== cur.contentWindow) return;
+      if (next === targetUrl) return;
+      navHistory.push(targetUrl);
+      updateWebBack();
+      targetUrl = next;
+      frameBlocked = false;
+      frameReason = '';
+      started = false;
+      loadStrong(lastStrongLabel);
+    };
+    window.addEventListener('message', onNavMessage);
+    cleanupExtras.push(() => window.removeEventListener('message', onNavMessage));
+    if (webBackBtn) {
+      webBackBtn.onclick = (e) => {
+        e?.preventDefault?.();
+        const prev = navHistory.pop();
+        updateWebBack();
+        if (!prev) return;
+        targetUrl = prev;
+        frameBlocked = false;
+        started = false;
+        loadStrong(lastStrongLabel);
+      };
+    }
+
     const loadMode = async (mode) => {
       started = false;
-      if (mode === 'strong') return loadStrong();
+      if (mode === 'strong') { navHistory.length = 0; updateWebBack(); return loadStrong('strong'); }
       if (mode === 'original') { loadSeq++; setStatus('Cargando la web original…'); loadOriginal('original'); setTimeout(() => setStatus(''), 3000); return; }
       return loadPlayerOnly();
     };
