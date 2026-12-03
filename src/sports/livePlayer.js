@@ -99,6 +99,26 @@ function sniffPhase({ url, title, subtitle, mount }) {
   });
 }
 
+// Política de Referer del documento mientras se reproduce un directo en la web (ver noReferrer()).
+let referrerMeta = null;
+let referrerPrev = null;
+function noReferrer() {
+  if (typeof document === 'undefined' || referrerMeta) return;
+  const existing = document.querySelector('meta[name="referrer"]');
+  referrerPrev = existing ? existing.getAttribute('content') : null;
+  referrerMeta = existing || document.createElement('meta');
+  referrerMeta.setAttribute('name', 'referrer');
+  referrerMeta.setAttribute('content', 'no-referrer');
+  if (!existing) document.head.appendChild(referrerMeta);
+}
+function restoreReferrer() {
+  if (!referrerMeta) return;
+  if (referrerPrev === null) referrerMeta.remove();
+  else referrerMeta.setAttribute('content', referrerPrev);
+  referrerMeta = null;
+  referrerPrev = null;
+}
+
 /**
  * Reproduce una URL en directo dentro de `mount`.
  * - headers: cabeceras HTTP (Referer, Origin, User-Agent, Cookie) para ExoPlayer (señal capturada).
@@ -256,6 +276,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
         try { ifr.removeAttribute('srcdoc'); ifr.src = 'about:blank'; } catch (_) {}
       }
     } else {
+      restoreReferrer();
       try { hls?.destroy(); } catch (_) {}
       const v = mount.querySelector('#live-video');
       if (v) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (_) {} }
@@ -838,6 +859,10 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
     return close;
   }
   const video = mount.querySelector('#live-video');
+  // Safari (iPhone/iPad) reproduce el HLS por su cuenta y manda la web de TGVideo como Referer: muchos CDN
+  // de TV lo rechazan (anti-hotlink) y en una pestaña aparte, sin Referer, sí funcionan. Mientras el
+  // reproductor está abierto el documento pasa a "no-referrer"; al cerrarlo se restaura.
+  noReferrer();
   video.addEventListener('playing', () => { isPlaying = true; markStarted(); showOsd(); });
   video.addEventListener('pause', () => { isPlaying = false; showOsd(); });
   video.addEventListener('error', () => fail('El navegador no puede reproducir este enlace (formato o permisos CORS)'));
@@ -895,7 +920,13 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       video.src = url;
     }
     setStatus('Cargando directo…');
-    await video.play().catch(() => {});
+    await video.play().catch((err) => {
+      // iPhone: si el navegador no deja arrancar solo, antes se quedaba en "Cargando…" hasta el tope de tiempo
+      if (closed || err?.name !== 'NotAllowedError') return;
+      video.controls = true;
+      clearTimeout(startTimer);
+      setStatus('Toca ▶ en el vídeo para empezar');
+    });
   } catch (err) {
     fail(err?.message || String(err));
   }
