@@ -3,7 +3,7 @@
 // Permite reproducir streams directos (.m3u8, MP4), extraer señales de vídeo
 // de webs enlazadas, ver reproductor web o añadir eventos manuales al canal central.
 import { setBackHandler, registerPlayerController, unregisterPlayerController } from '../ui/dpad.js';
-import { classifyLink, eventStatus } from './eventsParser.js';
+import { eventStatus, sortEventLinks } from './eventsParser.js';
 import {
   fetchTodayEvents,
   getCachedEvents,
@@ -199,7 +199,7 @@ function renderList(main, data, ctx) {
       <h2 class="sports-group-title">${g.label} <span>${g.items.length}</span></h2>
       <div class="sports-event-list">
         ${g.items.map(ev => {
-          const kinds = [...new Set(ev.links.map(u => classifyLink(u).label))];
+          const kinds = [...new Set(sortEventLinks(ev.links).map(l => l.label))];
           const idx = events.indexOf(ev);
           const metaSources = ev.sources?.length ? ev.sources.join(' · ') : (ev.isManual ? 'Manual' : 'Eventos');
           return `<button type="button" class="sports-event-card is-${g.id}" data-focusable data-idx="${idx}" data-key="${esc(eventKey(ev))}">
@@ -231,8 +231,8 @@ function renderList(main, data, ctx) {
 }
 
 export function openEvent(ev, ctx) {
-  const links = ev.links.map(classifyLink);
-  links.sort((a, b) => Number(b.playable) - Number(a.playable));
+  // Directos (m3u8/mp4) → AceStream → webs
+  const links = sortEventLinks(ev.links);
 
   // Si solo hay un enlace disponible:
   if (links.length === 1) {
