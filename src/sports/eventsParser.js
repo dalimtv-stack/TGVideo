@@ -228,6 +228,24 @@ export function classifyLink(url) {
   return { url, kind: 'web', playable: false, canExtract: true, label: 'Web del evento', host };
 }
 
+// Orden de los enlaces de un evento: primero señales directas (HLS .m3u8, luego vídeo .mp4/.webm…),
+// después AceStream y al final webs (YouTube/Twitch integrados, resto de webs y Telegram).
+const LINK_RANK = { hls: 0, file: 1, acestream: 2, iframe: 3, youtube: 4, twitch: 4, web: 5, telegram: 6 };
+
+/** Prioridad de un enlace ya clasificado (menor = antes). */
+export function linkRank(link) {
+  const r = LINK_RANK[link?.kind];
+  return r === undefined ? 9 : r;
+}
+
+/** Clasifica y ordena los enlaces de un evento (orden estable: dentro de cada tipo se respeta el original). */
+export function sortEventLinks(urls) {
+  return (urls || []).map(classifyLink)
+    .map((lnk, i) => ({ lnk, i }))
+    .sort((a, b) => (linkRank(a.lnk) - linkRank(b.lnk)) || (a.i - b.i))
+    .map(x => x.lnk);
+}
+
 /** Estado temporal del evento respecto a la hora local actual. */
 export function eventStatus(ev, now = new Date()) {
   if (ev.minutes == null || isNaN(ev.minutes)) return 'upcoming';
