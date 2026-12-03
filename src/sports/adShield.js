@@ -22,7 +22,26 @@ export const AD_HOST_PATTERNS = [
   'scorecardresearch', 'quantserve', 'hotjar', 'yandex.ru/metrika', 'mc.yandex', 'facebook.net',
   'disqus', 'addthis', 'sharethis', 'cloudfront.net/ads', '/ads/', '/ad.js', 'adblock', 'disable-devtool',
   'devtools-detector',
+  ...BLOCKED_IMAGE_HOSTS_LIST(),
 ];
+
+/**
+ * Hosts de imágenes que no se muestran nunca al cargar una web (banners servidos desde CDN propios).
+ * Se añaden también a AD_HOST_PATTERNS: el visor limpio de la APK los bloquea en la red y el limpiador
+ * de la web los quita del documento.
+ */
+function BLOCKED_IMAGE_HOSTS_LIST() {
+  return ['storageimagedisplay.com'];
+}
+export const BLOCKED_IMAGE_HOSTS = BLOCKED_IMAGE_HOSTS_LIST();
+
+/** CSS que oculta imágenes y fondos de los hosts bloqueados aunque lleguen a cargarse. */
+function blockedImagesCss() {
+  return BLOCKED_IMAGE_HOSTS.map(h => (
+    `img[src*="${h}"],img[srcset*="${h}"],img[data-src*="${h}"],img[data-lazy-src*="${h}"],source[srcset*="${h}"],` +
+    `input[type="image"][src*="${h}"]{display:none!important}[style*="${h}"]{background-image:none!important}`
+  )).join('');
+}
 
 export function isAdUrl(url) {
   const s = String(url || '').toLowerCase();
@@ -122,8 +141,8 @@ const CLEANER_SCRIPT = String.raw`
   }
   function sweep(root){
     try {
-      (root || document).querySelectorAll('script[src], iframe[src], img[src], a[href]').forEach(function(n){
-        var u = n.src || n.href; if (!isAd(u)) return;
+      (root || document).querySelectorAll('script[src], iframe[src], img, source[srcset], a[href]').forEach(function(n){
+        var u = (n.src || n.href || '') + ' ' + (n.getAttribute('srcset') || '') + ' ' + (n.getAttribute('data-src') || '') + ' ' + (n.getAttribute('data-lazy-src') || ''); if (!isAd(u)) return;
         if (n.tagName === 'A') { if (!hasPlayer(n)) n.remove(); } else n.remove();
       });
       document.querySelectorAll('body *').forEach(function(el){ if (isOverlay(el)) el.remove(); });
@@ -168,9 +187,17 @@ export function buildCleanDocument(html, pageUrl, { allowImages = false } = {}) 
   // 4. Quitar <base> propio para usar el nuestro
   doc = doc.replace(/<base\b[^>]*>/gi, '');
 
+  // 5. Imágenes de hosts bloqueados (img, picture/source, imágenes de fondo en línea)
+  const blockedRe = BLOCKED_IMAGE_HOSTS.map(h => h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  if (blockedRe) {
+    const hostRe = new RegExp(blockedRe, 'i');
+    doc = doc.replace(/<(img|source)\b[^>]*>/gi, (m) => (hostRe.test(m) ? '' : m));
+    doc = doc.replace(/<input\b[^>]*type=["']?image[^>]*>/gi, (m) => (hostRe.test(m) ? '' : m));
+  }
+
   // Sin imágenes de la web externa (banners, carteles de apuestas…): solo se permiten las incrustadas
   const noImages = allowImages ? '' : `<meta http-equiv="Content-Security-Policy" content="img-src data: blob:"><style>img,picture,svg image{visibility:hidden!important}*{background-image:none!important}</style>`;
-  const inject = `<base href="${escAttr(pageUrl)}"><meta name="referrer" content="no-referrer-when-downgrade">${noImages}<style>${CLEAN_CSS}</style><script>${CLEANER_SCRIPT}</script>`;
+  const inject = `<base href="${escAttr(pageUrl)}"><meta name="referrer" content="no-referrer-when-downgrade">${noImages}<style>${CLEAN_CSS}${blockedImagesCss()}</style><script>${CLEANER_SCRIPT}</script>`;
   if (/<head\b[^>]*>/i.test(doc)) return doc.replace(/<head\b[^>]*>/i, (h) => h + inject);
   if (/<html\b[^>]*>/i.test(doc)) return doc.replace(/<html\b[^>]*>/i, (h) => `${h}<head>${inject}</head>`);
   return `<!doctype html><html><head>${inject}</head><body>${doc}</body></html>`;
@@ -375,8 +402,8 @@ const VIEWER_SCRIPT = String.raw`
   }
   function sweep(){
     try {
-      document.querySelectorAll('script[src], iframe[src], img[src], a[href]').forEach(function(n){
-        var u = n.src || n.href; if (!isAd(u)) return;
+      document.querySelectorAll('script[src], iframe[src], img, source[srcset], a[href]').forEach(function(n){
+        var u = (n.src || n.href || '') + ' ' + (n.getAttribute('srcset') || '') + ' ' + (n.getAttribute('data-src') || '') + ' ' + (n.getAttribute('data-lazy-src') || ''); if (!isAd(u)) return;
         if (n.tagName === 'A') { if (!hasPlayer(n)) n.remove(); } else n.remove();
       });
       if (document.body) document.body.querySelectorAll('*').forEach(function(el){ if (isOverlay(el)) el.style.setProperty('display', 'none', 'important'); });
