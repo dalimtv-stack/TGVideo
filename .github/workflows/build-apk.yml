@@ -176,6 +176,10 @@ jobs:
               elif 'android:usesCleartextTraffic=' not in m:
                   m = re.sub(r'<application\b', '<application android:usesCleartextTraffic="true"', m, count=1)
 
+              # Más memoria para el búfer de ExoPlayer (bigTargetBufferBytes usa 1/3 del heap)
+              if 'android:largeHeap=' not in m:
+                  m = re.sub(r'<application\b', '<application android:largeHeap="true"', m, count=1)
+
               def inject_activity_banner(match):
                   tag = match.group(0)
                   if 'android:banner=' not in tag:
