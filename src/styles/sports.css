@@ -457,3 +457,5 @@ body.exoplayer-active .live-player { background: transparent; }
 .sports-listing-loading { display: flex; align-items: center; gap: .8rem; padding: 1.4rem .4rem; opacity: .85; }
 .sports-listing-spinner { width: 1.4rem; height: 1.4rem; border-radius: 50%; border: 3px solid rgba(255,255,255,.25); border-top-color: #fff; animation: sports-listing-spin .9s linear infinite; }
 @keyframes sports-listing-spin { to { transform: rotate(360deg); } }
+.sports-listing-notice { position: fixed; left: 50%; bottom: 6vh; transform: translateX(-50%) translateY(20px); max-width: 80vw; padding: .8rem 1.2rem; border-radius: 10px; background: rgba(20,20,24,.95); color: #fff; font-size: 1rem; line-height: 1.35; box-shadow: 0 6px 24px rgba(0,0,0,.5); opacity: 0; pointer-events: none; transition: opacity .25s, transform .25s; z-index: 99999; }
+.sports-listing-notice.show { opacity: 1; transform: translateX(-50%) translateY(0); }
