@@ -2,7 +2,7 @@
 // Pantalla "Eventos": agenda deportiva del día sincronizada en "Eventos::Deportes::tgstorage".
 // Permite reproducir streams directos (.m3u8, MP4), extraer señales de vídeo
 // de webs enlazadas, ver reproductor web o añadir eventos manuales al canal central.
-import { setBackHandler } from '../ui/dpad.js';
+import { setBackHandler, registerPlayerController, unregisterPlayerController } from '../ui/dpad.js';
 import { classifyLink, eventStatus } from './eventsParser.js';
 import {
   fetchTodayEvents,
@@ -283,6 +283,44 @@ export function openEvent(ev, ctx) {
   setTimeout(() => overlay.querySelector('.sports-link-item')?.focus(), 60);
 }
 
+// Búsqueda del reproductor en curso. Antes solo salía un aviso pequeño durante hasta ~30 s (la web se pide
+// directo y luego a varios proxies) y cada nueva pulsación lanzaba otra búsqueda en paralelo: había que
+// pulsar varias veces. Ahora hay una sola búsqueda a la vez, con pantalla visible, botón VOLVER y tope de tiempo.
+const EXTRACT_TIMEOUT_MS = 12000;
+let searching = false;
+
+function showSearchOverlay(title, subtitle, onCancel) {
+  const ov = document.createElement('div');
+  ov.className = 'player live-player player-sniffing sports-search-overlay';
+  ov.style.background = '#000';
+  ov.innerHTML = `
+    <div class="live-player-osd" id="search-osd">
+      <div class="live-player-top">
+        <button type="button" class="player-osd-back-btn live-player-back-btn" id="search-back" data-focusable title="Cancelar"><span class="live-player-back-icon">←</span><span class="live-player-back-label">VOLVER</span></button>
+        <div class="live-player-titles">
+          <div class="live-player-title">${esc(title)}</div>
+          ${subtitle ? `<div class="live-player-subtitle">${esc(subtitle)}</div>` : ''}
+        </div>
+        <span class="live-player-badge is-web">● DETECTANDO REPRODUCTOR</span>
+      </div>
+      <div class="live-player-status" id="search-status">Buscando el reproductor de la web…</div>
+    </div>`;
+  document.body.appendChild(ov);
+  let done = false;
+  const finish = () => {
+    if (done) return false;
+    done = true;
+    unregisterPlayerController();
+    ov.remove();
+    return true;
+  };
+  const cancel = () => { if (finish()) onCancel?.(); };
+  registerPlayerController({ close: cancel, onSelect: () => {}, onPlayPause: () => {} });
+  const back = ov.querySelector('#search-back');
+  if (back) { back.onclick = cancel; try { back.focus(); } catch (_) {} }
+  return { remove: finish };
+}
+
 async function launchLink(lnk, ev, ctx) {
   const subtitle = [ev.time, ev.competition].filter(Boolean).join(' · ');
   const title = ev.title;
@@ -307,13 +345,22 @@ async function launchLink(lnk, ev, ctx) {
   }
 
   // 3. Web de evento (clubes, federaciones, etc.): intentar extraer la señal de vídeo
-  showNotice('Buscando reproductor de vídeo en la web…');
+  if (searching) return; // ya hay una búsqueda en curso: se ignoran las pulsaciones repetidas
+  searching = true;
+  let cancelled = false;
+  const overlay = showSearchOverlay(title, subtitle, () => { cancelled = true; searching = false; });
   let extracted = null;
   try {
-    extracted = await extractVideoFromWeb(lnk.url);
+    extracted = await Promise.race([
+      extractVideoFromWeb(lnk.url),
+      new Promise((resolve) => setTimeout(() => resolve(null), EXTRACT_TIMEOUT_MS)),
+    ]);
   } catch (err) {
     console.warn('[eventos] Error extrayendo señal de la web', err);
   }
+  if (cancelled) return; // el usuario volvió atrás mientras se buscaba
+  overlay.remove();
+  searching = false;
 
   const candidate = Array.isArray(extracted) ? extracted[0] : (extracted?.url ? extracted : null);
   if (candidate?.url) {

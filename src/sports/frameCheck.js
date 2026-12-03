@@ -107,7 +107,7 @@ async function checkWeb(url) {
   return { finalUrl: j.finalUrl || url, blocked: typeof j.blocked === 'boolean' ? j.blocked : null, reason: j.reason || '' };
 }
 
-export async function checkFrameable(url, timeoutMs = 9000) {
+export async function checkFrameable(url, timeoutMs = 7000) {
   if (!url || !/^https?:\/\//i.test(url)) return { finalUrl: url, blocked: null, reason: '' };
   const hit = cache.get(url);
   if (hit && Date.now() - hit.at < TTL_MS) return hit.value;
