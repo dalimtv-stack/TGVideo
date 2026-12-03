@@ -63,27 +63,38 @@ export function attachTvNav(root) {
       }
     }
 
-    // Navegación explícita entre páginas en Home (Hero <-> Filas de novedades)
+    // Inicio: orden fijo, sin adivinar por geometría.
+    //  · Botones de categoría → abajo: primera tarjeta de la primera fila (Seguir viendo o, si no hay, Novedades).
+    //  · Tarjeta → abajo: primera tarjeta de la fila siguiente. Arriba: primera tarjeta de la fila anterior,
+    //    o el primer botón de categoría desde la primera fila.
+    //  · Izquierda en la primera tarjeta y derecha en la última: no hacen nada.
     if (cur.classList.contains('tv-menu-btn') && dir === 'down') {
-      const firstCard = root.querySelector('.tv-home-news .tv-row:first-of-type .tv-card');
-      if (firstCard) {
-        e.preventDefault();
-        e.stopPropagation();
-        focusTv(firstCard);
-        return;
-      }
+      e.preventDefault();
+      e.stopPropagation();
+      const firstCard = root.querySelector('.tv-home-news .tv-row .tv-card');
+      if (firstCard) focusTv(firstCard);
+      return;
     }
-    if (cur.classList.contains('tv-card') && cur.closest('.tv-home-news') && dir === 'up') {
+    if (cur.classList.contains('tv-card') && cur.closest('.tv-home-news')) {
+      e.preventDefault();
+      e.stopPropagation();
       const curRow = cur.closest('.tv-row');
-      const isFirstRow = curRow && (!curRow.previousElementSibling || !curRow.previousElementSibling.classList.contains('tv-row'));
-      if (isFirstRow) {
-        e.preventDefault();
-        e.stopPropagation();
-        const curSec = curRow.dataset.rowId === 'new-series' ? 'series' : 'peliculas';
-        const targetBtn = root.querySelector(`.tv-menu-btn[data-section="${curSec}"]`) || root.querySelector('.tv-menu-btn');
-        focusTv(targetBtn);
+      const rows = [...root.querySelectorAll('.tv-home-news .tv-row')].filter(r => r.querySelector('.tv-card'));
+      const idx = rows.indexOf(curRow);
+      if (dir === 'left' || dir === 'right') {
+        const sib = dir === 'left' ? cur.previousElementSibling : cur.nextElementSibling;
+        if (sib?.classList.contains('tv-card')) focusTv(sib);
+        return; // primera / última tarjeta: se queda donde está
+      }
+      if (dir === 'down') {
+        const next = rows[idx + 1]?.querySelector('.tv-card');
+        if (next) focusTv(next);
         return;
       }
+      // arriba
+      const prev = idx > 0 ? rows[idx - 1]?.querySelector('.tv-card') : null;
+      focusTv(prev || root.querySelector('.tv-menu-btn'));
+      return;
     }
     if ((cur.classList.contains('tv-search-trigger') || cur.classList.contains('tv-profile')) && dir === 'down') {
       const targetBtn = cur.classList.contains('tv-profile')
@@ -163,4 +174,4 @@ export function attachTvNav(root) {
   };
   root.addEventListener('keydown', onKey, true);
   return () => root.removeEventListener('keydown', onKey, true);
-}
+}
