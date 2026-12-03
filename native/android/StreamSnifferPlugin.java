@@ -25,6 +25,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -50,6 +51,10 @@ import java.util.Map;
  * publicitarios, diálogos JS cancelados y tiempo máximo de espera.
  *
  * Métodos: resolve({ url, timeoutMs?, userAgent?, blockCaptured? }) y cancel().
+ *
+ * Además lee listados de partidos montados con JavaScript (Nuxt/Vue/React): scrapeLinks({ url, timeoutMs? })
+ * carga la web en otro WebView oculto, espera a que el listado deje de crecer y devuelve todos los enlaces
+ * { href, text, group, live } para que TGVideo muestre los partidos con su propia interfaz. cancelScrape().
  */
 @CapacitorPlugin(name = "StreamSnifferPlugin")
 public class StreamSnifferPlugin extends Plugin {
@@ -508,6 +513,237 @@ public class StreamSnifferPlugin extends Plugin {
         return new WebResourceResponse("text/plain", "utf-8", 204, "No Content", h, new ByteArrayInputStream(new byte[0]));
     }
 
+    // ------------------------------------------------------------------ Lectura de listados (scrapeLinks)
+
+    // Recoge todos los enlaces de la página ya renderizada. El filtrado (qué es un partido) se hace en JS
+    // (src/sports/webListing.js) para poder ajustarlo sin recompilar la APK.
+    private static final String LINKS_JS =
+            "(function(){try{var out=[],seen={};var as=document.querySelectorAll('a[href]');"
+            + "for(var i=0;i<as.length&&out.length<800;i++){var a=as[i];var h=a.href;"
+            + "if(!h||h.indexOf('http')!==0||seen[h])continue;seen[h]=1;"
+            + "var t=(a.innerText||a.textContent||'').replace(/\\s+/g,' ').trim().slice(0,240);"
+            + "var p=a.previousElementSibling;var g=p?(p.innerText||p.textContent||'').replace(/\\s+/g,' ').trim().slice(0,140):'';"
+            + "var live=false;try{live=!!a.querySelector('img[src*=\"live\"],[class*=\"live\"],[class*=\"ongoing\"]');}catch(e){}"
+            + "out.push({href:h,text:t,group:g,live:live});}return out;}catch(e){return [];}})()";
+
+    private WebView scrapeView;
+    private PluginCall scrapeCall;
+    private boolean scrapeLoaded = false;
+    private int scrapeTicks = 0;
+    private int scrapeLastCount = -1;
+    private int scrapeStable = 0;
+    private String scrapeHost = "";
+    private JSArray scrapeBest = null;
+
+    private final Runnable scrapeTimeoutRunnable = () -> finishScrape(true);
+
+    private final Runnable scrapeTickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (scrapeView == null) return;
+            scrapeTicks++;
+            try {
+                scrapeView.evaluateJavascript(LINKS_JS, value -> onScrapeResult(value));
+            } catch (Throwable ignored) {}
+            main.postDelayed(this, TICK_MS);
+        }
+    };
+
+    @PluginMethod
+    public void scrapeLinks(PluginCall call) {
+        final String url = call.getString("url");
+        if (url == null || !url.matches("(?i)^https?://.+")) {
+            call.reject("URL no válida", "INVALID_URL");
+            return;
+        }
+        final int timeoutMs = Math.max(4000, Math.min(45000, call.getInt("timeoutMs", 14000)));
+        getActivity().runOnUiThread(() -> startScrape(call, url, timeoutMs));
+    }
+
+    @PluginMethod
+    public void cancelScrape(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            PluginCall c = scrapeCall;
+            scrapeCall = null;
+            stopScrape();
+            if (c != null) c.reject("Cancelado", "CANCELLED");
+            call.resolve();
+        });
+    }
+
+    private void startScrape(PluginCall call, String url, int timeoutMs) {
+        if (scrapeCall != null) {
+            PluginCall old = scrapeCall;
+            scrapeCall = null;
+            old.reject("Sustituido por otra petición", "REPLACED");
+        }
+        stopScrape();
+        scrapeCall = call;
+        scrapeLoaded = false;
+        scrapeTicks = 0;
+        scrapeLastCount = -1;
+        scrapeStable = 0;
+        scrapeBest = null;
+        scrapeHost = hostOf(url);
+        try {
+            scrapeView = createScrapeView();
+        } catch (Throwable t) {
+            scrapeCall = null;
+            call.reject("No se pudo iniciar el WebView: " + t.getMessage(), "WEBVIEW_ERROR");
+            return;
+        }
+        main.postDelayed(scrapeTimeoutRunnable, timeoutMs);
+        main.postDelayed(scrapeTickRunnable, TICK_MS);
+        scrapeView.loadUrl(url);
+        Log.i(TAG, "Leyendo listado " + url);
+    }
+
+    private void onScrapeResult(String value) {
+        if (scrapeView == null || scrapeCall == null) return;
+        JSArray arr;
+        try {
+            arr = new JSArray(value == null || "null".equals(value) ? "[]" : value);
+        } catch (Throwable t) {
+            return;
+        }
+        int n = arr.length();
+        if (scrapeBest == null || n >= scrapeBest.length()) scrapeBest = arr;
+        if (n > 0 && n == scrapeLastCount) scrapeStable++;
+        else scrapeStable = 0;
+        scrapeLastCount = n;
+        // Webs montadas con JS: se espera a que la página cargue y el listado deje de crecer
+        if (scrapeLoaded && scrapeTicks >= 3 && scrapeStable >= 2) finishScrape(false);
+    }
+
+    private void finishScrape(boolean timedOut) {
+        PluginCall call = scrapeCall;
+        scrapeCall = null;
+        JSArray links = scrapeBest != null ? scrapeBest : new JSArray();
+        stopScrape();
+        if (call == null) return;
+        Log.i(TAG, "Listado leído: " + links.length() + " enlaces" + (timedOut ? " (tiempo agotado)" : ""));
+        JSObject res = new JSObject();
+        res.put("links", links);
+        res.put("timedOut", timedOut);
+        call.resolve(res);
+    }
+
+    private void failScrape(String code, String message) {
+        PluginCall call = scrapeCall;
+        scrapeCall = null;
+        stopScrape();
+        if (call != null) call.reject(message, code);
+    }
+
+    private void stopScrape() {
+        main.removeCallbacks(scrapeTimeoutRunnable);
+        main.removeCallbacks(scrapeTickRunnable);
+        final WebView wv = scrapeView;
+        scrapeView = null;
+        if (wv == null) return;
+        try {
+            wv.setWebViewClient(new WebViewClient());
+            wv.setWebChromeClient(new WebChromeClient());
+            wv.stopLoading();
+            wv.loadUrl("about:blank");
+            ViewGroup parent = (ViewGroup) wv.getParent();
+            if (parent != null) parent.removeView(wv);
+            wv.destroy();
+        } catch (Throwable t) {
+            Log.w(TAG, "Error al destruir el WebView de listado", t);
+        }
+    }
+
+    private boolean isScrapeSite(String host) {
+        if (host == null || scrapeHost.isEmpty()) return false;
+        String h = host.toLowerCase(Locale.ROOT);
+        return h.equals(scrapeHost) || baseDomain(h).equals(baseDomain(scrapeHost));
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private WebView createScrapeView() {
+        WebView wv = new WebView(getActivity());
+        WebSettings s = wv.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(false);
+        s.setSupportMultipleWindows(true);
+        s.setBlockNetworkImage(true);
+        s.setMediaPlaybackRequiresUserGesture(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setUserAgentString(s.getUserAgentString().replace("; wv", ""));
+        CookieManager.getInstance().setAcceptCookie(true);
+
+        wv.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return isAdUrl(request.getUrl()) ? emptyResponse() : null;
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+                if (!scheme.equals("http") && !scheme.equals("https")) return true;
+                if (isAdUrl(uri)) return true;
+                // Las redirecciones del servidor a un dominio espejo se permiten; los saltos por JS a otro sitio no
+                if (request.isForMainFrame() && android.os.Build.VERSION.SDK_INT >= 24 && request.isRedirect()) return false;
+                return request.isForMainFrame() && !isScrapeSite(uri.getHost());
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                String h = url == null ? "" : hostOf(url);
+                if (!h.isEmpty()) scrapeHost = h;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                scrapeLoaded = true;
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request != null && request.isForMainFrame() && scrapeCall != null) {
+                    final String msg = "No se pudo cargar la página (" + error.getDescription() + ")";
+                    main.post(() -> failScrape("LOAD_ERROR", msg));
+                }
+            }
+        });
+        wv.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                return false;
+            }
+
+            @Override
+            public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
+                result.cancel();
+                return true;
+            }
+
+            @Override
+            public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+                result.cancel();
+                return true;
+            }
+        });
+
+        wv.setFocusable(false);
+        wv.setFocusableInTouchMode(false);
+        wv.setClickable(false);
+        wv.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        wv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(VIEW_W, VIEW_H);
+        lp.leftMargin = -(VIEW_W + 200);
+        lp.topMargin = 0;
+        ViewGroup content = getActivity().findViewById(android.R.id.content);
+        content.addView(wv, lp);
+        wv.onResume();
+        return wv;
+    }
+
     @Override
     protected void handleOnDestroy() {
         super.handleOnDestroy();
@@ -515,5 +751,7 @@ public class StreamSnifferPlugin extends Plugin {
         pendingCall = null;
         stopTimers();
         destroyWebView();
+        scrapeCall = null;
+        stopScrape();
     }
 }
