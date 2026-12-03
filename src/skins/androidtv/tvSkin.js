@@ -143,33 +143,54 @@ function renderTvHome(app, ctx, prevKey) {
   }, 60);
 }
 
-function sortCategoryItems(items, sortKey) {
+// Dirección por defecto al elegir un criterio: Nombre A-Z, el resto de mayor a menor (lo más nuevo / mejor primero)
+const DEFAULT_SORT_DIR = { subida: 'desc', fecha: 'desc', nombre: 'asc', puntuacion: 'desc' };
+
+// Fecha de estreno completa (AAAA-MM-DD) para ordenar; si solo hay año, vale el año
+function releaseKey(t) {
+  const m = t?.metadata || {};
+  const raw = m.date || m.release_date || m.first_air_date || m.year || t?.yearHint || '';
+  return String(raw || '').trim();
+}
+// Misma nota que muestra la app: IMDb primero y la de TMDB como respaldo
+function ratingOf(t) {
+  const m = t?.metadata || {};
+  return Number(m.imdbRating ?? m.rating ?? m.voteAverage ?? m.vote_average) || 0;
+}
+
+function sortCategoryItems(items, sortKey, dir = DEFAULT_SORT_DIR[sortKey] || 'desc') {
+  const mult = dir === 'asc' ? 1 : -1;
+  const byName = (a, b) => titleName(a).localeCompare(titleName(b), 'es', { sensitivity: 'base', numeric: true });
   const copy = [...items];
-  if (sortKey === 'año') {
+  if (sortKey === 'fecha') {
     return copy.sort((a, b) => {
-      const ya = parseInt(a?.metadata?.date || a?.metadata?.year || a?.yearHint) || 0;
-      const yb = parseInt(b?.metadata?.date || b?.metadata?.year || b?.yearHint) || 0;
-      return yb - ya || titleName(a).localeCompare(titleName(b), 'es', { numeric: true });
+      const da = releaseKey(a), db = releaseKey(b);
+      if (da && !db) return -1; // los que no tienen fecha, siempre al final
+      if (!da && db) return 1;
+      return (da.localeCompare(db) * mult) || byName(a, b);
     });
   }
-  if (sortKey === 'nombre') {
-    return copy.sort((a, b) => titleName(a).localeCompare(titleName(b), 'es', { sensitivity: 'base', numeric: true }));
-  }
+  if (sortKey === 'nombre') return copy.sort((a, b) => byName(a, b) * mult);
   if (sortKey === 'puntuacion') {
     return copy.sort((a, b) => {
-      const va = Number(a?.metadata?.voteAverage ?? a?.metadata?.vote_average ?? 0);
-      const vb = Number(b?.metadata?.voteAverage ?? b?.metadata?.vote_average ?? 0);
-      return vb - va || uploadMs(b) - uploadMs(a);
+      const ra = ratingOf(a), rb = ratingOf(b);
+      if (ra && !rb) return -1; // sin nota, al final
+      if (!ra && rb) return 1;
+      return ((ra - rb) * mult) || byName(a, b);
     });
   }
-  return copy.sort((a, b) => uploadMs(b) - uploadMs(a));
+  return copy.sort((a, b) => ((uploadMs(a) - uploadMs(b)) * mult) || byName(a, b));
 }
+
+const SORT_LABELS = { subida: 'Subida', fecha: 'Fecha', nombre: 'Nombre', puntuacion: 'Puntuación' };
+const sortChipText = (key, active, dir) => `${SORT_LABELS[key]}${active ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}`;
 
 function renderTvCategory(app, ctx, section) {
   const { profile, tg, sync } = ctx;
   const rawItems = itemsOf(ctx.sectionDefs, section.id);
   let currentSort = 'subida';
-  let items = sortCategoryItems(rawItems, currentSort);
+  let currentDir = DEFAULT_SORT_DIR.subida;
+  let items = sortCategoryItems(rawItems, currentSort, currentDir);
 
   app.innerHTML = `
     <div class="screen home-screen tv-skin tv-category" data-tv-screen="${section.id}">
@@ -178,10 +199,7 @@ function renderTvCategory(app, ctx, section) {
         <button type="button" class="tv-back" data-focusable data-tv-key="back" aria-label="Volver">‹</button>
         <div class="tv-cat-title">${esc(section.label)}</div>
         <div class="tv-sort-chips" role="group" aria-label="Ordenar contenido">
-          <button type="button" class="tv-sort-chip is-active" data-focusable data-sort="subida" aria-pressed="true">Subida</button>
-          <button type="button" class="tv-sort-chip" data-focusable data-sort="año" aria-pressed="false">Año</button>
-          <button type="button" class="tv-sort-chip" data-focusable data-sort="nombre" aria-pressed="false">Nombre A-Z</button>
-          <button type="button" class="tv-sort-chip" data-focusable data-sort="puntuacion" aria-pressed="false">Puntuación</button>
+          ${Object.keys(SORT_LABELS).map(key => `<button type="button" class="tv-sort-chip ${key === currentSort ? 'is-active' : ''}" data-focusable data-sort="${key}" aria-pressed="${key === currentSort}">${sortChipText(key, key === currentSort, currentDir)}</button>`).join('')}
         </div>
       </header>
       <div class="tv-cat-host" id="tv-carousel-host">
@@ -212,15 +230,18 @@ function renderTvCategory(app, ctx, section) {
   root.querySelectorAll('.tv-sort-chip').forEach(chip => {
     chip.onclick = () => {
       const sortKey = chip.dataset.sort;
-      if (sortKey === currentSort) return;
-      currentSort = sortKey;
+      // Pulsar el criterio que ya está activo invierte el orden (ascendente ⇄ descendente)
+      if (sortKey === currentSort) currentDir = currentDir === 'asc' ? 'desc' : 'asc';
+      else { currentSort = sortKey; currentDir = DEFAULT_SORT_DIR[sortKey] || 'desc'; }
       root.querySelectorAll('.tv-sort-chip').forEach(c => {
-        const active = c === chip;
+        const active = c.dataset.sort === currentSort;
         c.classList.toggle('is-active', active);
         c.setAttribute('aria-pressed', active ? 'true' : 'false');
+        c.textContent = sortChipText(c.dataset.sort, active, currentDir);
       });
-      items = sortCategoryItems(rawItems, currentSort);
+      items = sortCategoryItems(rawItems, currentSort, currentDir);
       mountCurrentCarousel(items);
+      chip.focus({ preventScroll: true }); // el foco se queda en el botón para poder volver a pulsarlo
     };
   });
 

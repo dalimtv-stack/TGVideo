@@ -213,20 +213,21 @@
   box-sizing: border-box;
 }
 .tv-back {
-  width: clamp(44px, 3.8vw, 64px);
-  height: clamp(44px, 3.8vw, 64px);
+  width: 5.2vh;
+  height: 5.2vh;
+  opacity: 0.45; /* discreto hasta que recibe el foco */
   border-radius: 50%;
   border: 1px solid var(--tv-glass-border);
   background: var(--tv-glass);
   color: #fff;
-  font-size: clamp(1.6rem, 2.4vw, 2.6rem);
+  font-size: 3.4vh;
   line-height: 1;
-  padding-bottom: 0.12em;
+  padding: 0 0 0.12em;
   cursor: pointer;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 10px 24px rgba(0, 0, 0, 0.5);
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
 }
-.tv-back:focus, .tv-back.dpad-focused, .tv-back:hover { transform: scale(1.1); box-shadow: var(--tv-focus-glow); }
+.tv-back:focus, .tv-back.dpad-focused, .tv-back:hover { opacity: 1; transform: scale(1.1); box-shadow: var(--tv-focus-glow); }
 .tv-cat-title { font-size: clamp(1rem, 1.4vw, 1.5rem); font-weight: 700; }
 .tv-cat-title span { color: rgba(255, 255, 255, 0.5); font-weight: 500; }
 .tv-cat-host { height: 87vh; height: calc(100dvh - 11vh); padding-top: 2vh; box-sizing: border-box; display: flex; flex-direction: column; }
@@ -240,14 +241,14 @@
 }
 .tv-skin .carousel-view.carousel-mode-posters .carousel-track { gap: 1.2vh; }
 .tv-skin .carousel-view.carousel-mode-posters .carousel-item {
-  height: 40vh !important;
+  height: 38vh !important;
   transform: scale(0.9) !important;
 }
 .tv-skin .carousel-view.carousel-mode-posters .carousel-item.is-active,
 .tv-skin .carousel-view.carousel-mode-posters .carousel-stage:focus .carousel-item.is-active,
 .tv-skin .carousel-view.carousel-mode-posters .carousel-stage:focus-visible .carousel-item.is-active,
 .tv-skin .carousel-view.carousel-mode-posters .carousel-stage.dpad-focused .carousel-item.is-active {
-  transform: scale(1.3) !important; /* 40vh × 1,3 = 52vh: cabe en los 58vh del escenario con el borde de foco */
+  transform: scale(1.42) !important; /* 38vh × 1,42 ≈ 54vh: cabe en los 58vh del escenario con el borde de foco */
   margin: 0 5vh !important;
 }
 .tv-skin .carousel-view.carousel-mode-posters .carousel-title { font-size: 3.4vh; max-width: 80vw; }
@@ -366,12 +367,13 @@
   margin-left: auto;
 }
 .tv-sort-chip {
-  padding: 0.45rem 1.15rem;
+  padding: 0.5vh 1.4vh;
+  opacity: 0.5; /* discreto hasta que recibe el foco */
   border-radius: 999px;
   border: 1px solid var(--tv-glass-border);
   background: var(--tv-glass);
   color: rgba(255, 255, 255, 0.7);
-  font-size: clamp(0.75rem, 0.85vw, 0.95rem);
+  font-size: 1.7vh;
   font-weight: 600;
   cursor: pointer;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 4px 12px rgba(0, 0, 0, 0.35);
@@ -385,7 +387,9 @@
   background: rgba(255, 255, 255, 0.22);
   box-shadow: var(--tv-focus-glow);
   transform: scale(1.05);
+  opacity: 1;
 }
+.tv-sort-chip.is-active:not(:focus):not(.dpad-focused) { opacity: 0.75; }
 .tv-sort-chip.is-active {
   color: #fff;
   background: rgba(255, 255, 255, 0.28);
@@ -470,4 +474,4 @@
   grid-template-columns: repeat(auto-fill, minmax(clamp(130px, 11vw, 180px), 1fr));
   gap: 1.5rem 1.2rem;
   padding-bottom: 3rem;
-}
+}
