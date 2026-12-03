@@ -16,6 +16,7 @@ import { createKV } from '../core/kv.js';
 import { removeOverrides } from '../metadata/overrides.js';
 import { showEditCaptionModal } from './editCaptionModal.js';
 import { showForwardModal } from './forwardModal.js';
+import { isMultiPartDownloadFile, canDownloadMultiPart, downloadMultiPartFile, MULTIPART_DOWNLOAD_WARNING } from './multiPartDownload.js';
 
 function esc(value) {
   return String(value ?? '')
@@ -83,6 +84,10 @@ function setProgressBar(_bar, { id, title, status, percent = 0, done = false, er
  * Descarga directamente por fragmentos con iterDownload a velocidad máxima y bajo consumo de memoria RAM.
  */
 async function downloadTelegramFile(client, tg, file, { onProgress, isCancelled } = {}) {
+  // Vídeos subidos en partes: se unen y se escriben en disco (solo Chrome/Edge de escritorio)
+  if (isMultiPartDownloadFile(file)) {
+    return downloadMultiPartFile(client, () => resolvePeer(client, tg, file.channel || file.channelId), file, { onProgress, isCancelled });
+  }
   const filename = file.fileName || file.captionFileName || file.label || `video_${file.messageId}.mp4`;
   const totalSize = Number(file.size) || 0;
 
@@ -198,6 +203,10 @@ async function triggerFileDownload(client, tg, file) {
     alert('Cliente de Telegram no disponible para descargar.');
     return;
   }
+  if (isMultiPartDownloadFile(file) && !canDownloadMultiPart()) {
+    alert(MULTIPART_DOWNLOAD_WARNING);
+    return;
+  }
   const filename = file.fileName || file.captionFileName || file.label || `video_${file.messageId}.mp4`;
   const totalSize = Number(file.size) || 0;
 
@@ -276,6 +285,15 @@ async function triggerBatchDownload(client, tg, files, batchTitle) {
   if (!Array.isArray(files) || files.length === 0) {
     alert('No hay archivos para descargar.');
     return;
+  }
+  // Los episodios en partes no se pueden unir fuera de Chrome/Edge de escritorio: se omiten avisando
+  if (!canDownloadMultiPart()) {
+    const skipped = files.filter(isMultiPartDownloadFile);
+    if (skipped.length) {
+      files = files.filter(f => !isMultiPartDownloadFile(f));
+      alert(`${skipped.length} episodio(s) están guardados en varias partes y se omitirán.\n\n${MULTIPART_DOWNLOAD_WARNING}`);
+      if (!files.length) return;
+    }
   }
 
   const count = files.length;
