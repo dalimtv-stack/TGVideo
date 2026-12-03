@@ -434,3 +434,15 @@ body.exoplayer-active .live-player { background: transparent; }
 .sports-links-add:focus, .sports-links-add.dpad-focused {
   outline: 3px solid var(--theme-accent, #e50914); outline-offset: 2px;
 }
+
+/* Fuentes de Eventos: con URLs personalizadas el contenido no cabe en iPhone, así que el modal
+   entero se desplaza y la barra Cancelar/Guardar queda fija abajo, siempre visible. */
+.sports-config-card {
+  overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; touch-action: pan-y;
+}
+.sports-config-card > .sports-config-list { flex: 0 0 auto; max-height: 45vh; max-height: 45dvh; }
+.sports-config-card > .sports-config-actions {
+  position: sticky; bottom: -1.6rem; z-index: 2; margin: 0 -1.6rem -1.6rem; padding: .8rem 1.6rem 1.2rem;
+  background: #1a1e27; border-top: 1px solid rgba(255,255,255,.1); flex-wrap: wrap;
+}
+.sports-config-card .sports-links-config-list { max-height: 24vh; max-height: 24dvh; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
