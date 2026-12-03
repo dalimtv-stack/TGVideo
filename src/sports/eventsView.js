@@ -66,9 +66,13 @@ function openExternal(url) {
     // el navegador del sistema (Capacitor deriva las URLs externas a Android).
     try { window.location.href = target; return true; } catch (_) { return false; }
   }
+  // Sin 'noopener': con él Safari (iPhone) devuelve null aunque abra la pestaña y no se sabe si abrió.
   let w = null;
-  try { w = (NATIVE_WINDOW_OPEN || window.open.bind(window))(target, '_blank', 'noopener'); } catch (_) { w = null; }
-  if (w) return true;
+  try { w = (NATIVE_WINDOW_OPEN || window.open.bind(window))(target, '_blank'); } catch (_) { w = null; }
+  if (w) {
+    try { w.opener = null; } catch (_) {}
+    return true;
+  }
   // 'noopener' hace que algunos navegadores devuelvan null aunque abran la pestaña: se prueba con un enlace
   try {
     const a = document.createElement('a');
@@ -409,7 +413,7 @@ function showPlayError({ message, lnk, ev, ctx, links }) {
           <div class="live-player-subtitle">${esc(lnk.host || '')}</div>
         </div>
       </div>
-      <div class="live-player-status" style="display:block;max-width:40rem;margin:18vh auto 0;text-align:center;">
+      <div class="live-player-status" style="display:block;max-width:40rem;margin:18vh auto 0;text-align:center;pointer-events:auto;">
         <p style="margin:0 0 1.2rem;font-size:1.1rem;">${esc(message || 'No se pudo reproducir el enlace')}</p>
         <div style="display:flex;gap:.6rem;flex-wrap:wrap;justify-content:center;">
           ${others.length ? `<button type="button" class="player-osd-action-btn" id="perr-next" data-focusable>▶ Probar otra señal (${others.length})</button>` : ''}
