@@ -302,13 +302,22 @@ const VIEWER_SCRIPT = String.raw`
 
   // "Solo reproductor": el reproductor ocupa todo el visor y el resto de la web se oculta
   function area(el){ var r = el.getBoundingClientRect(); return r.width * r.height; }
+  // iframe que por su dirección o nombre es claramente un reproductor (no un banner ni un chat)
+  function playerLike(el){
+    try {
+      if (!el || el.tagName !== 'IFRAME') return false;
+      var s = String(el.src || el.getAttribute('data-src') || '') + ' ' + String(el.id || '') + ' ' + String(el.getAttribute('class') || '') + ' ' + String(el.getAttribute('name') || '');
+      return /player|embed|livestream|live-stream|stream|reproductor/i.test(s) && !isAd(String(el.src || ''));
+    } catch(e){ return false; }
+  }
   function findPlayer(){
     var best = null, bestA = 0;
     document.querySelectorAll('video, iframe, object, embed').forEach(function(el){
       var src = String(el.src || el.getAttribute('data-src') || '');
       if (el.tagName === 'IFRAME' && (isAd(src) || /chat|comment|banner|cookie|consent|captcha|login|share|social|widget/i.test(src))) return;
       var r = el.getBoundingClientRect(); if (r.width < 200 || r.height < 110) return;
-      var a = r.width * r.height + (el.tagName === 'VIDEO' ? 1e9 : 0);
+      // Prioridad: <video> propio y, después, el iframe del reproductor (player.html, /embed/, livestream…)
+      var a = r.width * r.height + (el.tagName === 'VIDEO' ? 1e9 : (playerLike(el) ? 5e8 : 0));
       if (a > bestA) { best = el; bestA = a; }
     });
     if (!best) return null;
@@ -341,6 +350,10 @@ const VIEWER_SCRIPT = String.raw`
       var vw = window.innerWidth || 1, vh = window.innerHeight || 1;
       var frac = area(el) / (vw * vh);
       var isVideo = el.tagName === 'VIDEO' || !!(el.querySelector && el.querySelector('video'));
+      // Página de un partido con su reproductor en un iframe propio (aunque la web tenga muchos enlaces
+      // alrededor: marcadores, webs recomendadas…): se aísla el reproductor.
+      var pf = el.tagName === 'IFRAME' ? el : (el.querySelector ? el.querySelector('iframe') : null);
+      if (pf && playerLike(pf) && frac >= 0.08) return true;
       if (!isVideo && frac < 0.2) return false;
       if (window === window.top) {
         var outside = 0;

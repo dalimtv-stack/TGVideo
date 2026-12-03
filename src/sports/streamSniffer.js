@@ -53,3 +53,38 @@ export async function resolveStream({ url, timeoutMs = 15000, userAgent = '', bl
 export async function cancelSniffer() {
   try { await getPlugin()?.cancel?.(); } catch (_) {}
 }
+
+/** true si la APK instalada ya incluye la lectura de listados (scrapeLinks). */
+export function isListingReaderAvailable() {
+  return isSnifferAvailable() && typeof getPlugin()?.scrapeLinks === 'function';
+}
+
+/**
+ * Lee todos los enlaces de una web montada con JavaScript (listados de partidos de Nuxt/Vue/React…)
+ * cargándola en un WebView oculto nativo. Devuelve [{ href, text, group, live }].
+ */
+export async function scrapePageLinks({ url, timeoutMs = 14000 } = {}) {
+  const plugin = getPlugin();
+  if (typeof plugin?.scrapeLinks !== 'function') throw new Error('Lectura de listados no disponible (requiere APK nueva)');
+  let guard = null;
+  try {
+    const res = await Promise.race([
+      plugin.scrapeLinks({ url, timeoutMs }),
+      new Promise((_, reject) => {
+        guard = setTimeout(() => {
+          const err = new Error('Tiempo de espera agotado leyendo la página');
+          err.code = 'TIMEOUT';
+          reject(err);
+        }, timeoutMs + 4000);
+      }),
+    ]);
+    return Array.isArray(res?.links) ? res.links : [];
+  } finally {
+    clearTimeout(guard);
+  }
+}
+
+/** Cancela la lectura de un listado en curso. */
+export async function cancelPageLinks() {
+  try { await getPlugin()?.cancelScrape?.(); } catch (_) {}
+}

@@ -1,0 +1,252 @@
+// src/sports/webListing.js
+// Listados de partidos dentro de TGVideo para URLs personalizadas (Fuentes → URLs personalizadas).
+// Muchas webs deportivas son una portada con decenas de partidos montada con JavaScript (Nuxt/Vue/React):
+// el HTML del servidor no trae los enlaces y, dentro del visor, cada partido se abre en pestaña nueva
+// (target="_blank"). Aquí se leen los enlaces de la página ya renderizada (APK: WebView oculto nativo,
+// StreamSnifferPlugin.scrapeLinks; web: HTML del servidor si lo trae) y se muestran como lista propia,
+// navegable con el mando. Al elegir un partido se abre con el lanzador de eventos de siempre
+// (señal directa → WebView oculto → visor limpio).
+import { isListingReaderAvailable, scrapePageLinks, cancelPageLinks } from './streamSniffer.js';
+import { fetchPageHtml } from './webExtractor.js';
+import { classifyLink } from './eventsParser.js';
+
+const CACHE_TTL_MS = 2 * 60 * 1000;
+const SCRAPE_TIMEOUT_MS = 14000;
+const MIN_MATCHES = 2;
+const cache = new Map();
+
+const SPORT_ICON = {
+  football: '⚽', soccer: '⚽', futbol: '⚽', basketball: '🏀', baloncesto: '🏀', tennis: '🎾', tenis: '🎾',
+  cricket: '🏏', baseball: '⚾', hockey: '🏒', 'ice-hockey': '🏒', rugby: '🏉', volleyball: '🏐', voleibol: '🏐',
+  handball: '🤾', balonmano: '🤾', 'american-football': '🏈', boxing: '🥊', mma: '🥊', motorsport: '🏁', f1: '🏁',
+  golf: '⛳', esports: '🎮', others: '🏅',
+};
+
+function esc(str) {
+  return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function baseDomain(host) {
+  const p = String(host || '').toLowerCase().replace(/^www\./, '').split('.');
+  return p.length <= 2 ? p.join('.') : p.slice(-2).join('.');
+}
+
+const SMALL_WORDS = new Set(['vs', 'v', 'of', 'in', 'de', 'la', 'el', 'y', 'e', 'at', 'to', 'on', 'by', 'da', 'do', 'di', 'du', 'le', 'al']);
+
+function titleCase(s) {
+  return String(s || '').split(' ').filter(Boolean).map((w, i) => {
+    if (SMALL_WORDS.has(w) && i > 0) return w;
+    if (w.length <= 2 && !SMALL_WORDS.has(w)) return w.toUpperCase(); // FC, CF, BG, SC…
+    return w[0].toUpperCase() + w.slice(1);
+  }).join(' ');
+}
+
+const NOT_MATCH = /(^|\/)(league|tournament|competition|team|teams|player|players|standings|news|noticias|blog|tag|category|categoria|search|login|register|about|contact|privacy|terms)([-/]|$)/i;
+
+/** true si la ruta parece la página de UN partido/evento (y no una portada, liga o equipo). */
+export function isMatchPath(pathname) {
+  const path = String(pathname || '').toLowerCase();
+  const segs = path.split('/').filter(Boolean);
+  if (!segs.length) return false;
+  const last = segs[segs.length - 1];
+  if (NOT_MATCH.test(path) && !/-vs-|match/.test(path)) return false;
+  if (/(^|[-_/])vs([-_/.]|$)|-v-/.test(path)) return true;
+  if (/(^|[-_])match[-_]?\d{3,}/.test(path)) return true;
+  if (/(^|[-_])(live|directo|stream|evento|event)[-_]\d{3,}/.test(path)) return true;
+  // /deporte/competicion-123456/equipos.html
+  return segs.length >= 3 && /-\d{5,}$/.test(segs[segs.length - 2]) && /\.html?$/.test(last);
+}
+
+function slugTitle(path) {
+  const segs = path.split('/').filter(Boolean);
+  const last = (segs[segs.length - 1] || '').replace(/\.html?$/i, '');
+  const clean = last.replace(/-\d{1,2}-\d{4}$/, '').replace(/-\d{4,}$/, '').replace(/[-_]+/g, ' ').trim();
+  return clean ? titleCase(clean).replace(/\bVs\b/g, 'vs') : '';
+}
+
+function slugCompetition(path) {
+  const segs = path.split('/').filter(Boolean);
+  const seg = segs.length >= 3 ? segs[segs.length - 2] : '';
+  const clean = seg.replace(/[-_]?match[-_]?\d+$/i, '').replace(/-\d{3,}$/, '').replace(/[-_]+/g, ' ').trim();
+  return clean ? titleCase(clean) : '';
+}
+
+function sportOf(path) {
+  const segs = path.toLowerCase().split('/').filter(Boolean);
+  for (const s of segs.slice(0, 3)) if (SPORT_ICON[s]) return s;
+  return '';
+}
+
+/** Convierte los enlaces de la página en partidos { url, title, time, competition, live, icon }. */
+export function matchesFromAnchors(anchors, pageUrl) {
+  let pageHost = '';
+  try { pageHost = new URL(pageUrl).hostname; } catch (_) {}
+  const seen = new Set();
+  const out = [];
+  for (const a of anchors || []) {
+    let u;
+    try { u = new URL(a.href, pageUrl); } catch (_) { continue; }
+    if (!/^https?:$/.test(u.protocol)) continue;
+    if (pageHost && baseDomain(u.hostname) !== baseDomain(pageHost)) continue;
+    const key = u.origin + u.pathname;
+    if (seen.has(key) || !isMatchPath(u.pathname)) continue;
+    seen.add(key);
+
+    const text = String(a.text || '').replace(/\s+/g, ' ').trim();
+    const time = (text.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/) || [''])[0];
+    // El nombre de la URL suele ser el más limpio ("pakhtakor-vs-sogdiana-jizak"); el texto de la tarjeta
+    // mezcla marcador, cuotas y abreviaturas, así que solo se usa si es corto y no hay nombre en la URL.
+    const fromSlug = slugTitle(u.pathname);
+    const fromText = text.replace(time, '').replace(/\b(en directo|live|en vivo|directo)\b/ig, '').replace(/\s+/g, ' ').trim();
+    const shortText = fromText.length <= 60 && !/\d+\.\d+/.test(fromText) ? fromText.replace(/\s+(VS|v)\s+/, ' vs ') : '';
+    const title = (/ vs /i.test(` ${fromSlug} `) ? fromSlug : '') || (/ vs /.test(` ${shortText} `) ? shortText : '') || fromSlug || shortText || u.pathname;
+    const competition = String(a.group || '').replace(/\s+/g, ' ').replace(/(\s+(1\s*X\s*2|1X2))+\s*$/i, '').replace(/^[:\s]+/, '').replace(/:\s*/, ': ').trim().slice(0, 90) || slugCompetition(u.pathname);
+    const sport = sportOf(u.pathname);
+    out.push({ url: u.href, title, time, competition, live: Boolean(a.live), icon: SPORT_ICON[sport] || '🏟️' });
+  }
+  // En directo primero, manteniendo el orden de la web
+  return out.map((m, i) => ({ m, i })).sort((x, y) => (Number(y.m.live) - Number(x.m.live)) || (x.i - y.i)).map(x => x.m);
+}
+
+function anchorsFromHtml(html, pageUrl) {
+  try {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    return [...doc.querySelectorAll('a[href]')].map(a => {
+      let href = '';
+      try { href = new URL(a.getAttribute('href'), pageUrl).href; } catch (_) {}
+      const prev = a.previousElementSibling;
+      return {
+        href,
+        text: (a.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 240),
+        group: prev ? (prev.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 140) : '',
+        live: Boolean(a.querySelector('img[src*="live"],[class*="live"],[class*="ongoing"]')),
+      };
+    }).filter(a => a.href);
+  } catch (_) {
+    return [];
+  }
+}
+
+/** ¿Merece la pena buscar un listado en esta URL? (no es un stream directo ni la página de un partido) */
+export function mayBeListing(url) {
+  const c = classifyLink(url);
+  if (c.kind !== 'web') return false;
+  try { return !isMatchPath(new URL(url).pathname); } catch (_) { return false; }
+}
+
+/** Lee los partidos de una URL. Devuelve [] si no parece un listado. */
+export async function readListing(url) {
+  const hit = cache.get(url);
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.matches;
+  let anchors = [];
+  // 1. HTML del servidor (rápido; vale para webs que no se montan con JavaScript)
+  try {
+    const html = await fetchPageHtml(url, 7000);
+    if (html) anchors = anchorsFromHtml(html, url);
+  } catch (_) {}
+  let matches = matchesFromAnchors(anchors, url);
+  // 2. APK: página renderizada en el WebView oculto
+  if (matches.length < MIN_MATCHES && isListingReaderAvailable()) {
+    const rendered = await scrapePageLinks({ url, timeoutMs: SCRAPE_TIMEOUT_MS });
+    matches = matchesFromAnchors(rendered, url);
+  }
+  if (matches.length < MIN_MATCHES) matches = [];
+  cache.set(url, { at: Date.now(), matches });
+  return matches;
+}
+
+function overlayShell(title, subtitle, bodyHtml, actionsHtml) {
+  const ov = document.createElement('div');
+  ov.className = 'admin-modal-overlay sports-links-overlay sports-listing-overlay';
+  ov.innerHTML = `
+    <div class="admin-modal-card sports-links-card" role="dialog" aria-label="${esc(title)}">
+      <div class="sports-links-head">
+        <div>
+          <h2>${esc(title)}</h2>
+          <p class="sports-listing-sub">${esc(subtitle)}</p>
+        </div>
+      </div>
+      ${bodyHtml}
+      <div class="sports-links-actions">${actionsHtml}</div>
+    </div>`;
+  document.body.appendChild(ov);
+  return ov;
+}
+
+/** Pantalla de espera "Buscando partidos…" con Cancelar (también con Atrás). Devuelve { close, cancelled }. */
+function showLoading(title, host) {
+  const prevFocus = document.activeElement;
+  const state = { cancelled: false };
+  const ov = overlayShell(title, `Buscando partidos en ${host}…`,
+    '<div class="sports-listing-loading"><span class="sports-listing-spinner" aria-hidden="true"></span> Leyendo la web, un momento…</div>',
+    '<button type="button" class="btn-secondary" id="sports-links-close" data-focusable>Cancelar</button>');
+  const close = () => { ov.remove(); };
+  ov.querySelector('#sports-links-close').onclick = () => {
+    state.cancelled = true;
+    cancelPageLinks();
+    close();
+    try { prevFocus?.focus?.(); } catch (_) {}
+  };
+  setTimeout(() => ov.querySelector('#sports-links-close')?.focus(), 60);
+  return { close, state, prevFocus };
+}
+
+/**
+ * Muestra los partidos encontrados. onPick(match) abre uno; onOpenWeb() abre la web completa.
+ */
+export function showListing({ title, host, matches, onPick, onOpenWeb, prevFocus }) {
+  const liveCount = matches.filter(m => m.live).length;
+  const sub = `${matches.length} partidos${liveCount ? ` · ${liveCount} en directo` : ''} · ${host}`;
+  const ov = overlayShell(title, sub, `
+      <div class="sports-links-list sports-listing-list">
+        ${matches.map((m, i) => `
+          <button type="button" class="sports-link-item sports-listing-item ${m.live ? 'is-playable is-live' : ''}" data-focusable data-idx="${i}">
+            <span class="sports-link-icon">${m.icon}</span>
+            <span class="sports-listing-main">
+              <span class="sports-link-label">${esc(m.title)}</span>
+              ${m.competition ? `<span class="sports-listing-comp">${esc(m.competition)}</span>` : ''}
+            </span>
+            <span class="sports-link-host">${m.live ? '<span class="sports-listing-live">● EN DIRECTO</span>' : esc(m.time || '')}</span>
+          </button>`).join('')}
+      </div>`, `
+      <button type="button" class="btn-secondary" id="sports-listing-web" data-focusable>Ver la web</button>
+      <button type="button" class="btn-secondary" id="sports-links-close" data-focusable>Cerrar</button>`);
+  const close = (restore = true) => {
+    ov.remove();
+    if (restore) { try { prevFocus?.focus?.(); } catch (_) {} }
+  };
+  ov.querySelector('#sports-links-close').onclick = () => close(true);
+  ov.querySelector('#sports-listing-web').onclick = () => { close(false); onOpenWeb?.(); };
+  ov.querySelectorAll('.sports-listing-item').forEach(btn => {
+    btn.onclick = () => {
+      const m = matches[Number(btn.dataset.idx)];
+      close(false);
+      if (m) onPick?.(m);
+    };
+  });
+  setTimeout(() => ov.querySelector('.sports-listing-item')?.focus(), 60);
+}
+
+/**
+ * Intenta abrir la URL como listado de partidos. Devuelve true si se ha encargado (lista mostrada
+ * o búsqueda cancelada por el usuario) y false si hay que abrirla como una web normal.
+ */
+export async function tryOpenListing({ url, title, host, onPick, onOpenWeb }) {
+  if (!mayBeListing(url)) return false;
+  const cached = cache.get(url);
+  const fresh = cached && Date.now() - cached.at < CACHE_TTL_MS;
+  const loading = fresh ? null : showLoading(title, host);
+  let matches = [];
+  try {
+    matches = await readListing(url);
+  } catch (err) {
+    console.warn('[webListing] No se pudo leer el listado:', err?.message || err);
+  }
+  if (loading) {
+    if (loading.state.cancelled) return true;
+    loading.close();
+  }
+  if (!matches.length) return false;
+  showListing({ title, host, matches, onPick, onOpenWeb, prevFocus: loading?.prevFocus || document.activeElement });
+  return true;
+}
