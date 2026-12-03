@@ -179,15 +179,19 @@ export function parseM3U(text, baseUrl = '') {
 
 const URL_KEYS = ['url', 'link', 'href', 'stream', 'stream_url', 'streamUrl', 'streamurl', 'src', 'source', 'file', 'm3u8', 'hls', 'iframe', 'embed', 'embed_url', 'embedUrl', 'video', 'video_url', 'play', 'playUrl', 'play_url'];
 // Listas de señales de UN evento ({ title, streams: [{ name: 'HD', url }] })
-const LINKS_KEYS = ['links', 'streams', 'sources', 'urls', 'servers', 'mirrors', 'enlaces', 'senales'];
+const LINKS_KEYS = ['links', 'options', 'streams', 'sources', 'urls', 'servers', 'mirrors', 'enlaces', 'senales'];
 // Listas que agrupan a otros eventos/canales ({ name: 'Fútbol', channels: [...] })
-const CATEGORY_KEYS = ['channels', 'canales', 'items', 'events', 'eventos', 'matches', 'partidos', 'entries', 'list', 'lista', 'data', 'children', 'groups', 'categories'];
+const CATEGORY_KEYS = ['channels', 'canales', 'ambits', 'countries', 'stations', 'items', 'events', 'eventos', 'matches', 'partidos', 'entries', 'list', 'lista', 'data', 'children', 'groups', 'categories'];
 const TITLE_KEYS = ['title', 'name', 'label', 'event', 'match', 'channel', 'tvg_name', 'tvgName', 'titulo', 'nombre'];
 const GROUP_KEYS = ['group', 'group_title', 'groupTitle', 'category', 'categoria', 'league', 'competition', 'tournament', 'liga', 'sport', 'genre'];
 const LOGO_KEYS = ['logo', 'icon', 'image', 'img', 'poster', 'thumbnail', 'thumb', 'tvg_logo', 'tvgLogo'];
 const TIME_KEYS = ['time', 'hour', 'hora', 'start', 'start_time', 'startTime', 'kickoff', 'date', 'datetime', 'timestamp'];
+// Bloques que no son canales: licencia, guía de programación (EPG)…
+const IGNORED_KEYS = new Set(['license', 'licence', 'licencia', 'epg', 'guide', 'tvg', 'meta', 'info', 'about']);
+// Ficheros que nunca son vídeo (guías XMLTV, imágenes)
+const NON_VIDEO = /\.(xml|xml\.gz|gz|xmltv|png|jpe?g|gif|webp|svg|ico)(\?|#|$)/i;
 // Claves que no sirven como nombre de grupo
-const GENERIC_CONTAINERS = new Set(['items', 'data', 'list', 'lista', 'results', 'result', 'entries', 'playlist', 'events', 'eventos', 'matches', 'partidos', 'channels', 'canales', 'streams', 'response', 'payload', 'children', 'groups', 'categories', 'links', 'sources']);
+const GENERIC_CONTAINERS = new Set(['countries', 'ambits', 'stations', 'options', 'items', 'data', 'list', 'lista', 'results', 'result', 'entries', 'playlist', 'events', 'eventos', 'matches', 'partidos', 'channels', 'canales', 'streams', 'response', 'payload', 'children', 'groups', 'categories', 'links', 'sources']);
 
 function pick(obj, keys) {
   for (const k of keys) {
@@ -255,6 +259,12 @@ function isCategory(obj) {
   return CATEGORY_KEYS.some(k => Array.isArray(obj[k]) && obj[k].some(el => el && typeof el === 'object'));
 }
 
+function hasNestedObjects(obj) {
+  return Object.entries(obj).some(([k, v]) => !IGNORED_KEYS.has(k.toLowerCase()) && (Array.isArray(v)
+    ? v.some(x => x && typeof x === 'object')
+    : Boolean(v && typeof v === 'object')));
+}
+
 /** Devuelve entradas sueltas { title, url, group, logo, time, headers } de un JSON. */
 export function parseJSONList(data, baseUrl = '') {
   const items = [];
@@ -262,7 +272,7 @@ export function parseJSONList(data, baseUrl = '') {
     if (items.length >= MAX_ITEMS) return;
     const { url: noPipe, headers: pipe } = splitPipeHeaders(raw);
     const url = absUrl(noPipe, baseUrl);
-    if (!url) return;
+    if (!url || NON_VIDEO.test(url)) return;
     items.push({ title: title || '', url, group: extra.group || '', logo: extra.logo || '', time: extra.time || '', headers: { ...(extra.headers || {}), ...pipe } });
   };
 
@@ -277,20 +287,25 @@ export function parseJSONList(data, baseUrl = '') {
   };
 
   const walk = (node, group, depth) => {
-    if (depth > 5 || node == null || items.length >= MAX_ITEMS) return;
+    if (depth > 7 || node == null || items.length >= MAX_ITEMS) return;
     if (Array.isArray(node)) {
       for (const el of node) {
         if (typeof el === 'string') push('', el, { group });
         else if (isCategory(el)) {
           const g = textOf(pick(el, TITLE_KEYS)) || textOf(pick(el, GROUP_KEYS)) || group;
           for (const k of CATEGORY_KEYS) if (Array.isArray(el[k])) walk(el[k], g, depth + 1);
-        } else if (el && typeof el === 'object') fromObject(el, group);
+        } else if (el && typeof el === 'object') {
+          if (linksOfObject(el, baseUrl).length) fromObject(el, group);
+          // Sin enlaces: solo se entra si agrupa otros objetos (un canal sin señales se descarta)
+          else if (hasNestedObjects(el)) walk(el, textOf(pick(el, TITLE_KEYS)) || textOf(pick(el, GROUP_KEYS)) || group, depth + 1);
+        }
       }
       return;
     }
     if (typeof node !== 'object') return;
     if (linksOfObject(node, baseUrl).length && titleOfObject(node)) { fromObject(node, group); return; }
     for (const [k, v] of Object.entries(node)) {
+      if (IGNORED_KEYS.has(k.toLowerCase())) continue;
       const generic = GENERIC_CONTAINERS.has(k.toLowerCase());
       const g = generic ? group : k;
       if (Array.isArray(v)) walk(v, g, depth + 1);
