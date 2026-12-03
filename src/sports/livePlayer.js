@@ -118,7 +118,8 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
 
   // Webs de retransmisión en el APK: extraer primero la señal real (sin web visible, sin anuncios)
   let sniffFailed = false;
-  if (isIframe && !skipSniff && isNativeAndroid() && ExoPlayerPlugin && isSnifferAvailable()) {
+  // (los reproductores oficiales —YouTube, Twitch, Dailymotion— se cargan tal cual, sin rastrear)
+  if (isIframe && !skipSniff && !isTrustedEmbed(url) && isNativeAndroid() && ExoPlayerPlugin && isSnifferAvailable()) {
     const result = await sniffPhase({ url: webUrl, title, subtitle, mount });
     if (result.status === 'closed') {
       mount.innerHTML = '';
@@ -831,6 +832,11 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
   }
 
   // Web: <video> nativo o hls.js
+  // Un directo http:// dentro de la web https lo bloquea el navegador (contenido mixto) sin dar error claro
+  if (typeof window !== 'undefined' && window.location.protocol === 'https:' && /^http:\/\//i.test(url)) {
+    fail('El enlace usa http:// y el navegador no lo deja reproducir dentro de una web https. Ábrelo en el navegador o usa la APK.');
+    return close;
+  }
   const video = mount.querySelector('#live-video');
   video.addEventListener('playing', () => { isPlaying = true; markStarted(); showOsd(); });
   video.addEventListener('pause', () => { isPlaying = false; showOsd(); });
@@ -838,11 +844,50 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
   const isHls = mime === 'application/x-mpegURL' || /\.m3u8(\?|$)/i.test(url);
   try {
     if (isHls && !video.canPlayType('application/vnd.apple.mpegurl')) {
-      const { default: Hls } = await import('hls.js');
+      const { default: Hls, FetchLoader } = await import('hls.js');
       if (!Hls.isSupported()) throw new Error('HLS no soportado en este navegador');
-      hls = new Hls({ lowLatencyMode: true, backBufferLength: 30 });
+      const useFetch = Boolean(FetchLoader) && typeof fetch === 'function' && typeof Request === 'function';
+      hls = new Hls({
+        // lowLatencyMode da problemas con muchos directos normales (TDT, Wowza, Flumotion…)
+        lowLatencyMode: false,
+        backBufferLength: 30,
+        manifestLoadingMaxRetry: 2,
+        levelLoadingMaxRetry: 3,
+        fragLoadingMaxRetry: 4,
+        // Sin Referer, como al abrir el enlace en una pestaña: algunos CDN rechazan peticiones con el
+        // Referer de otra web (anti-hotlink) aunque permitan CORS.
+        ...(useFetch ? {
+          loader: FetchLoader,
+          fetchSetup: (context, initParams) => new Request(context.url, { ...initParams, referrerPolicy: 'no-referrer' }),
+        } : {}),
+      });
+      let netRetries = 0;
+      let mediaRetries = 0;
       hls.on(Hls.Events.ERROR, (_e, data) => {
-        if (data?.fatal) fail(`Error HLS: ${data.details || data.type || 'desconocido'}`);
+        if (!data?.fatal) return;
+        const details = data.details || data.type || 'desconocido';
+        const code = data.response?.code;
+        // Manifiesto inaccesible: CORS (código 0), geobloqueo (403) o enlace caído (404)
+        if (/manifest(Load|Parsing)/i.test(details)) {
+          const why = code === 403 ? 'acceso denegado (403): el canal puede estar geobloqueado o caducado'
+            : code === 404 ? 'el enlace ya no existe (404)'
+            : !code ? 'el servidor no permite reproducirlo desde otra web (CORS) o no responde'
+            : `HTTP ${code}`;
+          fail(`No se pudo cargar el directo: ${why}.`);
+          return;
+        }
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRetries < 2) {
+          netRetries += 1;
+          setStatus('Reconectando…');
+          try { hls.startLoad(); } catch (_) {}
+          return;
+        }
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+          mediaRetries += 1;
+          try { mediaRetries === 1 ? hls.recoverMediaError() : (hls.swapAudioCodec(), hls.recoverMediaError()); } catch (_) {}
+          return;
+        }
+        fail(`Error HLS: ${details}${code ? ` (HTTP ${code})` : ''}`);
       });
       hls.loadSource(url);
       hls.attachMedia(video);
