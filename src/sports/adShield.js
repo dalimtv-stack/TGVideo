@@ -73,9 +73,22 @@ const CLEANER_SCRIPT = String.raw`
   } catch(e){}
 
   // Clics "trampa" sobre enlaces que abren publicidad
+  function sameSite(h){
+    try {
+      var x = new URL(h, document.baseURI).hostname.replace(/^www\./, ''), y = new URL(document.baseURI).hostname.replace(/^www\./, '');
+      if (!x || !y) return false;
+      return x === y || x.slice(-(y.length + 1)) === '.' + y || y.slice(-(x.length + 1)) === '.' + x;
+    } catch(e){ return false; }
+  }
   document.addEventListener('click', function(ev){
     var a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
-    if (a && (a.target === '_blank' || isAd(a.href))) { ev.preventDefault(); ev.stopImmediatePropagation(); }
+    if (!a) return;
+    if (isAd(a.href)) { ev.preventDefault(); ev.stopImmediatePropagation(); return; }
+    if (a.target === '_blank') {
+      // Enlace legítimo del mismo sitio (partido, canal…): se abre en el propio visor; el resto se bloquea
+      if (sameSite(a.href)) a.target = '_self';
+      else { ev.preventDefault(); ev.stopImmediatePropagation(); }
+    }
   }, true);
 
   function hasPlayer(el){
@@ -239,14 +252,27 @@ const VIEWER_SCRIPT = String.raw`
     Node.prototype.appendChild = function(n){ return bad(n) ? n : oa.call(this, n); };
     Node.prototype.insertBefore = function(n, r){ return bad(n) ? n : oi.call(this, n, r); };
   } catch(e){}
+  function sameSite(h){
+    try {
+      var x = new URL(h, document.baseURI).hostname.replace(/^www\./, ''), y = new URL(document.baseURI).hostname.replace(/^www\./, '');
+      if (!x || !y) return false;
+      return x === y || x.slice(-(y.length + 1)) === '.' + y || y.slice(-(x.length + 1)) === '.' + x;
+    } catch(e){ return false; }
+  }
   document.addEventListener('click', function(ev){
     var a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
-    if (a && (a.target === '_blank' || isAd(a.href))) { ev.preventDefault(); ev.stopImmediatePropagation(); }
+    if (!a) return;
+    if (isAd(a.href)) { ev.preventDefault(); ev.stopImmediatePropagation(); return; }
+    if (a.target === '_blank') {
+      // Enlace legítimo del mismo sitio (partido, canal…): se abre en el propio visor; el resto se bloquea
+      if (sameSite(a.href)) a.target = '_self';
+      else { ev.preventDefault(); ev.stopImmediatePropagation(); }
+    }
   }, true);
 
   var PLAYER_SEL = 'video, iframe, object, embed, [class*="jwplayer"], [class*="video-js"], [class*="plyr"], [class*="clappr"], [id*="player"], [class*="player"]';
   function hasPlayer(el){ try { return !!(el.matches(PLAYER_SEL) || el.querySelector(PLAYER_SEL)); } catch(e){ return false; } }
-  function adText(t){ return /anuncio|publicidad|advert|sponsor|patrocin|casino|apuesta|\bbet|bono|bonus|download|descarga|vpn|adblock|registr|telegram/.test(t); }
+  function adText(t){ return /anuncio|publicidad|advert|sponsor|patrocin|vpn|adblock/.test(t); }
   function isOverlay(el){
     if (!el || el === document.body || el === document.documentElement || el.hasAttribute('data-tgv-player') || el.hasAttribute('data-tgv-keep')) return false;
     var cs; try { cs = getComputedStyle(el); } catch(e){ return false; }
@@ -259,10 +285,10 @@ const VIEWER_SCRIPT = String.raw`
     var txt = (el.innerText || '').slice(0, 400).toLowerCase();
     var cls = String(el.className && el.className.baseVal != null ? el.className.baseVal : el.className) + ' ' + el.id;
     var closeLike = /(^|\s)(x|×|✕|✖|cerrar|close|skip|saltar|omitir)(\s|$)/.test(txt) || !!el.querySelector('[class*="close"],[id*="close"],[aria-label*="lose"],[aria-label*="errar"]');
-    var adLike = adText(txt) || /(^|[-_\s])(ad|ads|adv|banner|popup|pop|modal|overlay|interstitial|sticky|promo)([-_\s]|$)/i.test(cls);
+    var adLike = adText(txt) || /(^|[-_\s])(ad|ads|adv|banner|popup|interstitial)([-_\s]|$)/i.test(cls);
     try { if (el.closest('[class*="player"],[id*="player"],[class*="jw-"],[class*="vjs"],[class*="video-js"],[class*="plyr"],[class*="clappr"]') && !adText(txt)) return false; } catch(e){}
     if (cs.position === 'absolute') return adLike && z >= 10;
-    return (z >= 10 && (cover > 0.25 || adLike || closeLike)) || adLike || closeLike;
+    return (z >= 10 && (cover > 0.25 || adLike || closeLike)) || (cs.position === 'fixed' && adLike);
   }
 
   // "Solo reproductor": el reproductor ocupa todo el visor y el resto de la web se oculta
@@ -290,13 +316,36 @@ const VIEWER_SCRIPT = String.raw`
     + '[data-tgv-player] video,[data-tgv-player] iframe{width:100%!important;height:100%!important;max-height:none!important}'
     + '[data-tgv-keep]{transform:none!important;filter:none!important;contain:none!important;will-change:auto!important;perspective:none!important}'
     + 'html,body{overflow:hidden!important;background:#000!important}'
-    + 'body *:not([data-tgv-keep]):not([data-tgv-player]):not([data-tgv-player] *){visibility:hidden!important;pointer-events:none!important}';
+    + 'body *:not([data-tgv-keep]):not([data-tgv-player]):not([data-tgv-player] *){visibility:hidden!important}';
   var focused = null;
+  function releaseFocus(){
+    try {
+      document.querySelectorAll('[data-tgv-keep],[data-tgv-player]').forEach(function(n){ n.removeAttribute('data-tgv-keep'); n.removeAttribute('data-tgv-player'); });
+      var st = document.getElementById('tgv-focus-style'); if (st) st.remove();
+    } catch(e){}
+    focused = null;
+  }
+  // Solo se aísla el reproductor si la página ES un reproductor. En listados / portadas (muchos enlaces,
+  // iframes pequeños de banners) no se toca nada: así se puede pulsar cualquier elemento.
+  function isPlayerPage(el){
+    try {
+      var vw = window.innerWidth || 1, vh = window.innerHeight || 1;
+      var frac = area(el) / (vw * vh);
+      var isVideo = el.tagName === 'VIDEO' || !!(el.querySelector && el.querySelector('video'));
+      if (!isVideo && frac < 0.2) return false;
+      if (window === window.top) {
+        var outside = 0;
+        document.querySelectorAll('a[href]').forEach(function(a){ if (!el.contains(a)) outside++; });
+        if (outside > 60) return false;
+      }
+      return true;
+    } catch(e){ return false; }
+  }
   function applyFocus(){
     if (!FOCUS || !document.body) return;
-    if (focused && document.contains(focused)) return;
-    var el = findPlayer(); if (!el) return;
-    document.querySelectorAll('[data-tgv-keep],[data-tgv-player]').forEach(function(n){ n.removeAttribute('data-tgv-keep'); n.removeAttribute('data-tgv-player'); });
+    if (focused) { if (document.contains(focused)) return; releaseFocus(); }
+    var el = findPlayer();
+    if (!el || !isPlayerPage(el)) return;
     el.setAttribute('data-tgv-player', '');
     for (var p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) p.setAttribute('data-tgv-keep', '');
     if (!document.getElementById('tgv-focus-style')) { var st = document.createElement('style'); st.id = 'tgv-focus-style'; st.textContent = STYLE; (document.head || document.documentElement).appendChild(st); }

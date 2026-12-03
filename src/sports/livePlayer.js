@@ -531,6 +531,9 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
     }
 
     const SAFE_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-presentation';
+    // Webs completas (portadas, listados de partidos): sus enlaces target=_blank necesitan allow-popups para
+    // responder al clic. Sin allow-top-navigation: la web no puede sacar a TGVideo de la app.
+    const PAGE_SANDBOX = `${SAFE_SANDBOX} allow-popups allow-popups-to-escape-sandbox`;
     // Modo pedido por el usuario. Se mantiene aunque una web no admita ese modo y se muestre otra cosa,
     // para que el botón siga rotando player → original → strong → player (antes se quedaba en "original").
     let currentMode = 'original';
@@ -620,17 +623,17 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       return nf;
     };
 
-    const loadSrc = (src, mode) => {
+    const loadSrc = (src, mode, sandbox = SAFE_SANDBOX) => {
       if (closed) return;
       if (frameBlocked && (src === targetUrl || src === webUrl)) { showBlocked(mode); return; }
       if (src === webUrl) src = targetUrl;
-      const nf = freshIframe(SAFE_SANDBOX);
+      const nf = freshIframe(sandbox);
       if (!nf) return;
       nf.src = src;
       showMode(mode);
     };
 
-    const loadOriginal = (mode = 'original') => loadSrc(targetUrl, mode);
+    const loadOriginal = (mode = 'original') => loadSrc(targetUrl, mode, PAGE_SANDBOX);
 
     const loadPlayerOnly = async () => {
       const seq = ++loadSeq;
@@ -657,7 +660,7 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
         setTimeout(() => setStatus(''), 3000);
       } else {
         if (frameBlocked) { showBlocked('player'); return; }
-        loadSrc(targetUrl, 'player');
+        loadSrc(targetUrl, 'player', PAGE_SANDBOX);
         setStatus('No se pudo separar el reproductor; se carga la web completa sin ventanas emergentes.');
         setTimeout(() => setStatus(''), 4000);
       }
