@@ -190,16 +190,33 @@ export function classifyLink(url) {
   // 3. Emisiones en directo o vídeos de YouTube
   if (/(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(host)) {
     let ytId = null;
+    // Los ID de YouTube distinguen mayúsculas: se leen de la ruta original (path va en minúsculas)
+    let rawPath = path;
+    try { rawPath = new URL(url).pathname; } catch (_) {}
     if (host.includes('youtu.be')) {
-      ytId = path.slice(1).split(/[?#]/)[0];
+      ytId = rawPath.slice(1).split(/[?#/]/)[0];
     } else if (path.startsWith('/live/')) {
-      ytId = path.split('/live/')[1].split(/[?#]/)[0];
+      ytId = rawPath.split('/')[2];
     } else if (path.startsWith('/embed/')) {
-      ytId = path.split('/embed/')[1].split(/[?#]/)[0];
+      ytId = rawPath.split('/')[2];
+    } else if (path.startsWith('/shorts/')) {
+      ytId = rawPath.split('/')[2];
     } else {
       try { ytId = new URL(url).searchParams.get('v'); } catch (_) {}
     }
 
+    // Directo permanente de un canal: youtube.com/channel/UC…/live o /embed/live_stream?channel=UC…
+    let ytChannel = '';
+    const chm = path.match(/^\/channel\/(uc[\w-]{20,})(?:\/live)?\/?$/i);
+    if (chm && /\/live\/?$/i.test(path)) ytChannel = new URL(url).pathname.split('/')[2];
+    if (ytId === 'live_stream') {
+      try { ytChannel = new URL(url).searchParams.get('channel') || ''; } catch (_) {}
+      ytId = null;
+    }
+    if (ytChannel) {
+      const embedUrl = `https://www.youtube.com/embed/live_stream?channel=${encodeURIComponent(ytChannel)}&autoplay=1&playsinline=1`;
+      return { url: embedUrl, rawUrl: url, kind: 'iframe', playable: true, label: 'YouTube Directo', host, mime: 'iframe' };
+    }
     if (ytId) {
       const embedUrl = `https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&playsinline=1`;
       return { url: embedUrl, rawUrl: url, kind: 'iframe', playable: true, label: 'YouTube Directo', host, mime: 'iframe' };
@@ -209,14 +226,44 @@ export function classifyLink(url) {
 
   // 4. Canales de Twitch
   if (/(^|\.)twitch\.tv$/.test(host)) {
+    const parentDomain = typeof window !== 'undefined' ? (window.location.hostname || 'localhost') : 'localhost';
+    // Reproductor ya embebido (player.twitch.tv/?channel=X&parent=otra-web): Twitch solo lo muestra si
+    // "parent" es el dominio de la app, así que se rehace con el nuestro.
+    if (host === 'player.twitch.tv') {
+      try {
+        const q = new URL(url).searchParams;
+        const ch = q.get('channel');
+        const vid = q.get('video');
+        if (ch || vid) {
+          const embedUrl = `https://player.twitch.tv/?${ch ? `channel=${encodeURIComponent(ch)}` : `video=${encodeURIComponent(vid)}`}&parent=${parentDomain}&autoplay=true`;
+          return { url: embedUrl, rawUrl: url, kind: 'iframe', playable: true, label: 'Twitch Directo', host, mime: 'iframe' };
+        }
+      } catch (_) {}
+    }
     const parts = path.split('/').filter(Boolean);
     if (parts.length && !['directory', 'videos', 'p'].includes(parts[0])) {
       const channel = parts[0];
-      const parentDomain = typeof window !== 'undefined' ? (window.location.hostname || 'localhost') : 'localhost';
       const embedUrl = `https://player.twitch.tv/?channel=${channel}&parent=${parentDomain}&autoplay=true`;
       return { url: embedUrl, rawUrl: url, kind: 'iframe', playable: true, label: 'Twitch Directo', host, mime: 'iframe' };
     }
     return { url, kind: 'twitch', playable: false, label: 'Twitch', host };
+  }
+
+  // 4b. Reproductores oficiales de Dailymotion (embed o player de "geo")
+  if (/(^|\.)dailymotion\.com$|(^|\.)dai\.ly$/.test(host)) {
+    let vid = '';
+    try {
+      const u = new URL(url);
+      vid = u.searchParams.get('video') || '';
+      if (!vid) vid = (path.match(/\/(?:embed\/)?video\/([a-z0-9]+)/i) || [])[1] || '';
+      if (!vid && host.endsWith('dai.ly')) vid = path.slice(1).split('/')[0];
+    } catch (_) {}
+    if (/\/player\/[\w-]+\.html/i.test(path) && vid) {
+      return { url, rawUrl: url, kind: 'iframe', playable: true, label: 'Dailymotion', host, mime: 'iframe' };
+    }
+    if (vid) {
+      return { url: `https://www.dailymotion.com/embed/video/${vid}?autoplay=1`, rawUrl: url, kind: 'iframe', playable: true, label: 'Dailymotion', host, mime: 'iframe' };
+    }
   }
 
   // 5. Enlaces a Telegram
