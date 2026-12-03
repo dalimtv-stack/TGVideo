@@ -126,6 +126,43 @@ export function attachTvNav(root) {
       }
     }
 
+    // Deportes: orden fijo por filas (En directo → Vídeos nuevos → Mis enlaces), sin adivinar por geometría.
+    //  · Volver → abajo: primer elemento de la primera fila.
+    //  · Izquierda/derecha: elemento vecino de la misma fila; en los extremos no hace nada.
+    //  · Abajo/arriba: primer elemento de la fila siguiente/anterior (desde la primera fila, arriba → Volver).
+    if (root.classList.contains('tv-sports')) {
+      const rows = [...root.querySelectorAll('.tv-row')].filter(r => !r.hidden && r.querySelector('[data-focusable]'));
+      const firstOf = (r) => r?.querySelector('.tv-row-track [data-focusable]') || r?.querySelector('[data-focusable]');
+      if (cur.classList.contains('tv-back')) {
+        if (dir === 'down' || dir === 'right') {
+          e.preventDefault();
+          e.stopPropagation();
+          focusTv(firstOf(rows[0]));
+        }
+        return;
+      }
+      const curRow = cur.closest('.tv-row');
+      if (curRow) {
+        e.preventDefault();
+        e.stopPropagation();
+        const idx = rows.indexOf(curRow);
+        if (dir === 'left' || dir === 'right') {
+          const items = [...curRow.querySelectorAll('[data-focusable]')];
+          const i = items.indexOf(cur);
+          const sib = items[dir === 'left' ? i - 1 : i + 1];
+          if (sib) focusTv(sib);
+          return;
+        }
+        if (dir === 'down') {
+          const next = firstOf(rows[idx + 1]);
+          if (next) focusTv(next);
+          return;
+        }
+        focusTv(idx > 0 ? firstOf(rows[idx - 1]) : root.querySelector('.tv-back'));
+        return;
+      }
+    }
+
     // Navegación en pantalla de búsqueda TV
     if (cur.id === 'tv-search-input') {
       if (dir === 'down') {
