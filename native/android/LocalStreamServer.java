@@ -8,6 +8,7 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;
@@ -15,7 +16,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Servidor HTTP local de alto rendimiento para ExoPlayer.
@@ -50,7 +54,31 @@ public class LocalStreamServer {
     private final RangeListener listener;
     private final Map<String, StreamMeta> streams = new ConcurrentHashMap<>();
     private final Map<String, CompletableFuture<byte[]>> pendingChunks = new ConcurrentHashMap<>();
-    private final ExecutorService workerPool = Executors.newFixedThreadPool(12);
+    /*
+     * Hilos SIN límite fijo (se reciclan y mueren a los 60 s sin uso). Antes había 12 fijos y los
+     * compartían las conexiones de ExoPlayer y los POST /chunk que les entregan los datos: cuando
+     * ExoPlayer reconectaba varias veces (tiempo de espera agotado), las conexiones viejas se quedaban
+     * esperando su bloque hasta 2 minutos ocupando hilos, los POST /chunk se quedaban en cola sin hilo
+     * libre y la descarga se atascaba entera: tirones de minutos y, a veces, el vídeo no llegaba a cargar.
+     */
+    private ExecutorService workerPool = newWorkerPool();
+
+    private static ExecutorService newWorkerPool() {
+        final AtomicInteger n = new AtomicInteger();
+        ThreadFactory tf = r -> {
+            Thread t = new Thread(r, "TGVideo-Stream-" + n.incrementAndGet());
+            t.setDaemon(true);
+            return t;
+        };
+        return Executors.newCachedThreadPool(tf);
+    }
+
+    /** Cada cuánto se comprueba, mientras se espera un bloque, si ExoPlayer sigue conectado. */
+    private static final long POLL_MS = 400;
+    /** Espera máxima por intento de bloque (la capa JS ya reintenta cada trozo por su cuenta). */
+    private static final long BLOCK_WAIT_MS = 45000;
+    /** Intentos por bloque mientras ExoPlayer siga conectado, antes de cortar la conexión. */
+    private static final int BLOCK_ATTEMPTS = 3;
 
     // Bloques por petición a la capa de Telegram y cuántos se piden por adelantado
     private static final long BIG_FILE_BYTES = 4L * 1024L * 1024L * 1024L; // > 4 GB
@@ -85,12 +113,52 @@ public class LocalStreamServer {
         return new BlockRequest(reqId, start, end, future);
     }
 
-    private byte[] awaitBlock(BlockRequest br, long timeoutSec) {
+    /** Marca de "ExoPlayer ya no está": se distingue de un bloque fallido para no reintentarlo. */
+    private static final byte[] GONE = new byte[0];
+
+    /**
+     * Espera el bloque en tramos cortos comprobando entre medias si ExoPlayer ha cerrado la conexión
+     * (salto, cambio de pista, reconexión). Antes se esperaba a ciegas hasta 60 s y, al terminar, se
+     * pedía otro bloque más de la posición vieja: la descarga anticipada se iba a esa zona y la nueva
+     * posición se quedaba sin datos.
+     */
+    private byte[] awaitBlock(BlockRequest br, Socket socket, InputStream in) {
+        long deadline = System.currentTimeMillis() + BLOCK_WAIT_MS;
+        while (running) {
+            try {
+                return br.future.get(POLL_MS, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException te) {
+                if (clientGone(socket, in)) {
+                    pendingChunks.remove(br.requestId);
+                    return GONE;
+                }
+                if (System.currentTimeMillis() >= deadline) break;
+            } catch (Exception e) {
+                break;
+            }
+        }
+        pendingChunks.remove(br.requestId);
+        return null;
+    }
+
+    /**
+     * true si el otro extremo cerró la conexión. ExoPlayer no envía nada más tras la cabecera, así que
+     * una lectura que devuelve -1 (o falla) significa que se ha ido; si vence el tiempo, sigue ahí.
+     */
+    private static boolean clientGone(Socket socket, InputStream in) {
+        if (socket.isClosed()) return true;
+        int prev = 0;
         try {
-            return br.future.get(timeoutSec, TimeUnit.SECONDS);
+            prev = socket.getSoTimeout();
+            socket.setSoTimeout(1);
+            int r = in.read();
+            return r == -1;
+        } catch (SocketTimeoutException e) {
+            return false;
         } catch (Exception e) {
-            pendingChunks.remove(br.requestId);
-            return null;
+            return true;
+        } finally {
+            try { if (!socket.isClosed()) socket.setSoTimeout(prev); } catch (Exception ignored) {}
         }
     }
 
@@ -103,6 +171,7 @@ public class LocalStreamServer {
             return port;
         }
         try {
+            if (workerPool == null || workerPool.isShutdown()) workerPool = newWorkerPool();
             serverSocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
             port = serverSocket.getLocalPort();
             running = true;
@@ -169,7 +238,14 @@ public class LocalStreamServer {
         while (running && serverSocket != null && !serverSocket.isClosed()) {
             try {
                 Socket client = serverSocket.accept();
-                workerPool.execute(() -> handleConnection(client));
+                try {
+                    workerPool.execute(() -> handleConnection(client));
+                } catch (Exception rejected) {
+                    // Nunca dejar una conexión sin atender: se usa un hilo suelto
+                    Thread t = new Thread(() -> handleConnection(client), "TGVideo-Stream-extra");
+                    t.setDaemon(true);
+                    t.start();
+                }
             } catch (Exception e) {
                 if (!running) break;
             }
@@ -334,7 +410,6 @@ public class LocalStreamServer {
             final boolean bigFile = totalSize > BIG_FILE_BYTES;
             final long blockSize = bigFile ? BIG_BLOCK_BYTES : BLOCK_BYTES;
             final int ahead = bigFile ? BIG_BLOCKS_AHEAD : BLOCKS_AHEAD;
-            final long timeoutSec = 60;
             final long length = end - start + 1;
 
             StringBuilder sb = new StringBuilder();
@@ -358,6 +433,8 @@ public class LocalStreamServer {
             boolean headerSent = false;
             try {
                 while (running && !socket.isClosed()) {
+                    // Si ExoPlayer ya se fue, no se piden más bloques de esta posición
+                    if (headerSent && clientGone(socket, in)) break;
                     // Mantener 'ahead' bloques pedidos por delante
                     while (queue.size() < ahead && nextStart <= end) {
                         long bEnd = Math.min(end, nextStart + blockSize - 1);
@@ -367,11 +444,14 @@ public class LocalStreamServer {
                     BlockRequest br = queue.poll();
                     if (br == null) break;
 
-                    byte[] data = awaitBlock(br, timeoutSec);
-                    if (data == null || data.length == 0) {
-                        // Un reintento del bloque antes de rendirse
-                        data = awaitBlock(requestBlock(streamId, br.start, br.end), timeoutSec);
+                    byte[] data = awaitBlock(br, socket, in);
+                    // Bloque fallido con ExoPlayer aún conectado: se vuelve a pedir (la capa JS ya
+                    // ha reintentado cada trozo; aquí se insiste un par de veces más antes de cortar)
+                    for (int attempt = 2; data != GONE && (data == null || data.length == 0)
+                            && attempt <= BLOCK_ATTEMPTS && running; attempt++) {
+                        data = awaitBlock(requestBlock(streamId, br.start, br.end), socket, in);
                     }
+                    if (data == GONE) break;
                     if (data == null || data.length == 0) {
                         if (!headerSent) {
                             String resp = "HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";

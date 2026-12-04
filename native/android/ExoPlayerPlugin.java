@@ -31,6 +31,8 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
 
@@ -173,6 +175,9 @@ public class ExoPlayerPlugin extends Plugin {
                     if (!httpHeaders.isEmpty() || userAgent != null) {
                         // Señal capturada de una web: peticiones con Referer/Origin/Cookie/User-Agent
                         player.setMediaSource(buildHttpMediaSource(mediaItem, httpHeaders, userAgent));
+                    } else if (isLocalTunnel(url)) {
+                        // Vídeo de Telegram por el servidor local: tiempos de espera y reintentos propios
+                        player.setMediaSource(buildLocalTunnelMediaSource(mediaItem));
                     } else {
                         player.setMediaItem(mediaItem);
                     }
@@ -192,6 +197,36 @@ public class ExoPlayerPlugin extends Plugin {
                 call.reject("Error al iniciar ExoPlayer: " + e.getMessage());
             }
         });
+    }
+
+    private static boolean isLocalTunnel(String url) {
+        return url != null && (url.startsWith("http://127.0.0.1:") || url.startsWith("http://localhost:"));
+    }
+
+    /**
+     * MediaSource para el túnel local de Telegram (LocalStreamServer).
+     * Con los valores por defecto de ExoPlayer (8 s de espera de lectura) bastaba con que un bloque de
+     * Telegram tardase un poco más para que ExoPlayer diera la conexión por perdida, esperase hasta 5 s y
+     * volviera a empezar; tras 3 fallos seguidos abandonaba. Eso era la carga «a tirones» y los vídeos que
+     * no llegaban a arrancar. Aquí se espera lo que de verdad puede tardar un bloque y se reintenta más,
+     * sin pausas largas: lo ya descargado sigue en la caché de la capa JS y se sirve al momento.
+     */
+    private MediaSource buildLocalTunnelMediaSource(MediaItem item) {
+        DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
+                .setConnectTimeoutMs(10000)
+                .setReadTimeoutMs(60000);
+        DefaultLoadErrorHandlingPolicy retry = new DefaultLoadErrorHandlingPolicy(12) {
+            @Override
+            public long getRetryDelayMsFor(LoadErrorHandlingPolicy.LoadErrorInfo info) {
+                long d = super.getRetryDelayMsFor(info);
+                if (d == C.TIME_UNSET) return d;           // error definitivo (p. ej. formato no soportado)
+                return Math.min(1500, 300L * info.errorCount);
+            }
+        };
+        return new DefaultMediaSourceFactory(getContext())
+                .setDataSourceFactory(http)
+                .setLoadErrorHandlingPolicy(retry)
+                .createMediaSource(item);
     }
 
     /**
