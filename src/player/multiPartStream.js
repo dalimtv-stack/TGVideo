@@ -93,22 +93,38 @@ export async function ensureMultiPartReady(s) {
   await ctx.readyPromise;
 }
 
-function fetchPartChunkWithRetry(s, part, chunkIdx) {
-  return fetchTelegramChunk({
-    client: s.client, media: part.media, idx: chunkIdx, fileSize: part.size,
-    isClosed: () => s.closed, label: `multiPartStream parte ${part.partNumber}`,
-  });
-}
+// Una parte que no se lee durante este tiempo (y no es la actual ni la siguiente) se libera.
+const PART_IDLE_MS = 20000;
 
 function storeOf(s, part) {
-  if (!part.store) part.store = createChunkStore((idx) => fetchPartChunkWithRetry(s, part, idx), part.size);
+  if (!part.store) {
+    // isClosed mira ESTE almacén: si se libera la parte, sus descargas en curso se abandonan en el
+    // siguiente reintento en vez de seguir gastando la conexión con datos que nadie va a usar.
+    let st = null;
+    st = createChunkStore((idx) => fetchTelegramChunk({
+      client: s.client, media: part.media, idx, fileSize: part.size,
+      isClosed: () => s.closed || !st || st.isClosed(),
+      label: `multiPartStream parte ${part.partNumber}`,
+    }), part.size);
+    part.store = st;
+  }
   return part.store;
 }
 
-/** Libera la memoria de las partes que ya no se están reproduciendo (solo se conservan la actual y la siguiente). */
+/**
+ * Libera las partes que ya no se usan. Antes se vaciaba TODO lo que no fuera la parte actual o la
+ * siguiente en cada lectura: ExoPlayer lee a la vez el índice del vídeo (al final del archivo, última
+ * parte) y la reproducción (primera parte), así que cada lectura borraba la otra parte con sus descargas
+ * a medias y se volvía a descargar lo mismo una y otra vez. Ahora solo se libera lo que lleva un rato
+ * sin leerse.
+ */
 function releaseOtherParts(s, part) {
+  const t = Date.now();
+  part.lastRead = t;
   for (const p of s.multiPartContext?.parts || []) {
-    if (p !== part && p.index !== part.index + 1 && p.store) { p.store.clear(); p.store = null; }
+    if (p === part || p.index === part.index + 1 || !p.store) continue;
+    if (t - (p.lastRead || 0) < PART_IDLE_MS) continue;
+    p.store.clear(); p.store = null;
   }
 }
 
