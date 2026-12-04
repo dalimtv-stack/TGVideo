@@ -57,9 +57,16 @@ import java.util.Map;
  *    de ventanas emergentes, diálogos y redirecciones a otros sitios.
  *  - Puntero dibujado encima del visor para el mando a distancia (setCursor / tap).
  *
+ *  - Saltos a otro dominio y ventanas nuevas SOLO si los provoca una pulsación del usuario (tap con el
+ *    puntero): muchas webs abren el reproductor en otro dominio tras pulsar un botón. Antes se bloqueaba
+ *    todo y el botón no hacía nada. Las redirecciones automáticas a otros sitios siguen bloqueadas.
+ *  - Desplazamiento por arrastre táctil simulado (scroll) para el "modo desplazamiento" del mando.
+ *
  * Métodos: open({ url, top, script, adHosts, blockImages }), setBounds({ top }),
- *          setCursor({ x, y, visible }), tap({ x, y }), close().
- * Evento: "loaded" { url } al terminar de cargar la página principal.
+ *          setCursor({ x, y, visible, scroll }), tap({ x, y }), scroll({ x, y, dx, dy }),
+ *          goBack(), close().
+ * Eventos: "loaded" { url } al terminar de cargar la página principal;
+ *          "navigated" { url, canGoBack } al cambiar de página.
  * Coordenadas (top, x, y) en píxeles CSS de la app.
  */
 @CapacitorPlugin(name = "CleanWebViewPlugin")
@@ -67,6 +74,12 @@ public class CleanWebViewPlugin extends Plugin {
     private static final String TAG = "TGVideoCleanView";
     private static final long REINJECT_MS = 2000;
     private static final int CURSOR_DP = 26;
+    /** Tras un toque del usuario, ventana en la que se permiten saltos a otro dominio / ventanas nuevas. */
+    private static final long USER_NAV_WINDOW_MS = 2500;
+    /** Tras un salto permitido, las redirecciones automáticas que lo siguen también se permiten. */
+    private static final long REDIRECT_WINDOW_MS = 6000;
+    private static final int SCROLL_STEPS = 10;
+    private static final long SCROLL_STEP_MS = 16;
 
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -79,6 +92,12 @@ public class CleanWebViewPlugin extends Plugin {
     private volatile String script = "";
     private volatile String[] adHosts = new String[0];
     private volatile String pageHost = "";
+    /** Dominios a los que el usuario ha ido pulsando (p. ej. el del reproductor externo). */
+    private final java.util.Set<String> allowedSites = Collections.synchronizedSet(new java.util.HashSet<>());
+    private volatile long lastTapAt = 0;
+    private volatile long lastUserNavAt = 0;
+    private GradientDrawable ringPointer;
+    private GradientDrawable ringScroll;
     private double topCss = 0;
 
     private final Runnable reinjectRunnable = new Runnable() {
@@ -120,6 +139,9 @@ public class CleanWebViewPlugin extends Plugin {
                 script = js == null ? "" : js;
                 adHosts = hosts.toArray(new String[0]);
                 pageHost = hostOf(url);
+                allowedSites.clear();
+                lastTapAt = 0;
+                lastUserNavAt = 0;
                 topCss = top;
                 createViewer(blockImages);
                 viewer.loadUrl(url);
@@ -147,9 +169,12 @@ public class CleanWebViewPlugin extends Plugin {
         final double x = call.getDouble("x", 0.0);
         final double y = call.getDouble("y", 0.0);
         final boolean visible = call.getBoolean("visible", true);
+        final boolean scroll = call.getBoolean("scroll", false);
         getActivity().runOnUiThread(() -> {
             View c = cursorView;
             if (c != null) {
+                GradientDrawable want = scroll ? ringScroll : ringPointer;
+                if (want != null && c.getBackground() != want) c.setBackground(want);
                 float d = density();
                 int[] web = webLocationInContent();
                 float size = CURSOR_DP * d;
@@ -170,14 +195,11 @@ public class CleanWebViewPlugin extends Plugin {
             View target = customView != null ? customView : viewer;
             if (target != null) {
                 try {
-                    float d = density();
-                    int[] webScreen = new int[2];
-                    int[] targetScreen = new int[2];
-                    getBridge().getWebView().getLocationOnScreen(webScreen);
-                    target.getLocationOnScreen(targetScreen);
-                    float lx = (float) (x * d) + webScreen[0] - targetScreen[0];
-                    float ly = (float) (y * d) + webScreen[1] - targetScreen[1];
+                    float[] p = toTarget(target, x, y);
+                    float lx = p[0];
+                    float ly = p[1];
                     long t = SystemClock.uptimeMillis();
+                    lastTapAt = t;
                     MotionEvent down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, lx, ly, 0);
                     MotionEvent up = MotionEvent.obtain(t, t + 60, MotionEvent.ACTION_UP, lx, ly, 0);
                     down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
@@ -189,6 +211,76 @@ public class CleanWebViewPlugin extends Plugin {
                 } catch (Throwable ignored) {}
             }
             call.resolve();
+        });
+    }
+
+    /**
+     * Desplaza la web arrastrando con un "dedo" simulado desde el puntero (dx/dy en píxeles CSS de la app;
+     * dy > 0 baja la página). El arrastre llega al elemento que hay bajo el puntero, incluidos iframes de
+     * otros dominios y listas con scroll propio, igual que en un móvil. Se hace en tiempo real (un evento
+     * cada 16 ms) y con una pausa final para que no salga disparado (sin "fling").
+     */
+    @PluginMethod
+    public void scroll(PluginCall call) {
+        final double x = call.getDouble("x", 0.0);
+        final double y = call.getDouble("y", 0.0);
+        final double dx = call.getDouble("dx", 0.0);
+        final double dy = call.getDouble("dy", 0.0);
+        getActivity().runOnUiThread(() -> {
+            final View target = customView != null ? customView : viewer;
+            if (target == null || target.getWidth() <= 2 || target.getHeight() <= 2) { call.resolve(); return; }
+            try {
+                float d = density();
+                float[] p = toTarget(target, x, y);
+                int w = target.getWidth();
+                int h = target.getHeight();
+                float mx = (float) Math.min(Math.abs(dx * d), w * 0.8);
+                float my = (float) Math.min(Math.abs(dy * d), h * 0.8);
+                float ddx = dx >= 0 ? mx : -mx;
+                float ddy = dy >= 0 ? my : -my;
+                // El dedo va en sentido contrario al desplazamiento; se elige un inicio que deje sitio
+                float sx = clamp(p[0], 2, w - 2);
+                float sy = clamp(p[1], 2, h - 2);
+                if (ddx > 0) sx = Math.max(sx, Math.min(w - 2, ddx + 2)); else if (ddx < 0) sx = Math.min(sx, Math.max(2, w - 2 + ddx));
+                if (ddy > 0) sy = Math.max(sy, Math.min(h - 2, ddy + 2)); else if (ddy < 0) sy = Math.min(sy, Math.max(2, h - 2 + ddy));
+                final float startX = sx;
+                final float startY = sy;
+                final float endX = clamp(sx - ddx, 1, w - 1);
+                final float endY = clamp(sy - ddy, 1, h - 1);
+                final long downTime = SystemClock.uptimeMillis();
+                dispatchTouch(target, downTime, downTime, MotionEvent.ACTION_DOWN, startX, startY);
+                for (int i = 1; i <= SCROLL_STEPS; i++) {
+                    final float f = i / (float) SCROLL_STEPS;
+                    main.postDelayed(() -> {
+                        if (!isAttached(target)) return;
+                        dispatchTouch(target, downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE,
+                                startX + (endX - startX) * f, startY + (endY - startY) * f);
+                    }, i * SCROLL_STEP_MS);
+                }
+                long holdAt = SCROLL_STEPS * SCROLL_STEP_MS + 110;
+                main.postDelayed(() -> {
+                    if (!isAttached(target)) return;
+                    long t = SystemClock.uptimeMillis();
+                    dispatchTouch(target, downTime, t, MotionEvent.ACTION_MOVE, endX, endY);
+                    dispatchTouch(target, downTime, t + 8, MotionEvent.ACTION_UP, endX, endY);
+                }, holdAt);
+            } catch (Throwable t) {
+                Log.w(TAG, "No se pudo desplazar la web", t);
+            }
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void goBack(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            JSObject res = new JSObject();
+            boolean ok = false;
+            try {
+                if (viewer != null && viewer.canGoBack()) { viewer.goBack(); ok = true; }
+            } catch (Throwable ignored) {}
+            res.put("ok", ok);
+            call.resolve(res);
         });
     }
 
@@ -204,6 +296,44 @@ public class CleanWebViewPlugin extends Plugin {
 
     private float density() {
         return getContext().getResources().getDisplayMetrics().density;
+    }
+
+    /** Coordenadas CSS de la app → píxeles locales de la vista destino (visor o pantalla completa). */
+    private float[] toTarget(View target, double x, double y) {
+        float d = density();
+        int[] webScreen = new int[2];
+        int[] targetScreen = new int[2];
+        getBridge().getWebView().getLocationOnScreen(webScreen);
+        target.getLocationOnScreen(targetScreen);
+        return new float[]{
+                (float) (x * d) + webScreen[0] - targetScreen[0],
+                (float) (y * d) + webScreen[1] - targetScreen[1]};
+    }
+
+    private static float clamp(float v, float min, float max) {
+        return Math.max(min, Math.min(max, v));
+    }
+
+    private boolean isAttached(View v) {
+        return v != null && v.getParent() != null && (v == viewer || v == customView);
+    }
+
+    private static void dispatchTouch(View target, long downTime, long eventTime, int action, float x, float y) {
+        MotionEvent ev = MotionEvent.obtain(downTime, eventTime, action, x, y, 0);
+        ev.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        try { target.dispatchTouchEvent(ev); } catch (Throwable ignored) {}
+        ev.recycle();
+    }
+
+    /** true si hace poco hubo un toque del usuario (los saltos de dominio y ventanas los provoca él). */
+    private boolean recentUserTap() {
+        return lastTapAt > 0 && SystemClock.uptimeMillis() - lastTapAt < USER_NAV_WINDOW_MS;
+    }
+
+    private void allowSite(String host) {
+        if (host == null || host.isEmpty()) return;
+        allowedSites.add(baseDomain(host.toLowerCase(Locale.ROOT)));
+        lastUserNavAt = SystemClock.uptimeMillis();
     }
 
     private ViewGroup contentRoot() {
@@ -288,11 +418,19 @@ public class CleanWebViewPlugin extends Plugin {
         viewer = wv;
         layoutContainer();
 
-        // Puntero para el mando (oculto hasta que se mueve)
+        // Puntero para el mando (oculto hasta que se mueve). En modo desplazamiento cambia a azul.
+        int stroke = (int) Math.max(2, 2.5f * density());
         GradientDrawable ring = new GradientDrawable();
         ring.setShape(GradientDrawable.OVAL);
         ring.setColor(0x55FFFFFF);
-        ring.setStroke((int) Math.max(2, 2.5f * density()), Color.WHITE);
+        ring.setStroke(stroke, Color.WHITE);
+        GradientDrawable ringS = new GradientDrawable();
+        ringS.setShape(GradientDrawable.RECTANGLE);
+        ringS.setCornerRadius(6f * density());
+        ringS.setColor(0x6638BDF8);
+        ringS.setStroke(stroke, 0xFF38BDF8);
+        ringPointer = ring;
+        ringScroll = ringS;
         View c = new View(getActivity());
         c.setBackground(ring);
         c.setFocusable(false);
@@ -368,9 +506,27 @@ public class CleanWebViewPlugin extends Plugin {
             String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
             if (!scheme.equals("http") && !scheme.equals("https")) return true; // intent://, market://...
             if (isAdUrl(uri)) return true;
-            // En la página principal no se permite saltar a otro sitio (redirecciones publicitarias)
-            if (request.isForMainFrame()) return !isSameSite(uri.getHost());
-            return false;
+            if (!request.isForMainFrame()) return false;
+            if (isSameSite(uri.getHost())) return false;
+            // Otro sitio: solo si lo ha pedido el usuario (botón "Ver partido", reproductor externo…)
+            // o es la redirección inmediata de un salto que sí pidió. El resto (publicidad) se bloquea.
+            boolean byUser = request.hasGesture() || recentUserTap();
+            boolean followUp = request.isRedirect() && lastUserNavAt > 0
+                    && SystemClock.uptimeMillis() - lastUserNavAt < REDIRECT_WINDOW_MS;
+            if (byUser || followUp) {
+                allowSite(uri.getHost());
+                return false;
+            }
+            Log.i(TAG, "Salto a otro sitio bloqueado (sin pulsación): " + uri);
+            return true;
+        }
+
+        @Override
+        public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+            JSObject ev = new JSObject();
+            ev.put("url", url);
+            ev.put("canGoBack", view.canGoBack());
+            notifyListeners("navigated", ev);
         }
 
         @Override
@@ -392,7 +548,49 @@ public class CleanWebViewPlugin extends Plugin {
 
         @Override
         public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
-            return false; // sin ventanas emergentes
+            // Ventanas emergentes automáticas: bloqueadas. Si la pide el usuario (p. ej. el botón que abre el
+            // reproductor en otra web), se captura su dirección y se abre en este mismo visor.
+            if (!(isUserGesture || recentUserTap()) || viewer == null) return false;
+            try {
+                final WebView catcher = new WebView(getActivity());
+                final boolean[] done = {false};
+                catcher.setWebViewClient(new WebViewClient() {
+                    private void take(WebView v, String u) {
+                        if (done[0]) return;
+                        if (u == null || u.isEmpty() || u.startsWith("about:")) return;
+                        done[0] = true;
+                        Uri uri = Uri.parse(u);
+                        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+                        if ((scheme.equals("http") || scheme.equals("https")) && !isAdUrl(uri) && viewer != null) {
+                            allowSite(uri.getHost());
+                            viewer.loadUrl(u);
+                        } else {
+                            Log.i(TAG, "Ventana nueva descartada: " + u);
+                        }
+                        main.post(() -> { try { v.stopLoading(); v.destroy(); } catch (Throwable ignored) {} });
+                    }
+
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                        take(v, req.getUrl().toString());
+                        return true;
+                    }
+
+                    @Override
+                    public void onPageStarted(WebView v, String u, Bitmap favicon) {
+                        take(v, u);
+                    }
+                });
+                // Si la ventana no llega a navegar, se libera igualmente
+                main.postDelayed(() -> { if (!done[0]) { done[0] = true; try { catcher.destroy(); } catch (Throwable ignored) {} } }, 8000);
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(catcher);
+                resultMsg.sendToTarget();
+                return true;
+            } catch (Throwable t) {
+                Log.w(TAG, "No se pudo abrir la ventana pedida", t);
+                return false;
+            }
         }
 
         @Override
@@ -456,8 +654,10 @@ public class CleanWebViewPlugin extends Plugin {
     }
 
     private boolean isSameSite(String host) {
-        if (host == null || pageHost.isEmpty()) return false;
+        if (host == null) return false;
+        if (pageHost.isEmpty()) return allowedSites.contains(baseDomain(host.toLowerCase(Locale.ROOT)));
         String h = host.toLowerCase(Locale.ROOT);
+        if (allowedSites.contains(baseDomain(h))) return true;
         return h.equals(pageHost) || baseDomain(h).equals(baseDomain(pageHost));
     }
 
