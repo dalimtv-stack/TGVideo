@@ -491,3 +491,17 @@ body.exoplayer-active .live-player { background: transparent; }
 @media (max-width: 640px) {
   .sports-url-sources-overlay .sports-links-config-item { flex-direction: column; align-items: stretch; }
 }
+
+/* ---- Agenda: aviso de actualización en segundo plano ---- */
+.sports-refresh { margin: -.6rem 0 1rem; padding: .45rem .8rem; border-radius: 10px; font-size: .85rem; color: var(--theme-text-muted, #bbb); background: rgba(255,255,255,0.05); }
+
+/* ---- Fuentes Guía TV ---- */
+.sports-guide-offset-ctl { display: inline-flex; align-items: center; gap: .35rem; }
+.sports-guide-offset { min-width: 8.5rem; text-align: center; font-size: .85rem; }
+.sports-guide-test { font-size: .78rem; color: var(--theme-text-muted, #ccc); white-space: normal; }
+.sports-links-config-item.is-disabled .sports-links-config-name { opacity: .5; text-decoration: line-through; }
+.sports-guide-sources-overlay .sports-config-actions { flex-wrap: wrap; }
+@media (max-width: 720px) {
+  .sports-guide-sources-overlay .sports-links-config-item { flex-direction: column; align-items: stretch; }
+  .sports-guide-sources-overlay .sports-links-config-btns { flex-wrap: wrap; }
+}
