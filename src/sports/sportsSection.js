@@ -1,7 +1,8 @@
 // src/sports/sportsSection.js
 // Inserta la sección "Eventos" (con su botón de configuración) al principio de la pestaña Deportes.
 import { showEventsView } from './eventsView.js';
-import { openEventsConfigModal } from './eventsConfigModal.js';
+import { openTelegramSourcesModal } from './eventsConfigModal.js';
+import { openUrlSourcesModal } from './urlSourcesModal.js';
 import { loadEventSources, loadEventLinks, clearEventsStorageChannel, EVENTS_STORAGE_CHANNEL_TITLE } from './eventsSources.js';
 import { openCustomLink, linkHost, linkIcon } from './customLinks.js';
 
@@ -46,7 +47,8 @@ export async function mountSportsSection({ tg, sync, profile, showHome, hasItems
         </span>
         <span class="sports-events-banner-go">➔</span>
       </button>
-      <button type="button" class="sports-config-btn" data-focusable id="sports-open-config" title="Configurar Fuentes de Eventos">⚙️ Fuentes</button>
+      <button type="button" class="sports-config-btn" data-focusable id="sports-open-config" title="Canales, grupos y temas de Telegram de donde se leen los eventos">📡 Fuentes Telegram</button>
+      <button type="button" class="sports-config-btn" data-focusable id="sports-open-urls" title="Webs, directos y listas JSON/M3U que salen como tarjetas">🔗 Fuentes URL</button>
       <button type="button" class="sports-config-btn sports-clear-btn" data-focusable id="sports-clear-storage" title="Borrar todos los mensajes de ${EVENTS_STORAGE_CHANNEL_TITLE}">🗑️ Borrar mensajes canal eventos</button>
     </div>
     ${hasItems ? '' : '<p class="sports-section-hint">Aún no tienes vídeos de deportes en tus canales.</p>'}`;
@@ -57,13 +59,13 @@ export async function mountSportsSection({ tg, sync, profile, showHome, hasItems
     tg, sync, profile, showHome,
     rerender: () => showHome(tg, sync, profile, { fast: true, selectedSection: 'deportes' }),
   };
-  section.querySelector('#sports-open-config').onclick = () => openEventsConfigModal({
+  section.querySelector('#sports-open-config').onclick = () => openTelegramSourcesModal({
     tg,
-    onSaved: async () => {
-      // Repinta las tarjetas de URLs (por si se han añadido o quitado) y abre la agenda
-      paintLinksRow(section, await loadEventLinks().catch(() => []), linkCtx);
-      showEventsView({ tg, sync, profile, showHome, force: true });
-    },
+    onSaved: () => showEventsView({ tg, sync, profile, showHome, force: true }),
+  });
+  // URLs: se repintan las tarjetas aquí mismo (añadidas, editadas, quitadas o reordenadas)
+  section.querySelector('#sports-open-urls').onclick = () => openUrlSourcesModal({
+    onSaved: async (links) => paintLinksRow(section, links || await loadEventLinks().catch(() => []), linkCtx),
   });
 
   const clearBtn = section.querySelector('#sports-clear-storage');

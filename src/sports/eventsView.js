@@ -12,7 +12,8 @@ import {
   addManualEventToStorage,
   EVENTS_STORAGE_CHANNEL_TITLE,
 } from './eventsSources.js';
-import { openEventsConfigModal } from './eventsConfigModal.js';
+import { openTelegramSourcesModal } from './eventsConfigModal.js';
+import { openUrlSourcesModal } from './urlSourcesModal.js';
 import { playLiveUrl } from './livePlayer.js';
 import { extractVideoFromWeb } from './webExtractor.js';
 
@@ -207,7 +208,8 @@ export async function showEventsView({ tg, sync, profile, showHome, force = fals
         </div>
         <button class="btn-icon" data-focusable id="sports-add" title="Añadir evento manual" aria-label="Añadir evento manual">➕</button>
         <button class="btn-icon" data-focusable id="sports-reload" title="Actualizar" aria-label="Actualizar">↻</button>
-        <button class="btn-icon" data-focusable id="sports-config" title="Configurar Fuentes" aria-label="Configurar Fuentes">⚙</button>
+        <button class="btn-icon" data-focusable id="sports-config" title="Fuentes Telegram" aria-label="Fuentes Telegram">📡</button>
+        <button class="btn-icon" data-focusable id="sports-config-urls" title="Fuentes URL" aria-label="Fuentes URL">🔗</button>
       </header>
       <main class="sports-events-main" id="sports-events-main"></main>
     </div>`;
@@ -217,7 +219,8 @@ export async function showEventsView({ tg, sync, profile, showHome, force = fals
   app.querySelector('#sports-back').onclick = goBack;
   app.querySelector('#sports-reload').onclick = () => rerender({ force: true });
   app.querySelector('#sports-add').onclick = () => openAddManualEventModal({ tg, onSaved: () => rerender({ force: true }) });
-  app.querySelector('#sports-config').onclick = () => openEventsConfigModal({ tg, onSaved: () => rerender({ force: true }) });
+  app.querySelector('#sports-config').onclick = () => openTelegramSourcesModal({ tg, onSaved: () => rerender({ force: true }) });
+  app.querySelector('#sports-config-urls').onclick = () => openUrlSourcesModal({ onSaved: () => rerender({ force: true }) });
 
   let data = cached;
   if (force || !cached) {
@@ -256,11 +259,13 @@ function renderList(main, data, ctx) {
         <p>No se han encontrado eventos para hoy en <code>${esc(EVENTS_STORAGE_CHANNEL_TITLE)}</code> ni en las fuentes configuradas.</p>
         <div style="display:flex;gap:1rem;justify-content:center;margin-top:1.2rem;flex-wrap:wrap">
           <button type="button" class="btn-primary" data-focusable id="sports-empty-add">➕ Añadir evento manual</button>
-          <button type="button" class="btn-secondary" data-focusable id="sports-empty-config">⚙️ Configurar Fuentes</button>
+          <button type="button" class="btn-secondary" data-focusable id="sports-empty-config">📡 Fuentes Telegram</button>
+          <button type="button" class="btn-secondary" data-focusable id="sports-empty-urls">🔗 Fuentes URL</button>
         </div>
       </div>`;
     main.querySelector('#sports-empty-add').onclick = () => openAddManualEventModal({ tg: ctx.tg, onSaved: () => ctx.rerender({ force: true }) });
-    main.querySelector('#sports-empty-config').onclick = () => openEventsConfigModal({ tg: ctx.tg, onSaved: () => ctx.rerender({ force: true }) });
+    main.querySelector('#sports-empty-config').onclick = () => openTelegramSourcesModal({ tg: ctx.tg, onSaved: () => ctx.rerender({ force: true }) });
+    main.querySelector('#sports-empty-urls').onclick = () => openUrlSourcesModal({ onSaved: () => ctx.rerender({ force: true }) });
     setTimeout(() => main.querySelector('#sports-empty-add')?.focus(), 60);
     return;
   }

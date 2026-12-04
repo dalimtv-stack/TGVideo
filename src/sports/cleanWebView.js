@@ -21,15 +21,19 @@ export function isCleanViewerAvailable() {
 
 /**
  * Abre la web en el visor nativo.
- * @param {{url: string, top: number, mode: 'player'|'original', onLoaded?: Function}} opts
- * @returns {Promise<Function>} función para quitar el listener de carga
+ * @param {{url: string, top: number, mode: 'player'|'original', onLoaded?: Function, onNavigated?: Function}} opts
+ *   onNavigated({ url, canGoBack }) se llama al cambiar de página dentro del visor (APK nueva).
+ * @returns {Promise<Function>} función para quitar los listeners
  */
-export async function openCleanViewer({ url, top = 0, mode = 'player', onLoaded } = {}) {
+export async function openCleanViewer({ url, top = 0, mode = 'player', onLoaded, onNavigated } = {}) {
   const plugin = getPlugin();
   if (!plugin) throw new Error('Visor limpio no disponible');
-  let handle = null;
+  const handles = [];
   if (onLoaded && plugin.addListener) {
-    try { handle = await plugin.addListener('loaded', (ev) => onLoaded(ev)); } catch (_) {}
+    try { handles.push(await plugin.addListener('loaded', (ev) => onLoaded(ev))); } catch (_) {}
+  }
+  if (onNavigated && plugin.addListener) {
+    try { handles.push(await plugin.addListener('navigated', (ev) => onNavigated(ev || {}))); } catch (_) {}
   }
   const z = getZoom();
   await plugin.open({
@@ -40,7 +44,7 @@ export async function openCleanViewer({ url, top = 0, mode = 'player', onLoaded 
     // En "Solo reproductor" no se cargan imágenes de la web (banners, carteles de apuestas…)
     blockImages: mode === 'player',
   });
-  return () => { try { handle?.remove?.(); } catch (_) {} };
+  return () => { for (const h of handles.splice(0)) { try { h?.remove?.(); } catch (_) {} } };
 }
 
 export function setCleanViewerTop(top) {
@@ -48,9 +52,21 @@ export function setCleanViewerTop(top) {
   getPlugin()?.setBounds?.({ top: Math.max(0, Math.round(top * z)) })?.catch?.(() => {});
 }
 
-export function setCleanViewerCursor(x, y, visible = true) {
+/** Puntero dibujado encima del visor. scroll = true lo muestra en modo desplazamiento (azul, cuadrado). */
+export function setCleanViewerCursor(x, y, visible = true, scroll = false) {
   const z = getZoom();
-  getPlugin()?.setCursor?.({ x: Math.round(x * z), y: Math.round(y * z), visible })?.catch?.(() => {});
+  getPlugin()?.setCursor?.({ x: Math.round(x * z), y: Math.round(y * z), visible, scroll })?.catch?.(() => {});
+}
+
+/** Desplaza la web arrastrando desde el puntero (dy > 0 baja la página). Requiere la APK nueva. */
+export function scrollCleanViewer(x, y, dx, dy) {
+  const z = getZoom();
+  getPlugin()?.scroll?.({ x: Math.round(x * z), y: Math.round(y * z), dx: Math.round(dx * z), dy: Math.round(dy * z) })?.catch?.(() => {});
+}
+
+/** Página anterior dentro del visor. Devuelve true si había a dónde volver. */
+export async function goBackCleanViewer() {
+  try { return Boolean((await getPlugin()?.goBack?.())?.ok); } catch (_) { return false; }
 }
 
 export function tapCleanViewer(x, y) {

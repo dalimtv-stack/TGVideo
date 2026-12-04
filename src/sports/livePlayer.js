@@ -11,7 +11,8 @@ import { isSnifferAvailable, resolveStream, cancelSniffer } from './streamSniffe
 import { prepareCleanPage, findPlayerEmbedUrl } from './adShield.js';
 import { fetchPageHtml } from './webExtractor.js';
 import { checkFrameable } from './frameCheck.js';
-import { isCleanViewerAvailable, openCleanViewer, closeCleanViewer, setCleanViewerTop, setCleanViewerCursor, tapCleanViewer } from './cleanWebView.js';
+import { isCleanViewerAvailable, openCleanViewer, closeCleanViewer, setCleanViewerTop, tapCleanViewer, goBackCleanViewer } from './cleanWebView.js';
+import { createRemoteCursor } from './remoteCursor.js';
 
 function esc(str) {
   return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -175,7 +176,6 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
   // APK: visor nativo limpio (limpia la web por dentro, iframes incluidos). Requiere la APK nueva.
   const useNativeViewer = isIframe && !isTrustedEmbed(url) && isCleanViewerAvailable();
   let nativeViewerActive = false;
-  let nativeCursorShown = false;
 
   // Bloqueo estricto de ventanas emergentes / popups en el contexto de la aplicación
   if (isIframe && typeof window !== 'undefined') {
@@ -202,9 +202,6 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
            <div class="virtual-cursor" id="virtual-cursor">
              <div class="virtual-cursor-ring"></div>
              <div class="virtual-cursor-dot"></div>
-           </div>
-           <div class="virtual-cursor-hint" id="virtual-cursor-hint">
-             Mueve el puntero con el mando y pulsa OK para interactuar (Play / Pantalla completa)
            </div>`
         : (useExo ? '' : '<video class="live-player-video" id="live-video" playsinline autoplay></video>')
       }
@@ -307,138 +304,56 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
     showOsd();
   };
 
-  // Navegación con mando a distancia (D-Pad)
+  // Navegación con mando a distancia (D-Pad): puntero, OK corto = pulsar, OK mantenido = desplazar
+  let cursor = null;
   if (isIframe) {
-    const cursorEl = mount.querySelector('#virtual-cursor');
-    const hintEl = mount.querySelector('#virtual-cursor-hint');
     const backBtn = mount.querySelector('#pl-btn-back');
-
-    // El puntero se mueve en píxeles CSS de la propia capa del reproductor (position: fixed; inset: 0).
-    // En Android TV la app aplica zoom al <html> (p. ej. 0,667 en Fire TV): window.innerWidth es la
-    // pantalla real, pero dentro de la página zoomeada cada píxel CSS ocupa menos. Antes el puntero se
-    // limitaba a innerWidth × innerHeight en unidades de la página y solo llegaba a la esquina superior
-    // izquierda (un rectángulo menor que la pantalla). Ahora el área es el tamaño real de la capa.
-    const playerEl = mount.querySelector('.live-player');
-    const zoomNow = () => parseFloat(document.documentElement.style.zoom) || 1;
-    const areaW = () => playerEl?.clientWidth || Math.round(window.innerWidth / zoomNow());
-    const areaH = () => playerEl?.clientHeight || Math.round(window.innerHeight / zoomNow());
-    // Convierte el puntero a coordenadas de pantalla (las de getBoundingClientRect/elementFromPoint),
-    // proporcionalmente al rectángulo de la capa: funciona igual con el zoom antiguo y el estándar de Chromium.
-    const toViewport = () => {
-      const pr = playerEl?.getBoundingClientRect?.();
-      if (!pr || !pr.width || !pr.height) return { x: cursorX, y: cursorY };
-      return { x: pr.left + (cursorX / areaW()) * pr.width, y: pr.top + (cursorY / areaH()) * pr.height };
-    };
-    const cursorOver = (el, pad = 20) => {
-      if (!el) return false;
-      const r = el.getBoundingClientRect();
-      const v = toViewport();
-      return v.x >= r.left - pad && v.x <= r.right + pad && v.y >= r.top - pad && v.y <= r.bottom + pad;
-    };
-
-    let cursorX = Math.round(areaW() / 2);
-    let cursorY = Math.round(areaH() / 2);
-    let speed = 28;
-    let lastMoveTime = 0;
-
-    const updateCursor = () => {
-      if (cursorEl) {
-        if (nativeViewerActive) {
-          cursorEl.style.display = 'none';
-        } else {
-          cursorEl.style.display = '';
-          cursorEl.style.transform = `translate3d(${cursorX}px, ${cursorY}px, 0)`;
+    cursor = createRemoteCursor({
+      playerEl: mount.querySelector('.live-player'),
+      cursorEl: mount.querySelector('#virtual-cursor'),
+      toastHost: mount.querySelector('.live-player-top'),
+      isNativeActive: () => nativeViewerActive,
+      onActivity: () => showOsd(),
+      onClick: ({ x, y }) => {
+        // 1. Botones de la barra superior (VOLVER, página anterior, modo)
+        if (cursor.over(backBtn)) { close(); return; }
+        const webBackEl = mount.querySelector('#pl-btn-webback');
+        if (webBackEl && webBackEl.style.display !== 'none' && cursor.over(webBackEl)) { webBackEl.click(); return; }
+        const cleanBtnEl = mount.querySelector('#pl-btn-clean');
+        if (cursor.over(cleanBtnEl)) { cleanBtnEl.click(); return; }
+        // 2. Visor nativo limpio (APK): toque táctil real, llega también a iframes de otros dominios
+        if (nativeViewerActive) { tapCleanViewer(x, y); return; }
+        // 3. APK con iframe: simular toque físico en pantalla (Play / Pantalla completa)
+        if (isNativeAndroid() && ExoPlayerPlugin?.simulateClick) {
+          ExoPlayerPlugin.simulateClick({
+            normalizedX: x / cursor.areaW(),
+            normalizedY: y / cursor.areaH(),
+            x,
+            y,
+          }).catch?.(() => {});
         }
-      }
-      // El visor nativo tapa el puntero de la web: se dibuja también encima del visor
-      if (nativeViewerActive && nativeCursorShown) setCleanViewerCursor(cursorX, cursorY, true);
-    };
-    updateCursor();
-
-    // Auto-ocultar sugerencia a los 6 segundos
-    setTimeout(() => {
-      hintEl?.classList.add('is-faded');
-      setTimeout(() => hintEl?.remove(), 600);
-    }, 6000);
-
-    const moveCursor = (dx, dy) => {
-      const now = Date.now();
-      if (now - lastMoveTime < 140) {
-        speed = Math.min(speed + 3, 52);
-      } else {
-        speed = 28;
-      }
-      lastMoveTime = now;
-
-      // Velocidad igual a la vista con cualquier zoom; límites = bordes reales de la pantalla
-      const step = speed / zoomNow();
-      cursorX = Math.max(4, Math.min(areaW() - 4, cursorX + dx * step));
-      cursorY = Math.max(4, Math.min(areaH() - 4, cursorY + dy * step));
-      nativeCursorShown = true;
-      updateCursor();
-      showOsd();
-    };
-
-    const clickAtCursor = () => {
-      if (cursorEl) {
-        cursorEl.classList.add('is-clicking');
-        setTimeout(() => cursorEl.classList.remove('is-clicking'), 180);
-      }
-
-      // 1. Si el puntero está sobre el botón VOLVER, cerrar
-      if (cursorOver(backBtn)) {
-        close();
-        return;
-      }
-
-      // 1a. Botón "Página anterior" de la web
-      const webBackEl = mount.querySelector('#pl-btn-webback');
-      if (webBackEl && webBackEl.style.display !== 'none' && cursorOver(webBackEl)) {
-        webBackEl.click();
-        return;
-      }
-
-      // 1b. Botón de web limpia / original
-      const cleanBtnEl = mount.querySelector('#pl-btn-clean');
-      if (cursorOver(cleanBtnEl)) {
-        cleanBtnEl.click();
-        return;
-      }
-
-      // 2a. Visor nativo limpio (APK): el toque va directamente a la web del visor
-      if (nativeViewerActive) {
-        tapCleanViewer(cursorX, cursorY);
-        return;
-      }
-
-      // 2. APK nativo Android TV: simular toque físico en pantalla para pulsar Play / Pantalla completa
-      if (isNativeAndroid() && ExoPlayerPlugin?.simulateClick) {
-        ExoPlayerPlugin.simulateClick({
-          normalizedX: cursorX / areaW(),
-          normalizedY: cursorY / areaH(),
-          x: cursorX,
-          y: cursorY,
-        }).catch?.(() => {});
-      }
-
-      // 3. Fallback web / DOM
-      try {
-        const v = toViewport();
-        const el = document.elementFromPoint(v.x, v.y);
-        if (el && el !== cursorEl && !cursorEl.contains(el)) {
-          el.click?.();
-        }
-      } catch (_) {}
-    };
+        // 4. Fallback web / DOM
+        try {
+          const v = cursor.viewport();
+          const cursorEl = mount.querySelector('#virtual-cursor');
+          const el = document.elementFromPoint(v.x, v.y);
+          if (el && el !== cursorEl && !cursorEl?.contains(el)) el.click?.();
+        } catch (_) {}
+      },
+    });
+    cleanupExtras.push(() => cursor?.destroy());
 
     registerPlayerController({
       close,
-      onLeft: () => moveCursor(-1, 0),
-      onRight: () => moveCursor(1, 0),
-      onUp: () => moveCursor(0, -1),
-      onDown: () => moveCursor(0, 1),
-      onSelect: () => clickAtCursor(),
-      onPlayPause: () => clickAtCursor(),
+      onLeft: () => cursor.move(-1, 0),
+      onRight: () => cursor.move(1, 0),
+      onUp: () => cursor.move(0, -1),
+      onDown: () => cursor.move(0, 1),
+      onSelect: () => cursor.click(),
+      // OK mantenido → modo desplazamiento (dpad.js manda keydown y keyup de OK)
+      onSelectDown: (e) => cursor.selectDown(e),
+      onSelectUp: () => cursor.selectUp(),
+      onPlayPause: () => cursor.click(),
       onMenu: () => mount.querySelector('#pl-btn-clean')?.click(),
     });
   } else {
@@ -513,6 +428,14 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
       let removeLoaded = null;
       cleanupExtras.push(() => { try { removeLoaded?.(); } catch (_) {} });
       if (viewport) viewport.style.visibility = 'hidden';
+      const nativeBackBtn = mount.querySelector('#pl-btn-webback');
+      if (nativeBackBtn) {
+        nativeBackBtn.onclick = async (e) => {
+          e?.preventDefault?.();
+          const ok = await goBackCleanViewer();
+          if (!ok) nativeBackBtn.style.display = 'none';
+        };
+      }
 
       const openNative = async (mode) => {
         apkMode = mode;
@@ -528,10 +451,13 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
             top,
             mode,
             onLoaded: () => { isPlaying = true; markStarted(); },
+            // "Página anterior" del propio visor (p. ej. tras pulsar el botón que abre el reproductor externo)
+            onNavigated: (ev) => { if (nativeBackBtn) nativeBackBtn.style.display = ev?.canGoBack ? '' : 'none'; },
           });
           if (closed) { await closeCleanViewer(); return false; }
           nativeViewerActive = true;
-          if (nativeCursorShown) { const z = parseFloat(document.documentElement.style.zoom) || 1; setCleanViewerCursor(window.innerWidth / z / 2, window.innerHeight / z / 2, true); }
+          if (nativeBackBtn) nativeBackBtn.style.display = 'none';
+          cursor?.center();
           return true;
         } catch (err) {
           console.warn('[livePlayer] Visor limpio no disponible, se usa el iframe:', err);

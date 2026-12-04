@@ -1,12 +1,10 @@
 // src/sports/eventsConfigModal.js
-// Modal para elegir de qué canales, grupos o temas de Telegram se leen los Eventos del día.
+// "Fuentes Telegram": modal para elegir de qué canales, grupos o temas de Telegram se leen los Eventos del día.
 // Los eventos se sincronizan hacia el canal central "Eventos::Deportes::tgstorage".
+// Las URLs personalizadas tienen su propio modal ("Fuentes URL", ver urlSourcesModal.js); al guardar aquí
+// se conservan tal cual.
 import { Api } from 'telegram';
-import {
-  loadEventSources, saveEventSources, loadEventLinks, normalizeLinks, normalizeLinkUrl,
-  sourceKey, EVENTS_STORAGE_CHANNEL_TITLE,
-} from './eventsSources.js';
-import { linkHost } from './customLinks.js';
+import { loadEventSources, saveEventSources, sourceKey, EVENTS_STORAGE_CHANNEL_TITLE } from './eventsSources.js';
 
 function esc(str) {
   return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -53,33 +51,21 @@ async function listDialogs(client) {
   return out.sort((a, b) => a.title.localeCompare(b.title, 'es'));
 }
 
-/** Abre el modal de configuración. Llama a onSaved(lista) al guardar. */
-export async function openEventsConfigModal({ tg, onSaved, onClosed } = {}) {
+/** Abre "Fuentes Telegram". Llama a onSaved(lista) al guardar. */
+export async function openTelegramSourcesModal({ tg, onSaved, onClosed } = {}) {
   const client = tg?.getClient?.() || tg?.client;
   const prevFocus = document.activeElement;
   const selected = new Map((await loadEventSources()).map(s => [sourceKey(s), s]));
-  let links = await loadEventLinks().catch(() => []);
 
   const overlay = document.createElement('div');
   overlay.className = 'admin-modal-overlay sports-config-overlay';
   overlay.innerHTML = `
-    <div class="admin-modal-card sports-config-card" role="dialog" aria-label="Configurar Eventos">
-      <h2 class="sports-config-title">⚙️ Fuentes de Eventos</h2>
+    <div class="admin-modal-card sports-config-card" role="dialog" aria-label="Fuentes Telegram">
+      <h2 class="sports-config-title">📡 Fuentes Telegram</h2>
       <div class="sports-config-storage-box">
         <span class="sports-config-storage-tag">📁 Canal central</span>
         <strong>${esc(EVENTS_STORAGE_CHANNEL_TITLE)}</strong>
         <p>Los eventos de las fuentes seleccionadas se copian automáticamente aquí sin duplicarse. Cualquier evento manual que añadas en este canal también se mostrará en la agenda.</p>
-      </div>
-      <div class="sports-links-config">
-        <h3 class="sports-links-config-title">🔗 URLs personalizadas</h3>
-        <p class="sports-config-help">Cada URL aparece como una tarjeta en Deportes, en todas las skins y dispositivos. Puede ser una web, un directo (.m3u8/.mp4) o una lista de canales/eventos en JSON o M3U.</p>
-        <div class="sports-links-config-form">
-          <input type="text" class="sports-config-filter sports-links-name" id="sports-link-name" data-focusable maxlength="80" placeholder="Nombre (opcional)" />
-          <input type="url" class="sports-config-filter sports-links-url" id="sports-link-url" data-focusable inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="https://… (web, directo, lista .json o .m3u)" />
-          <button type="button" class="btn-primary sports-links-add" id="sports-link-add" data-focusable>➕ Añadir</button>
-        </div>
-        <p class="sports-links-config-error" id="sports-link-error" hidden></p>
-        <div class="sports-links-config-list" id="sports-link-list"></div>
       </div>
       <h3 class="sports-links-config-title">📡 Canales y grupos de Telegram</h3>
       <input type="text" class="sports-config-filter" id="sports-config-filter" data-focusable placeholder="🔍 Filtrar fuentes por nombre…" />
@@ -105,61 +91,9 @@ export async function openEventsConfigModal({ tg, onSaved, onClosed } = {}) {
     try { prevFocus?.focus?.(); } catch (_) {}
   };
   overlay.querySelector('#modal-cancel-btn').onclick = close;
-  // ---- URLs personalizadas ----
-  const linkListEl = overlay.querySelector('#sports-link-list');
-  const linkNameEl = overlay.querySelector('#sports-link-name');
-  const linkUrlEl = overlay.querySelector('#sports-link-url');
-  const linkErrEl = overlay.querySelector('#sports-link-error');
-  const showLinkError = (msg) => { linkErrEl.textContent = msg || ''; linkErrEl.hidden = !msg; };
-  const renderLinks = () => {
-    if (!links.length) {
-      linkListEl.innerHTML = '<p class="sports-config-muted">Aún no has añadido ninguna URL.</p>';
-      return;
-    }
-    linkListEl.innerHTML = links.map((l, i) => `
-      <div class="sports-links-config-item">
-        <span class="sports-links-config-info">
-          <span class="sports-links-config-name">${esc(l.title)}</span>
-          <span class="sports-links-config-url">${esc(l.url)}</span>
-        </span>
-        <button type="button" class="btn-secondary sports-links-del" data-focusable data-link-idx="${i}" aria-label="Quitar ${esc(l.title)}">🗑️ Quitar</button>
-      </div>`).join('');
-    linkListEl.querySelectorAll('.sports-links-del').forEach(btn => {
-      btn.onclick = () => {
-        const i = Number(btn.dataset.linkIdx);
-        links = links.filter((_, j) => j !== i);
-        renderLinks();
-        (linkListEl.querySelector(`[data-link-idx="${Math.min(i, links.length - 1)}"]`) || linkUrlEl).focus();
-      };
-    });
-  };
-  const addLink = () => {
-    const url = normalizeLinkUrl(linkUrlEl.value);
-    if (!url) { showLinkError('Escribe una URL válida (por ejemplo https://web.com/directo).'); linkUrlEl.focus(); return; }
-    if (links.some(l => l.url === url)) { showLinkError('Esa URL ya está en la lista.'); linkUrlEl.focus(); return; }
-    showLinkError('');
-    links = normalizeLinks([...links, {
-      id: `lnk_${Date.now().toString(36)}`,
-      title: (linkNameEl.value || '').trim() || linkHost(url),
-      url,
-      added_at: Date.now(),
-    }]);
-    linkNameEl.value = '';
-    linkUrlEl.value = '';
-    renderLinks();
-    linkNameEl.focus();
-  };
-  overlay.querySelector('#sports-link-add').onclick = addLink;
-  linkUrlEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addLink(); } });
-  renderLinks();
-
   overlay.querySelector('#sports-config-save').onclick = async () => {
-    // Una URL escrita pero sin pulsar "Añadir" también se guarda
-    if ((linkUrlEl.value || '').trim()) {
-      addLink();
-      if (!linkErrEl.hidden) return;
-    }
-    const saved = await saveEventSources([...selected.values()], links);
+    // Sin pasar URLs: saveEventSources conserva las URLs personalizadas guardadas
+    const saved = await saveEventSources([...selected.values()]);
     overlay.remove();
     onSaved?.(saved);
   };
@@ -227,3 +161,7 @@ export async function openEventsConfigModal({ tg, onSaved, onClosed } = {}) {
   render();
   setTimeout(() => (listEl.querySelector('.sports-config-item') || filterEl).focus(), 60);
 }
+
+/** Nombre anterior (compatibilidad con otros módulos). */
+export const openEventsConfigModal = openTelegramSourcesModal;
+export { openUrlSourcesModal } from './urlSourcesModal.js';
