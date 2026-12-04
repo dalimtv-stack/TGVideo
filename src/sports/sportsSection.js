@@ -3,6 +3,7 @@
 import { showEventsView } from './eventsView.js';
 import { openTelegramSourcesModal } from './eventsConfigModal.js';
 import { openUrlSourcesModal } from './urlSourcesModal.js';
+import { openGuideSourcesModal } from './guideSourcesModal.js';
 import { loadEventSources, loadEventLinks, clearEventsStorageChannel, EVENTS_STORAGE_CHANNEL_TITLE } from './eventsSources.js';
 import { openCustomLink, linkHost, linkIcon } from './customLinks.js';
 
@@ -49,6 +50,7 @@ export async function mountSportsSection({ tg, sync, profile, showHome, hasItems
       </button>
       <button type="button" class="sports-config-btn" data-focusable id="sports-open-config" title="Canales, grupos y temas de Telegram de donde se leen los eventos">📡 Fuentes Telegram</button>
       <button type="button" class="sports-config-btn" data-focusable id="sports-open-urls" title="Webs, directos y listas JSON/M3U que salen como tarjetas">🔗 Fuentes URL</button>
+      <button type="button" class="sports-config-btn" data-focusable id="sports-open-guides" title="Webs de programación deportiva de donde se leen los nombres y horas de los eventos">📺 Fuentes Guía TV</button>
       <button type="button" class="sports-config-btn sports-clear-btn" data-focusable id="sports-clear-storage" title="Borrar todos los mensajes de ${EVENTS_STORAGE_CHANNEL_TITLE}">🗑️ Borrar mensajes canal eventos</button>
     </div>
     ${hasItems ? '' : '<p class="sports-section-hint">Aún no tienes vídeos de deportes en tus canales.</p>'}`;
@@ -68,13 +70,17 @@ export async function mountSportsSection({ tg, sync, profile, showHome, hasItems
     onSaved: async (links) => paintLinksRow(section, links || await loadEventLinks().catch(() => []), linkCtx),
   });
 
+  section.querySelector('#sports-open-guides').onclick = () => openGuideSourcesModal({
+    onSaved: () => showEventsView({ tg, sync, profile, showHome, force: true }),
+  });
+
   const clearBtn = section.querySelector('#sports-clear-storage');
   clearBtn.onclick = async () => {
     if (clearBtn.disabled) return;
     const ok = window.confirm(
       `¿Borrar TODOS los mensajes de ${EVENTS_STORAGE_CHANNEL_TITLE}?\n\n` +
-      'Se eliminan las copias de las fuentes y también los eventos añadidos a mano. No se puede deshacer.\n' +
-      'En la próxima sincronización se volverán a copiar los eventos de hoy de tus fuentes.'
+      'Se eliminan los archivos de agenda, las copias antiguas de las fuentes y también los eventos añadidos a mano. No se puede deshacer.\n' +
+      'En la próxima sincronización se volverá a crear el archivo de agenda de hoy con tus fuentes.'
     );
     if (!ok) return;
     const label = clearBtn.textContent;

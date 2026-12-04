@@ -7,13 +7,15 @@ import { eventStatus, sortEventLinks } from './eventsParser.js';
 import {
   fetchTodayEvents,
   getCachedEvents,
-  loadEventSources,
+  loadPersistedEvents,
+  isEventsCacheFresh,
   getDateRangeLabel,
   addManualEventToStorage,
   EVENTS_STORAGE_CHANNEL_TITLE,
 } from './eventsSources.js';
 import { openTelegramSourcesModal } from './eventsConfigModal.js';
 import { openUrlSourcesModal } from './urlSourcesModal.js';
+import { openGuideSourcesModal } from './guideSourcesModal.js';
 import { playLiveUrl } from './livePlayer.js';
 import { extractVideoFromWeb } from './webExtractor.js';
 
@@ -195,8 +197,8 @@ export async function showEventsView({ tg, sync, profile, showHome, force = fals
   setBackHandler(goBack);
   window.scrollTo(0, 0);
 
-  const sources = await loadEventSources();
-  const cached = getCachedEvents();
+  // La agenda guardada del día se pinta al instante; las fuentes se leen después en segundo plano
+  const cached = await loadPersistedEvents().catch(() => null) || getCachedEvents();
 
   app.innerHTML = `
     <div class="screen sports-events-screen">
@@ -210,37 +212,75 @@ export async function showEventsView({ tg, sync, profile, showHome, force = fals
         <button class="btn-icon" data-focusable id="sports-reload" title="Actualizar" aria-label="Actualizar">↻</button>
         <button class="btn-icon" data-focusable id="sports-config" title="Fuentes Telegram" aria-label="Fuentes Telegram">📡</button>
         <button class="btn-icon" data-focusable id="sports-config-urls" title="Fuentes URL" aria-label="Fuentes URL">🔗</button>
+        <button class="btn-icon" data-focusable id="sports-config-guides" title="Fuentes Guía TV" aria-label="Fuentes Guía TV">📺</button>
       </header>
+      <div class="sports-refresh" id="sports-refresh" role="status" aria-live="polite" hidden></div>
       <main class="sports-events-main" id="sports-events-main"></main>
     </div>`;
 
   const main = app.querySelector('#sports-events-main');
+  const status = app.querySelector('#sports-refresh');
   const rerender = (opts = {}) => showEventsView({ tg, sync, profile, showHome, ...opts });
+  const ctx = { tg, sync, profile, showHome, rerender };
   app.querySelector('#sports-back').onclick = goBack;
   app.querySelector('#sports-reload').onclick = () => rerender({ force: true });
   app.querySelector('#sports-add').onclick = () => openAddManualEventModal({ tg, onSaved: () => rerender({ force: true }) });
   app.querySelector('#sports-config').onclick = () => openTelegramSourcesModal({ tg, onSaved: () => rerender({ force: true }) });
   app.querySelector('#sports-config-urls').onclick = () => openUrlSourcesModal({ onSaved: () => rerender({ force: true }) });
+  app.querySelector('#sports-config-guides').onclick = () => openGuideSourcesModal({ onSaved: () => rerender({ force: true }) });
 
-  let data = cached;
-  if (force || !cached) {
-    main.innerHTML = '<div class="sports-loading"><div class="loader"></div><p id="sports-loading-text">Sincronizando eventos con Eventos::Deportes::tgstorage…</p></div>';
-    try {
-      data = await fetchTodayEvents(tg, {
-        force,
-        onProgress: ({ index, total, name }) => {
-          const t = document.getElementById('sports-loading-text');
-          if (t) t.textContent = `Leyendo ${name} (${index}/${total})…`;
-        },
-      });
-    } catch (err) {
-      main.innerHTML = `<div class="sports-empty"><h2>No se pudieron leer los eventos</h2><p>${esc(err?.message || err)}</p></div>`;
-      return;
-    }
+  const setStatus = (text) => {
+    if (!status) return;
+    status.textContent = text || '';
+    status.hidden = !text;
+  };
+  let shownSignature = '';
+  const show = (data, { silent = false } = {}) => {
     if (!document.body.contains(main)) return;
-  }
+    const sig = eventsSignature(data);
+    if (silent && sig === shownSignature) return; // nada nuevo: no se repinta (no se pierde el foco)
+    shownSignature = sig;
+    renderList(main, data, { ...ctx, silent });
+  };
 
-  renderList(main, data, { tg, sync, profile, showHome, rerender, sourcesCount: sources.length });
+  if (cached) show(cached);
+  if (!force && isEventsCacheFresh(cached)) return;
+
+  if (!cached) {
+    main.innerHTML = '<div class="sports-loading"><div class="loader"></div><p id="sports-loading-text">Cargando la agenda de hoy…</p></div>';
+  }
+  setStatus(cached ? '⟳ Buscando eventos nuevos…' : '');
+  try {
+    const data = await fetchTodayEvents(tg, {
+      force: true,
+      onPartial: (partial) => {
+        // Archivo del día leído: se enseña ya, aunque las fuentes sigan cargando
+        if (!shownSignature && partial.events.length) show(partial);
+        setStatus('⟳ Buscando eventos nuevos en las fuentes…');
+      },
+      onProgress: ({ index, total, name }) => {
+        const t = document.getElementById('sports-loading-text');
+        if (t) t.textContent = `Leyendo ${name} (${index}/${total})…`;
+        else if (index > 0) setStatus(`⟳ Buscando eventos nuevos… (${index}/${total})`);
+      },
+    });
+    setStatus('');
+    show(data, { silent: shownSignature !== '' });
+  } catch (err) {
+    if (!document.body.contains(main)) return;
+    if (shownSignature) {
+      setStatus(`⚠️ No se pudo actualizar: ${err?.message || err}`);
+    } else {
+      setStatus('');
+      main.innerHTML = `<div class="sports-empty"><h2>No se pudieron leer los eventos</h2><p>${esc(err?.message || err)}</p></div>`;
+    }
+  }
+}
+
+/** Huella de lo que se ve, para no repintar si una actualización no trae nada nuevo. */
+function eventsSignature(data) {
+  const evs = data?.events || [];
+  return `${evs.length}|${evs.map(ev => `${ev.time}~${ev.title}~${ev.competition || ''}~${(ev.links || []).length}`).join('|')}|${(data?.errors || []).length}`;
 }
 
 function renderList(main, data, ctx) {
@@ -261,12 +301,14 @@ function renderList(main, data, ctx) {
           <button type="button" class="btn-primary" data-focusable id="sports-empty-add">➕ Añadir evento manual</button>
           <button type="button" class="btn-secondary" data-focusable id="sports-empty-config">📡 Fuentes Telegram</button>
           <button type="button" class="btn-secondary" data-focusable id="sports-empty-urls">🔗 Fuentes URL</button>
+          <button type="button" class="btn-secondary" data-focusable id="sports-empty-guides">📺 Fuentes Guía TV</button>
         </div>
       </div>`;
     main.querySelector('#sports-empty-add').onclick = () => openAddManualEventModal({ tg: ctx.tg, onSaved: () => ctx.rerender({ force: true }) });
     main.querySelector('#sports-empty-config').onclick = () => openTelegramSourcesModal({ tg: ctx.tg, onSaved: () => ctx.rerender({ force: true }) });
     main.querySelector('#sports-empty-urls').onclick = () => openUrlSourcesModal({ onSaved: () => ctx.rerender({ force: true }) });
-    setTimeout(() => main.querySelector('#sports-empty-add')?.focus(), 60);
+    main.querySelector('#sports-empty-guides').onclick = () => openGuideSourcesModal({ onSaved: () => ctx.rerender({ force: true }) });
+    if (!ctx.silent) setTimeout(() => main.querySelector('#sports-empty-add')?.focus(), 60);
     return;
   }
 
@@ -299,8 +341,14 @@ function renderList(main, data, ctx) {
     };
   });
 
+  // Al repintar por una actualización en segundo plano, el foco solo se mueve si estaba en la lista
+  const prevActive = document.activeElement;
+  const focusWasInList = !ctx.silent || !prevActive || prevActive === document.body || !document.body.contains(prevActive);
+  const prevKey = prevActive?.dataset?.key;
   setTimeout(() => {
-    const target = (lastFocusedKey && [...main.querySelectorAll('.sports-event-card')].find(c => c.dataset.key === lastFocusedKey))
+    if (!focusWasInList) return;
+    const key = prevKey || lastFocusedKey;
+    const target = (key && [...main.querySelectorAll('.sports-event-card')].find(c => c.dataset.key === key))
       || main.querySelector('.sports-event-card');
     target?.focus();
     target?.scrollIntoView({ block: 'nearest' });

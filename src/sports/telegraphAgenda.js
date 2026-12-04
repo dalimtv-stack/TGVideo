@@ -37,10 +37,22 @@ function normalizeTeam(name) {
   return new Set(tokens);
 }
 
+// Separa "A vs B", "A 🆚 B", "A v B" o, si no hay ninguno, "A - B" (formato de las guías de TV).
+function splitTeams(title) {
+  const t = String(title || '');
+  let parts = t.split(/🆚|\bvs\.?\b|\bv\.?s\.?\b/i);
+  if (parts.length < 2) parts = t.split(/\s+v\s+/i);
+  if (parts.length < 2) {
+    const dash = t.split(/\s+[-–]\s+/);
+    if (dash.length === 2) parts = dash;
+  }
+  return parts;
+}
+
 /** Comprueba si dos descripciones de partido enfrentan a los mismos equipos. */
 export function matchEventTeams(titleA, titleB) {
-  const partsA = String(titleA || '').split(/🆚|\bvs\.?\b|\bv\.?s\.?\b/i);
-  const partsB = String(titleB || '').split(/🆚|\bvs\.?\b|\bv\.?s\.?\b/i);
+  const partsA = splitTeams(titleA);
+  const partsB = splitTeams(titleB);
   if (partsA.length < 2 || partsB.length < 2) return false;
 
   const t1A = normalizeTeam(partsA[0]);
@@ -202,7 +214,7 @@ export async function fetchDailyTelegraphAgenda(date = new Date()) {
 }
 
 /**
- * Cruza una lista de eventos (p. ej. leídos de Telegram) con la agenda de Telegraph.
+ * Cruza una lista de eventos (p. ej. leídos de Telegram) con las guías (Telegra.ph y Fuentes Guía TV).
  * Asigna hora, minutos y enlaces Acestram coincidentes a los eventos que no los tenían.
  */
 export function enrichEventsWithGuide(events, guideEvents) {
@@ -210,7 +222,10 @@ export function enrichEventsWithGuide(events, guideEvents) {
     return events;
   }
   for (const ev of events) {
-    const matched = guideEvents.find(g => matchEventTeams(ev.title, g.title));
+    // Si el evento ya tiene hora, solo vale una entrada de la guía a menos de 1 h (mismo partido)
+    const candidates = guideEvents.filter(g => matchEventTeams(ev.title, g.title)
+      && (ev.minutes == null || g.minutes == null || Math.abs(ev.minutes - g.minutes) <= 60));
+    const matched = candidates.sort((a, b) => Math.abs((a.minutes ?? 0) - (ev.minutes ?? 0)) - Math.abs((b.minutes ?? 0) - (ev.minutes ?? 0)))[0];
     if (matched) {
       if (!ev.time || ev.time === '--:--') {
         ev.time = matched.time;
@@ -219,6 +234,8 @@ export function enrichEventsWithGuide(events, guideEvents) {
       if (!ev.competition && matched.competition) {
         ev.competition = matched.competition;
       }
+      if (!ev.sport && matched.sport) ev.sport = matched.sport;
+      if (matched.guideSource) ev.guideSource = matched.guideSource;
       if (Array.isArray(matched.links) && matched.links.length) {
         ev.links = [...new Set([...(ev.links || []), ...matched.links])];
       }
