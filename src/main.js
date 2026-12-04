@@ -18,7 +18,7 @@ import { searchViewHtml, mountSearchView } from './ui/searchView.js';
 import './style.css';
 import { createTelegramClient } from './core/telegram.js';
 import { createTelegramSync, getCachedProfiles } from './sync/telegramSync.js';
-import { loadLibrary, restoreLocalLibraryCache } from './library/channels.js';
+import { loadLibrary, restoreLocalLibraryCache, keepKnownChannels } from './library/channels.js';
 import { buildTitles, mergeMoviesByTmdb, attachAutoCollections, needsTmdbEnrichment } from './library/titles.js';
 import { buildHomeRows, posterColor, hasLibraryChanges, smoothUpdateHomeRows, updateHomeContinueWatching } from './ui/home.js';
 import { getNewsPrefs } from './library/newsPrefs.js';
@@ -48,7 +48,7 @@ import { createLibraryViews } from './ui/libraryViews.js';
 import { getEpisodeOverride, saveEpisodeOverride } from './ui/externalTitlesCache.js';
 import { setupTvPlatform, isAndroidApp } from './core/platform.js';
 import { promptUI, promptPhoneUI, promptCodeUI, promptApiCredentialsUI } from './ui/authPrompts.js';
-import { isTvSkinActive } from './skins/androidtv/tvSkinPrefs.js';
+import { isTvSkinActive, mergeRemoteSeen } from './skins/androidtv/tvSkinPrefs.js';
 import { renderTvSkin, clearTvSkinMarker } from './skins/androidtv/tvSkin.js';
 setupTvPlatform();
 const kv = createKV();
@@ -224,10 +224,13 @@ async function loadLocalLibraryCache() {
 async function refreshLibrary(tg, { force = false, onProgress } = {}) {
   const client = tg.getClient();
   const channels = await loadLibrary(client);
-  CHANNELS_CACHE = channels;
   // En una actualización completa se invalida el caché de los canales TGStorage,
   // pero se conserva la biblioteca previa para restaurar los canales externos.
   const previousObj = await kv.get(LIB_KEY).catch(() => null);
+  // Si Telegram falló al listar los canales, no perder los que ya se conocían (ni sus versiones).
+  const extIds = new Set(((await kv.get('external_sources_v1').catch(() => [])) || []).map(e => String(e.id)));
+  keepKnownChannels(channels, previousObj?.channels || CHANNELS_CACHE, extIds);
+  CHANNELS_CACHE = channels;
   const savedObj = force ? null : previousObj;
   const saved = savedObj?.cache || {};
   const savedMeta = previousObj?.metadataMap || {};
@@ -654,6 +657,7 @@ async function syncProfileOnly(sync, profile) {
         if (remote.profile?.devices) {
           profile.devices = { ...(remote.profile.devices || {}), ...(profile.devices || {}) };
         }
+        if (remote.profile?.tv_seen) { mergeRemoteSeen(profile.id, remote.profile.tv_seen); profile.tv_seen = remote.profile.tv_seen; }
         if (remote.profile?.ui_scale !== undefined && profile.ui_scale === undefined) {
           profile.ui_scale = remote.profile.ui_scale;
         }
@@ -1398,6 +1402,7 @@ async function start() {
     promptPassword: () => promptUI('Contraseña 2FA', 'Tu contraseña', 'password'),
     promptApiCredentials: () => promptApiCredentialsUI(),
     onError: (err) => showError(err?.message || String(err)),
+    onStatus: (text) => showLoading(text),
   });
   try {
     await tg.ready();

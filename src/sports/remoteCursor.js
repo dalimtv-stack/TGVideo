@@ -13,8 +13,12 @@ import { setCleanViewerCursor, scrollCleanViewer } from './cleanWebView.js';
 const IDLE_HIDE_MS = 5000;
 const LONG_PRESS_MS = 650;
 const REPEAT_GAP_MS = 160;
-const SCROLL_STEP = 320;
-const EDGE_SCROLL_STEP = 220;
+// Desplazamiento más corto y sin solapes: con 320 px por pulsación y gestos encadenados cada ~50 ms
+// (tecla mantenida) la página saltaba y era imposible pararse en la lista de canales bajo el vídeo.
+const SCROLL_STEP = 130;
+const EDGE_SCROLL_STEP = 90;
+const GESTURE_MS = 300;          // lo que dura un arrastre simulado en CleanWebViewPlugin (10×16 ms + pausa)
+const MAX_PENDING = 260;         // como mucho se acumulan dos pasos mientras termina el arrastre anterior
 const EDGE_PX = 6;
 
 /**
@@ -87,12 +91,34 @@ export function createRemoteCursor({ playerEl, cursorEl, toastHost, isNativeActi
     return wasHidden;
   };
 
+  // Un arrastre cada vez: lo pulsado mientras termina el anterior se suma (con tope) y sale después.
+  let gestureUntil = 0;
+  let pendingX = 0;
+  let pendingY = 0;
+  let gestureTimer = null;
+  const clampPending = (v) => Math.max(-MAX_PENDING, Math.min(MAX_PENDING, v));
+  const flushScroll = () => {
+    gestureTimer = null;
+    if (destroyed || (!pendingX && !pendingY)) return;
+    const wait = gestureUntil - Date.now();
+    if (wait > 0) { gestureTimer = setTimeout(flushScroll, wait); return; }
+    const dx = pendingX, dy = pendingY;
+    pendingX = 0; pendingY = 0;
+    gestureUntil = Date.now() + GESTURE_MS;
+    scrollCleanViewer(x, y, dx, dy);
+  };
+  const queueScroll = (dx, dy) => {
+    pendingX = clampPending(pendingX + dx);
+    pendingY = clampPending(pendingY + dy);
+    if (!gestureTimer) flushScroll();
+  };
+
   const scrollPage = (dx, dy) => {
     if (!isNativeActive()) {
       showToast('El desplazamiento solo funciona en la APK (la web está en otro dominio).');
       return;
     }
-    scrollCleanViewer(x, y, dx, dy);
+    queueScroll(dx, dy);
   };
 
   const move = (dx, dy) => {
@@ -110,7 +136,7 @@ export function createRemoteCursor({ playerEl, cursorEl, toastHost, isNativeActi
     const ny = Math.max(4, Math.min(areaH() - 4, y + dy * step));
     // Ya pegado al borde superior/inferior y se sigue empujando: se desplaza la web
     if (dy && Math.abs(ny - y) < 1 && (ny <= 4 + EDGE_PX || ny >= areaH() - 4 - EDGE_PX) && isNativeActive()) {
-      scrollCleanViewer(x, y, 0, dy * EDGE_SCROLL_STEP);
+      queueScroll(0, dy * EDGE_SCROLL_STEP);
     }
     x = nx;
     y = ny;
@@ -206,6 +232,7 @@ export function createRemoteCursor({ playerEl, cursorEl, toastHost, isNativeActi
       clearTimeout(idleTimer);
       clearTimeout(toastTimer);
       clearTimeout(okTimer);
+      clearTimeout(gestureTimer);
       toast.remove();
     },
   };

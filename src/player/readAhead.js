@@ -24,7 +24,7 @@ import { TG_CHUNK } from './tgDownloadPool.js';
 export const CHUNK = TG_CHUNK;          // 512 KB: tamaño de petición que admite iterDownload de GramJS
 
 const DEFAULTS = {
-  concurrency: 8,      // descargas simultáneas por archivo (las pedidas por el reproductor incluidas)
+  concurrency: 12,     // descargas simultáneas por archivo, repartidas entre 4 conexiones (tgSenderPool.js)
   aheadChunks: 80,     // ventana por delante del cursor principal: ~40 MB
   maxCached: 120,      // ~60 MB en memoria por archivo (parte)
   keepBehind: 4,       // trozos ya leídos que se conservan (pequeños retrocesos)

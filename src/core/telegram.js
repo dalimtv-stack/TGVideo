@@ -110,13 +110,53 @@ let readyPromise = null;
  * Crea / recupera el cliente de Telegram.
  * Maneja login por teléfono + código + 2FA y guarda la sesión en localStorage.
  */
+// Errores que significan que la sesión ya NO es válida (solo estos llevan a iniciar sesión de nuevo).
+const AUTH_LOST_RE = /AUTH_KEY_UNREGISTERED|AUTH_KEY_INVALID|AUTH_KEY_PERM_EMPTY|SESSION_REVOKED|SESSION_EXPIRED|USER_DEACTIVATED|AUTH_KEY_DUPLICATED|SESSION_PASSWORD_NEEDED/i;
+const AUTH_CHECK_ATTEMPTS = 6;
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+function withTimeoutMs(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Timeout: ${label}`)), ms); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Conecta y comprueba la sesión guardada distinguiendo «sesión inválida» de «Telegram con problemas».
+ * Devuelve 'authorized', 'unauthorized' o 'unavailable'.
+ */
+async function checkSessionWithRetries(tgClient, setStatus) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= AUTH_CHECK_ATTEMPTS; attempt++) {
+    try {
+      if (!tgClient.connected) await withTimeoutMs(tgClient.connect(), 20000, 'conexión');
+      await withTimeoutMs(tgClient.invoke(new Api.updates.GetState()), 20000, 'comprobar sesión');
+      return 'authorized';
+    } catch (err) {
+      lastErr = err;
+      const msg = String(err?.errorMessage || err?.message || err);
+      if (AUTH_LOST_RE.test(msg) || err?.code === 401) return 'unauthorized';
+      console.warn(`[telegram] Comprobación de sesión fallida (intento ${attempt}/${AUTH_CHECK_ATTEMPTS}): ${msg}`);
+      if (attempt < AUTH_CHECK_ATTEMPTS) {
+        if (typeof setStatus === 'function') setStatus(`Telegram va lento, reintentando (${attempt}/${AUTH_CHECK_ATTEMPTS - 1})…`);
+        await sleep(Math.min(2000 * attempt, 8000));
+      }
+    }
+  }
+  console.warn('[telegram] Telegram no responde; se conserva la sesión sin pedir login.', lastErr);
+  return 'unavailable';
+}
+
 export function createTelegramClient({
   promptPhone,
   promptCode,
   promptPassword,
   promptApiCredentials,
   onError,
+  onStatus,
 } = {}) {
+  const setStatus = typeof onStatus === 'function' ? onStatus : null;
   async function connect() {
     if (client && client.connected) return client;
 
@@ -141,10 +181,30 @@ export function createTelegramClient({
     const sessionStr = localStorage.getItem('tg_session') || '';
     const session = new StringSession(sessionStr);
 
+    // Reintento tras un fallo: soltar el cliente anterior para no dejar conexiones colgadas.
+    if (client) { try { await client.disconnect(); } catch (_) {} }
+
     client = new TelegramClient(session, apiId, apiHash, {
       connectionRetries: 5,
       useWSS: true,
     });
+
+    // Con sesión guardada, comprobar la autorización NOSOTROS antes de client.start().
+    // GramJS (checkAuthorization) trata CUALQUIER error como «no autorizado»: si Telegram responde
+    // -500 «No workers running» o un timeout justo al arrancar, pedía el teléfono otra vez y obligaba
+    // a registrar el dispositivo de nuevo. Ahora solo se pide login si Telegram dice de verdad que
+    // la sesión no vale; si el problema es temporal se reintenta y la sesión se conserva.
+    if (sessionStr) {
+      const status = await checkSessionWithRetries(client, setStatus);
+      if (status === 'authorized') {
+        localStorage.setItem('tg_session', client.session.save());
+        return client;
+      }
+      if (status === 'unavailable') {
+        throw new Error('Telegram no responde ahora mismo (problema temporal de sus servidores). Tu sesión se conserva: vuelve a intentarlo en un momento.');
+      }
+      // status === 'unauthorized': la sesión fue cerrada o revocada → login normal.
+    }
 
     await client.start({
       phoneNumber: async () => {

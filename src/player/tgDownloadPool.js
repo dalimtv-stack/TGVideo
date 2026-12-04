@@ -7,8 +7,12 @@
 // a reiniciarla. Esa cadena de reinicios era la que dejaba el vídeo parado con «Telegram va lento».
 // Ahora un fallo aislado solo reintenta su bloque, y la conexión se rehace únicamente si fallan
 // varios bloques seguidos, como mucho una vez cada 20 s.
+//
+// Además, los bloques se reparten entre varias conexiones paralelas al mismo DC (tgSenderPool.js).
+// Si ese grupo no se puede montar, se usa la ruta de GramJS de siempre.
 import bigInt from 'big-integer';
 import { ensureConnected, resetExportedSenders } from '../core/telegram.js';
+import { fileInfoOf, downloadChunkPooled, resetSenderPools } from './tgSenderPool.js';
 
 export const TG_CHUNK = 512 * 1024;
 const REQUEST_TIMEOUT_MS = 30000;     // con varias descargas en la misma conexión, 15 s se quedaba corto
@@ -30,6 +34,21 @@ function withTimeout(promise, ms, label) {
     timer = setTimeout(() => reject(new Error(`Timeout: ${label}`)), ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+const infoCache = new WeakMap(); // media -> fileInfo
+
+async function downloadChunk(client, media, idx, fileSize, isClosed, preferGramJs) {
+  if (!preferGramJs) {
+    const cacheable = media && typeof media === 'object';
+    let info = cacheable ? infoCache.get(media) : undefined;
+    if (info === undefined) { info = fileInfoOf(media); if (cacheable) infoCache.set(media, info); }
+    if (info) {
+      const data = await downloadChunkPooled(client, info, idx * TG_CHUNK, TG_CHUNK, REQUEST_TIMEOUT_MS);
+      if (data) return isClosed() ? new Uint8Array(0) : data;
+    }
+  }
+  return downloadWithGramJs(client, media, idx, fileSize, isClosed);
 }
 
 async function downloadWithGramJs(client, media, idx, fileSize, isClosed) {
@@ -54,6 +73,7 @@ async function maybeResetConnection(client, label) {
   h.lastReset = Date.now();
   h.fails = 0;
   h.resetting = (async () => {
+    try { resetSenderPools(client); } catch (_) {}
     try { await resetExportedSenders(client); } catch (_) {}
     try { await ensureConnected(client); } catch (_) {}
   })().finally(() => { h.resetting = null; });
@@ -72,7 +92,8 @@ export async function fetchTelegramChunk({ client, media, idx, fileSize, isClose
     try {
       if (h.resetting) await h.resetting;
       if (typeof client?.connected === 'boolean' && !client.connected) await ensureConnected(client);
-      const data = await downloadWithGramJs(client, media, idx, fileSize, closed);
+      // El último intento va por la ruta clásica de GramJS por si el problema es de las conexiones extra.
+      const data = await downloadChunk(client, media, idx, fileSize, closed, attempt === RETRIES);
       h.fails = 0;
       return data;
     } catch (err) {
@@ -81,7 +102,9 @@ export async function fetchTelegramChunk({ client, media, idx, fileSize, isClose
       console.warn(`[${label}] Error descargando bloque ${idx} (intento ${attempt}/${RETRIES}):`, err?.message || err);
       if (attempt === RETRIES) throw err;
       await maybeResetConnection(client, label);
-      await new Promise(resolve => setTimeout(resolve, 400 * attempt));
+      // -500 «No workers running» / -503: el servidor de Telegram está saturado; esperar un poco más.
+      const serverBusy = /No workers running|Timeout|-50[03]/i.test(String(err?.message || err));
+      await new Promise(resolve => setTimeout(resolve, (serverBusy ? 1500 : 400) * attempt));
     }
   }
   return new Uint8Array(0);

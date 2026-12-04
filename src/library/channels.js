@@ -131,25 +131,32 @@ export async function loadLibrary(client) {
     });
   };
 
-  // 1. Diálogos activos (iteración completa para tener topMessage exacto de cada canal y evitar re-escaneos innecesarios)
-  try {
-    for await (const dialog of client.iterDialogs({})) {
-      const topMsgId = dialog.message?.id || dialog.dialog?.topMessage || 0;
-      add(dialog.entity, topMsgId);
+  // 1 y 2. Diálogos activos y archivados (iteración completa para tener topMessage exacto de cada canal).
+  // Telegram a veces responde -500 «No workers running» o -503 Timeout: se reintenta, y si aun así
+  // falla la lista se marca como INCOMPLETA para que quien la use conserve los canales que ya conocía.
+  // Antes, un fallo aquí dejaba la biblioteca solo con los canales de la búsqueda rápida y el equipo
+  // «perdía» versiones de películas que el resto de dispositivos sí listaban.
+  let incomplete = false;
+  const scanDialogs = async (params, label) => {
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        for await (const dialog of client.iterDialogs(params)) {
+          const topMsgId = dialog.message?.id || dialog.dialog?.topMessage || 0;
+          add(dialog.entity, topMsgId);
+        }
+        return true;
+      } catch (e) {
+        console.warn(`[library] ${label} dialogs scan failed (intento ${attempt}/3)`, e);
+        const msg = String(e?.errorMessage || e?.message || e);
+        const wait = /FLOOD_WAIT_(\d+)/.exec(msg);
+        if (wait && Number(wait[1]) > 30) break;
+        await new Promise(r => setTimeout(r, wait ? Number(wait[1]) * 1000 + 500 : 2000 * attempt));
+      }
     }
-  } catch (e) {
-    console.warn("[library] active dialogs scan failed", e);
-  }
-
-  // 2. Diálogos archivados (folder: 1)
-  try {
-    for await (const dialog of client.iterDialogs({ folder: 1 })) {
-      const topMsgId = dialog.message?.id || dialog.dialog?.topMessage || 0;
-      add(dialog.entity, topMsgId);
-    }
-  } catch (e) {
-    console.warn("[library] archived dialogs scan failed", e);
-  }
+    return false;
+  };
+  if (!(await scanDialogs({}, 'active'))) incomplete = true;
+  if (!(await scanDialogs({ folder: 1 }, 'archived'))) incomplete = true;
 
   // 3. Búsqueda rápida tgstorage como respaldo para canales no abiertos recientemente
   try {
@@ -170,7 +177,29 @@ export async function loadLibrary(client) {
     return a.name.localeCompare(b.name);
   });
 
+  // Marca no enumerable: no viaja al guardar la lista, solo avisa al llamador.
+  Object.defineProperty(list, 'incomplete', { value: incomplete, enumerable: false });
   return list;
+}
+
+/**
+ * Si el escaneo de canales fue incompleto (errores de Telegram), añade los canales tgstorage que ya
+ * se conocían y no aparecen ahora, con su `top` anterior para no re-escanearlos.
+ */
+export function keepKnownChannels(channels, previousChannels = [], externalIds = new Set()) {
+  if (!channels?.incomplete || !Array.isArray(previousChannels)) return channels;
+  const have = new Set(channels.map(c => String(c.id)));
+  let kept = 0;
+  for (const prev of previousChannels) {
+    const id = String(prev?.id || '');
+    if (!id || have.has(id) || externalIds.has(id) || id.startsWith('ext-')) continue;
+    if (!parseChannelTitle(prev.title || '')) continue;
+    channels.push(prev);
+    have.add(id);
+    kept++;
+  }
+  if (kept) console.warn(`[library] Escaneo incompleto: se conservan ${kept} canales conocidos.`);
+  return channels;
 }
 
 /**

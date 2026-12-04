@@ -3,6 +3,9 @@
 // - La skin se elige en Ajustes > Skin y solo afecta a este dispositivo.
 // - El contador de cada categoría cuenta lo subido desde la última vez que el perfil entró en ella.
 //   En Deportes suma además los eventos en directo que el perfil aún no ha visto.
+// - Los contadores (los «números rojos») se guardan también en el JSON del perfil en Telegram
+//   (profile.tv_seen) para que entrar en una categoría en un equipo los ponga a cero en todos.
+import { patchRemoteProfile } from '../../settings/profileSync.js';
 
 const SKIN_KEY = 'tgvideo_device_skin';
 const WAVES_KEY = 'tgvideo_tv_waves';
@@ -55,6 +58,11 @@ export function liveEventKey(ev) {
 function loadSeen(profileId) {
   let data = {};
   try { data = JSON.parse(safeGet(seenKey(profileId)) || '{}') || {}; } catch (_) { data = {}; }
+  // Lo que traía el perfil al abrirlo (JSON de Telegram) también cuenta.
+  const prof = typeof window !== 'undefined' ? window.currentProfile : null;
+  if (prof && prof.id === profileId && prof.tv_seen && typeof prof.tv_seen === 'object') {
+    data = mergeSeenData(data, prof.tv_seen);
+  }
   // Los eventos vistos solo valen para el día en curso
   if (data.liveDay !== todayStr()) { data.liveDay = todayStr(); data.liveKeys = []; }
   if (!Array.isArray(data.liveKeys)) data.liveKeys = [];
@@ -63,6 +71,49 @@ function loadSeen(profileId) {
 
 function saveSeen(profileId, data) {
   safeSet(seenKey(profileId), JSON.stringify(data));
+}
+
+/** Une dos estados de «visto»: por categoría gana la fecha más reciente; eventos del día, la unión. */
+function mergeSeenData(a = {}, b = {}) {
+  const out = { liveDay: todayStr(), liveKeys: [] };
+  for (const src of [a, b]) {
+    if (!src || typeof src !== 'object') continue;
+    for (const [k, v] of Object.entries(src)) {
+      if (k === 'liveDay' || k === 'liveKeys') continue;
+      const n = Number(v) || 0;
+      if (n > (Number(out[k]) || 0)) out[k] = n;
+    }
+    if (src.liveDay === todayStr() && Array.isArray(src.liveKeys)) out.liveKeys.push(...src.liveKeys);
+  }
+  out.liveKeys = [...new Set(out.liveKeys)].slice(-300);
+  return out;
+}
+
+/** Incorpora lo que llegó de Telegram (otro dispositivo) a este equipo. Llamar tras pullProfile. */
+export function mergeRemoteSeen(profileId, remoteSeen) {
+  if (!profileId || !remoteSeen || typeof remoteSeen !== 'object') return;
+  saveSeen(profileId, mergeSeenData(loadSeen(profileId), remoteSeen));
+}
+
+// Subida agrupada: entrar y salir de categorías no debe subir el JSON del perfil cada vez.
+const PUSH_DELAY_MS = 15000;
+let pushTimer = null;
+function schedulePushSeen(profileId) {
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => {
+    pushTimer = null;
+    const profile = typeof window !== 'undefined' ? window.currentProfile : null;
+    const sync = typeof window !== 'undefined' ? window.sync : null;
+    if (!profile || profile.id !== profileId || !sync) return;
+    const local = loadSeen(profileId);
+    profile.tv_seen = local;
+    patchRemoteProfile(profile, sync, (remote) => ({
+      ...remote,
+      tv_seen: mergeSeenData(remote.tv_seen, local),
+    }), 'contadores de novedades').then((changed) => {
+      if (changed?.tv_seen) mergeRemoteSeen(profileId, changed.tv_seen);
+    });
+  }, PUSH_DELAY_MS);
 }
 
 /**
@@ -94,6 +145,7 @@ export function markSectionSeen(profileId, sectionId, liveEvents = []) {
     seen.liveKeys = [...keys].slice(-300);
   }
   saveSeen(profileId, seen);
+  schedulePushSeen(profileId);
 }
 
 export function badgeText(n) {
