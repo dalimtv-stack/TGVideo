@@ -4,6 +4,7 @@ import { App } from '@capacitor/app';
 import { removeActiveMenu, openContextMenuForFocusedElement, isMenuKey } from './contextMenu.js';
 import { openSelectPicker, closeSelectPicker, isSelectPickerOpen } from './tvSelect.js';
 import { isShown, isFocusableShown } from './visibility.js';
+import { installModalFocusGuard } from './modalFocusGuard.js';
 import { getSportsBanner, getSportsBottomTarget, handleSportsSectionNav } from './dpadSports.js';
 
 let onBack = null;
@@ -23,13 +24,6 @@ export function unregisterPlayerController() {
 }
 
 export function handleBack() {
-  // -1.5 Pantallas secundarias de la skin Android TV (categoría, deportes, buscador)
-  const tvSkinBackBtn = document.querySelector('.tv-skin:not(.tv-home) .tv-back');
-  if (tvSkinBackBtn) {
-    tvSkinBackBtn.click();
-    return true;
-  }
-
   // -1. Selector de opciones para mando (desplegables en Android TV)
   if (isSelectPickerOpen()) {
     closeSelectPicker();
@@ -101,6 +95,14 @@ export function handleBack() {
       return true;
     }
     overlay.remove();
+    return true;
+  }
+
+  // 1.9 Pantallas secundarias de la skin Android TV (categoría, deportes, buscador). Va DESPUÉS de los
+  // modales: antes Atrás saltaba a Inicio dejando abierto el modal de la lista o de las señales.
+  const tvSkinBackBtn = !activePlayerController && document.querySelector('.tv-skin:not(.tv-home) .tv-back');
+  if (tvSkinBackBtn) {
+    tvSkinBackBtn.click();
     return true;
   }
 
@@ -1317,6 +1319,12 @@ export function initDpad() {
     }
   } catch (_) {}
 
+  document.addEventListener('keyup', (e) => {
+    const isOk = e.key === 'Enter' || e.key === ' ' || e.keyCode === 13 || e.keyCode === 23;
+    if (isOk && activePlayerController?.onSelectUp && document.querySelector('.player')) activePlayerController.onSelectUp(e);
+  });
+  installModalFocusGuard();
+
   document.addEventListener('keydown', (e) => {
     // Tecla Atrás en Fire TV / Android TV / mandos / teclados
     const isBackKey =
@@ -1411,7 +1419,9 @@ export function initDpad() {
       }
       if (e.key === 'Enter' || e.key === ' ' || e.keyCode === 13 || e.keyCode === 23) {
         e.preventDefault();
-        activePlayerController.onSelect?.();
+        // Reproductor web: distingue OK corto (pulsar) de OK mantenido (modo desplazamiento)
+        if (activePlayerController.onSelectDown) activePlayerController.onSelectDown(e);
+        else activePlayerController.onSelect?.();
         return;
       }
     }

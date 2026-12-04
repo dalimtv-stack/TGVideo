@@ -1,6 +1,6 @@
 // src/ui/dpadSports.js
 // Navegación con mando de la sección "Eventos" de la pestaña Deportes
-// Fila 1: tarjeta Eventos + botón Fuentes + botón Borrar. Fila 2 (opcional): tarjetas de URLs personalizadas.
+// Fila 1: tarjeta Eventos + Fuentes Telegram + Fuentes URL + Borrar. Fila 2 (opcional): tarjetas de URLs personalizadas.
 // Orden fijo: cabecera → fila 1 → fila 2 → contenido (carrusel o cuadrícula), y lo mismo al revés.
 // Separado de dpad.js para mantenerlo < 1500 líneas.
 import { isShown, isFocusableShown } from './visibility.js';
