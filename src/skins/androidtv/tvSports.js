@@ -3,7 +3,7 @@
 // y punto rojo; al pulsar se reproduce directamente), fila de URLs personalizadas (Fuentes URL,
 // sincronizadas entre dispositivos) y, debajo, fila de vídeos nuevos de deportes.
 // Reutiliza la agenda de "Eventos::Deportes::tgstorage" y el lanzador de eventos de sports/.
-import { getCachedEvents, fetchTodayEvents, loadEventLinks } from '../../sports/eventsSources.js';
+import { getCachedEvents, fetchTodayEvents, loadEventLinks, loadPersistedEvents } from '../../sports/eventsSources.js';
 import { openCustomLink, linkHost, linkIcon } from '../../sports/customLinks.js';
 import { eventStatus } from '../../sports/eventsParser.js';
 import { openEvent, showEventsView } from '../../sports/eventsView.js';
@@ -118,9 +118,26 @@ export function renderTvSports(app, ctx, sportTitles = []) {
     focusTv(track.querySelector('.tv-event-card[data-live-idx]') || root.querySelector('.tv-card') || track.querySelector('.tv-event-card'), { smooth: false });
   }, 60);
 
+  // Agenda guardada en el dispositivo (tras recargar la app): se pinta en cuanto se lee
+  if (!getCachedEvents()) {
+    loadPersistedEvents().then(data => {
+      if (!data || !root.isConnected) return;
+      live = liveFrom(data);
+      paintEvents(true);
+    }).catch(() => {});
+  }
+
   // Actualiza la agenda sin bloquear la pantalla
   if (tg) {
-    fetchTodayEvents(tg, { force: false }).then(data => {
+    fetchTodayEvents(tg, {
+      force: false,
+      // Archivo del día de tgstorage leído: se enseña ya, sin esperar a las fuentes
+      onPartial: (partial) => {
+        if (!root.isConnected || !partial.events.length || getCachedEvents()) return;
+        live = liveFrom(partial);
+        paintEvents(true);
+      },
+    }).then(data => {
       if (!root.isConnected) return;
       live = liveFrom(data);
       markSectionSeen(profile.id, 'deportes', live);
