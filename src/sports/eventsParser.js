@@ -18,6 +18,35 @@ function trimUrl(url) {
   return String(url || '').replace(/[),.;:!?»”’\]]+$/u, '');
 }
 
+// Identificador AceStream suelto (40 caracteres hexadecimales) en una línea propia o tras "acestream"/"ace id"
+const BARE_ACE_RE = /^(?:(?:ace\s*(?:stream)?\s*(?:id)?|id)\s*[:=-]?\s*)?([a-f0-9]{40})$/i;
+
+/**
+ * Enlaces de una línea de texto: http(s)://, acestream:// y, si la línea es solo un ID de 40
+ * caracteres hexadecimales (o "Ace ID: …"), su acestream:// correspondiente.
+ */
+export function extractLinksFromLine(line) {
+  const str = String(line || '');
+  const urls = (str.match(URL_RE) || []).map(trimUrl).filter(Boolean);
+  const rest = cleanEventText(str.replace(URL_RE, ' '));
+  const ace = rest.match(BARE_ACE_RE);
+  if (ace) urls.push(`acestream://${ace[1].toLowerCase()}`);
+  return urls;
+}
+
+/** Enlace a un mensaje o canal de Telegram (t.me/…): no es una señal que se pueda ver. */
+export function isTelegramLink(url) {
+  try {
+    const host = new URL(String(url || '')).hostname.replace(/^www\./i, '').toLowerCase();
+    return /^(t\.me|telegram\.me|telegram\.dog)$/.test(host);
+  } catch (_) { return false; }
+}
+
+/** ¿Se puede ofrecer como opción de visualización? (todo menos los enlaces de Telegram) */
+export function isViewableLink(url) {
+  return Boolean(url) && !isTelegramLink(url);
+}
+
 /** Quita emojis, banderas, secuencias de país y separadores sobrantes conservando el texto legible. */
 export function cleanEventText(text) {
   return String(text || '')
@@ -91,8 +120,8 @@ export function parseEventsFromText(text) {
 
   for (const line of lines) {
     if (!line) continue;
-    const urls = (line.match(URL_RE) || []).map(trimUrl).filter(Boolean);
-    const textPart = line.replace(URL_RE, ' ').trim();
+    const urls = extractLinksFromLine(line);
+    const textPart = urls.some(u => u.startsWith('acestream://') && !line.includes(u)) ? '' : line.replace(URL_RE, ' ').trim();
     const timeMatch = textPart && textPart.length <= 160 ? textPart.match(TIME_RE) : null;
 
     // 1. Línea con hora explícita (ej: 19:00 Real Sociedad vs Real Madrid)
@@ -139,7 +168,8 @@ export function parseEventsFromText(text) {
 
   const events = [];
   for (const b of blocks) {
-    const links = [...new Set(b.links)];
+    // Los enlaces de Telegram (t.me/canal/123) no son señales: no se ofrecen como opción
+    const links = [...new Set(b.links)].filter(isViewableLink);
     if (!links.length) continue;
     let title = b.title || b.label;
     let competition = b.competition || (b.title ? b.label : '');
@@ -285,9 +315,10 @@ export function linkRank(link) {
   return r === undefined ? 9 : r;
 }
 
-/** Clasifica y ordena los enlaces de un evento (orden estable: dentro de cada tipo se respeta el original). */
+/** Clasifica y ordena los enlaces de un evento (orden estable: dentro de cada tipo se respeta el original).
+ *  Los enlaces de Telegram se quitan: no son opciones de visualización. */
 export function sortEventLinks(urls) {
-  return (urls || []).map(classifyLink)
+  return (urls || []).filter(isViewableLink).map(classifyLink)
     .map((lnk, i) => ({ lnk, i }))
     .sort((a, b) => (linkRank(a.lnk) - linkRank(b.lnk)) || (a.i - b.i))
     .map(x => x.lnk);

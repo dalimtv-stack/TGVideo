@@ -12,7 +12,7 @@
 
 import { Api } from 'telegram';
 import { createKV } from '../core/kv.js';
-import { expandMessageText, parseEventsFromText } from './eventsParser.js';
+import { expandMessageText, parseEventsFromText, isViewableLink } from './eventsParser.js';
 import { enrichEventsWithGuide, matchEventTeams } from './telegraphAgenda.js';
 import { getGlobalEventSources, refreshGlobalConfigIfStale, saveGlobalEventSources } from '../settings/global.js';
 import { DEFAULT_GUIDES, normalizeGuides, fetchGuideEvents } from './guideSources.js';
@@ -21,6 +21,9 @@ import {
   newAgendaPayload, agendaHash, compactStoredEvent, storedEventFingerprint,
 } from './agendaFile.js';
 
+// Mensajes con algún enlace: web, acestream:// o un ID AceStream suelto (40 hexadecimales).
+// Antes solo se miraba http(s):// y los mensajes con únicamente AceStream se descartaban.
+const HAS_LINK_RE = /(?:https?|acestream):\/\/|\b[a-f0-9]{40}\b/i;
 const kv = createKV();
 export const EVENTS_SOURCES_KEY = 'sports_events_sources_v1';
 export const EVENTS_STORAGE_CHANNEL_TITLE = 'Eventos::Deportes::tgstorage';
@@ -603,7 +606,43 @@ function cloneEvents(list) {
 }
 
 function buildDisplay(raw) {
-  return sortEvents(mergeDuplicates(cloneEvents(raw)));
+  // Sin enlaces de Telegram (t.me/…): no son opciones de visualización. Si un evento se queda sin
+  // ningún enlace, no se muestra.
+  const clean = cloneEvents(raw)
+    .map(ev => ({ ...ev, links: ev.links.filter(isViewableLink) }))
+    .filter(ev => ev.links.length);
+  return sortEvents(mergeDuplicates(clean));
+}
+
+function normGuideTitle(t) {
+  return String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '');
+}
+
+/** Entradas de la guía con enlaces que no han completado ningún evento de los canales. */
+function guideEventsWithLinks(guideEvents, usedGuides, events) {
+  const out = [];
+  for (const g of guideEvents || []) {
+    if (usedGuides.has(g)) continue;
+    const links = (g.links || []).filter(isViewableLink);
+    if (!links.length) continue;
+    // Mismo título (pruebas sin "vs": F1, pádel…) y hora parecida que un evento ya existente
+    const n = normGuideTitle(g.title);
+    const dup = events.some(ev => n && normGuideTitle(ev.title) === n
+      && (ev.minutes == null || g.minutes == null || Math.abs(ev.minutes - g.minutes) <= 60));
+    if (dup) continue;
+    out.push({
+      time: g.time || '',
+      minutes: g.minutes ?? null,
+      title: g.title,
+      competition: g.competition || '',
+      sport: g.sport || '',
+      links,
+      sourceKey: `guide_${normGuideTitle(g.guideSource || 'guia')}`,
+      sourceTitle: g.guideSource || 'Guía',
+      fromGuide: true,
+    });
+  }
+  return out;
 }
 
 /**
@@ -634,7 +673,7 @@ async function readStorageChannel(client, storagePeer, range, dayId) {
     if (isAgendaMessage(msg, dayId)) { agendaMsgs.push(msg); continue; }
 
     const rawText = expandMessageText(msg);
-    if (!rawText || !/https?:\/\//i.test(rawText)) continue;
+    if (!rawText || !HAS_LINK_RE.test(rawText)) continue;
     const refMatch = rawText.match(/#tgsrc_([a-zA-Z0-9_\-]+)/i);
     const srcTag = refMatch ? refMatch[1].replace(/_p\d+$/, '') : null;
     const header = rawText.match(/^🏟️?\s*([^\r\n]+)/m);
@@ -687,7 +726,7 @@ async function readSource(tg, client, src, range) {
     if (msgDate < range.startSec) break;
     if (msgDate > range.endSec) continue;
     const text = expandMessageText(msg);
-    if (!text || !/https?:\/\//i.test(text)) continue;
+    if (!text || !HAS_LINK_RE.test(text)) continue;
     for (const ev of parseEventsFromText(text)) {
       events.push({ ...ev, sourceKey: sourceKey(src), sourceTitle: name, messageId: msg.id });
     }
@@ -761,11 +800,15 @@ async function runSync(tg, { onProgress, onPartial } = {}) {
   // 4. Guías de TV: completan hora, competición y deporte
   const guide = await guidePromise;
   errors.push(...guide.errors);
-  enrichEventsWithGuide(stored, guide.events);
-  enrichEventsWithGuide(channelEvents, guide.events);
+  const usedGuides = new Set();
+  enrichEventsWithGuide(stored, guide.events, usedGuides);
+  enrichEventsWithGuide(channelEvents, guide.events, usedGuides);
+  // Eventos de la guía con enlaces propios (Telegra.ph trae AceStream) que no casan con ningún mensaje
+  // de los canales: se muestran también, para no perder sus enlaces.
+  const guideOnly = guideEventsWithLinks(guide.events, usedGuides, [...stored, ...channelEvents]);
 
   const storedCompact = stored.map(compactStoredEvent);
-  const display = buildDisplay([...storedCompact, ...channelEvents]);
+  const display = buildDisplay([...storedCompact, ...channelEvents, ...guideOnly]);
   memoryCache = { dayKey: range.key, at: Date.now(), events: display, errors, storageChannel: storage, guideCount: guide.events.length };
   await persistEvents(memoryCache);
 

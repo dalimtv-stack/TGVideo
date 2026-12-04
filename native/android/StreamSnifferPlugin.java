@@ -116,6 +116,9 @@ public class StreamSnifferPlugin extends Plugin {
     private volatile String userAgent = "";
     private volatile boolean blockCaptured = true;
     private String pageHost = "";
+    // Momento en que se abrió la página (las redirecciones del servidor de los primeros segundos se siguen)
+    private volatile long startedAt = 0;
+    private static final long INITIAL_REDIRECT_MS = 8000;
     private boolean settleScheduled = false;
     private int tickCount = 0;
 
@@ -197,6 +200,7 @@ public class StreamSnifferPlugin extends Plugin {
 
         main.postDelayed(timeoutRunnable, timeoutMs);
         main.postDelayed(tickRunnable, TICK_MS);
+        startedAt = android.os.SystemClock.uptimeMillis();
         sniffView.loadUrl(url);
         Log.i(TAG, "Buscando señal en " + url);
     }
@@ -353,7 +357,14 @@ public class StreamSnifferPlugin extends Plugin {
             String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
             if (!scheme.equals("http") && !scheme.equals("https")) return true;
             if (isAdUrl(uri)) return true;
-            // Bloquea cualquier salto fuera del sitio original (redirecciones publicitarias)
+            // Redirección del servidor nada más abrir (acortadores tipo cutt.ly → web del partido):
+            // se sigue y la web de destino pasa a ser el sitio original.
+            if (request.isForMainFrame() && android.os.Build.VERSION.SDK_INT >= 24 && request.isRedirect()
+                    && android.os.SystemClock.uptimeMillis() - startedAt < INITIAL_REDIRECT_MS) {
+                if (uri.getHost() != null) pageHost = uri.getHost().toLowerCase(Locale.ROOT);
+                return false;
+            }
+            // Bloquea cualquier otro salto fuera del sitio original (redirecciones publicitarias)
             return !isSameSite(uri.getHost());
         }
 

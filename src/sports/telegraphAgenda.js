@@ -1,30 +1,79 @@
 // src/sports/telegraphAgenda.js
-// Lector y parser de la agenda deportiva diaria de Telegra.ph.
-// La URL sigue el formato: https://telegra.ph/Agenda-deportiva-la-flotilla-MM-DD
-// (donde MM es el mes de 2 dígitos y DD el día de 2 dígitos).
+// Lector y parser de la agenda deportiva diaria de Telegra.ph (La Flotilla).
 //
-// Extrae horas, competiciones, partidos y enlaces acestream:// y web.
-// Permite enriquecer y completar mensajes de canales de Telegram que no incluyen hora o enlaces acestream.
+// La página de un día se publica normalmente LA VÍSPERA, así que su dirección lleva la fecha de
+// publicación y no la del día de los partidos: la agenda del viernes 4/12 está en
+// https://telegra.ph/Agenda-deportiva-la-flotilla-12-03. Por eso se prueban varias direcciones
+// (día anterior, mismo día, sufijos -2) y se elige la página cuya cabecera "📅 VIERNES 4 DE DICIEMBRE"
+// coincide con el día pedido.
+//
+// Formato actual de la página (una línea por párrafo):
+//   🏀 NBA                       ← deporte / competición
+//   🕜 01:30                     ← hora sola
+//   Miami Heat vs Washington Wizards
+//   📺 Acestream                 ← etiqueta (se ignora)
+//   acestream://76afa0fa…        ← uno o varios enlaces
+//   ━━━━━━━━━━━━━━━━━━          ← separador
+// También admite el formato antiguo en una línea: "21:00 | Equipo A vs Equipo B".
+//
+// Extrae horas, competiciones, partidos y enlaces acestream:// y web. Sus eventos completan
+// (hora, competición, AceStream) los mensajes de canales de Telegram y, si no casan con ninguno,
+// se muestran como eventos propios (ver eventsSources.js).
 
 import { fetchPageHtml } from './webExtractor.js';
-import { cleanEventText } from './eventsParser.js';
+import { cleanEventText, isMatchLine, extractLinksFromLine } from './eventsParser.js';
 
-const TIME_LINE_RE = /(?:^|[^\d])([01]?\d|2[0-3])\s?[:.hH]\s?([0-5]\d)(?!\d)\s*(?:h\b|hrs?\b)?(?:\s*\|\s*|\s+)(.*)/i;
-const URL_RE = /\b(?:https?|acestream):\/\/[^\s<>"'`]+/gi;
-const SPORT_PREFIX_RE = /^(?:⚽|🏀|🏊|🎾|🥊|🏎️|🏍️|⛳|🏈|🏉|🤾|🏐|🚴)/u;
+const DEFAULT_BASE = 'Agenda-deportiva-la-flotilla';
+// Hora al principio de la línea (tras quitar emojis como 🕜): "01:30", "21.00h", "9:15 | Título"
+const LEAD_TIME_RE = /^([01]?\d|2[0-3])\s?[:.hH]\s?([0-5]\d)(?!\d)\s*(?:h\b|hrs?\b)?\s*(?:[|\-–—:]\s*)?(.*)$/i;
+const SPORT_PREFIX_RE = /^(?:⚽|🏀|🏊|🎾|🥊|🏎|🏍|⛳|🏈|🏉|🤾|🏐|🚴|🏒|🏓|🏸|⚾|🥋|🤼|🏇|🎯|🏌|⛷|🏂|🤸|🏃|🚣|🏋|🎱|🛹|🏁|🥅|🏑|🤽|🛼|♟|🎮|🏆)/u;
+const SEPARATOR_RE = /^[\s━═─—–\-_*~·•=]{4,}$/u;
+const SKIP_LINE_RE = /FIN DE LA JORNADA|AGENDA DEPORTIVA/i;
+const LABEL_LINE_RE = /^(?:📺|📡|🔗|👉|➡️?)\s*\S*\s*$/u;
+const MONTHS = {
+  enero: 1, febrero: 2, marzo: 3, abril: 4, mayo: 5, junio: 6,
+  julio: 7, agosto: 8, septiembre: 9, setiembre: 9, octubre: 10, noviembre: 11, diciembre: 12,
+};
 const EMOJI_CLEAN_RE = /[\p{Extended_Pictographic}\p{Regional_Indicator}\uFE0F\u200D\u20E3\u{E0020}-\u{E007F}]/gu;
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
 let cachedAgenda = { key: '', at: 0, events: [] };
 
-export function getTelegraphSlugsForDate(date = new Date()) {
-  const d = date instanceof Date ? date : new Date(date);
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return [
-    `Agenda-deportiva-la-flotilla-${mm}-${dd}`,
-    `Agenda-deportiva-la-flotilla-${dd}-${mm}`,
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function slugDate(d) {
+  return { mm: pad2(d.getMonth() + 1), dd: pad2(d.getDate()) };
+}
+
+/**
+ * Direcciones candidatas para la agenda del día `date`, por orden de preferencia.
+ * La víspera va primero porque es donde se suele publicar.
+ */
+export function getTelegraphSlugsForDate(date = new Date(), base = DEFAULT_BASE) {
+  const d = date instanceof Date ? new Date(date.getTime()) : new Date(date);
+  const prev = new Date(d.getTime());
+  prev.setDate(prev.getDate() - 1);
+  const a = slugDate(d);
+  const p = slugDate(prev);
+  const list = [
+    `${base}-${p.mm}-${p.dd}`,
+    `${base}-${a.mm}-${a.dd}`,
+    `${base}-${p.mm}-${p.dd}-2`,
+    `${base}-${a.mm}-${a.dd}-2`,
+    `${base}-${a.dd}-${a.mm}`,
+    `${base}-${p.dd}-${p.mm}`,
   ];
+  return [...new Set(list)];
+}
+
+/** Lee "📅 VIERNES 4 DE DICIEMBRE DE 2026" → { day: 4, month: 12, year: 2026 }. */
+export function parseAgendaDate(line) {
+  const s = String(line || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const m = s.match(/(\d{1,2})\s+de\s+([a-z]+)(?:\s+(?:de|del)\s+(\d{4}))?/);
+  if (!m || !MONTHS[m[2]]) return null;
+  return { day: Number(m[1]), month: MONTHS[m[2]], year: m[3] ? Number(m[3]) : null };
 }
 
 function normalizeTeam(name) {
@@ -67,83 +116,125 @@ export function matchEventTeams(titleA, titleB) {
     return false;
   };
 
-  const m1 = hasIntersection(t1A, t1B);
-  const m2 = hasIntersection(t2A, t2B);
-  if (m1 && m2) return true;
-
-  const m1Rev = hasIntersection(t1A, t2B);
-  const m2Rev = hasIntersection(t2A, t1B);
-  return m1Rev && m2Rev;
+  if (hasIntersection(t1A, t1B) && hasIntersection(t2A, t2B)) return true;
+  return hasIntersection(t1A, t2B) && hasIntersection(t2A, t1B);
 }
 
-/** Parsea nodos JSON de la API de Telegraph o un texto completo con saltos de línea. */
+/** Convierte los nodos JSON de la API de Telegraph en líneas de texto (con los href de los enlaces). */
+function nodesToLines(nodes) {
+  const parts = [];
+  const walk = (node) => {
+    if (!node) return;
+    if (typeof node === 'string') { parts.push(node); return; }
+    const tag = node.tag;
+    const isBlock = ['p', 'h3', 'h4', 'header', 'figure', 'div', 'li', 'blockquote', 'aside', 'pre'].includes(tag);
+    if (isBlock) parts.push('\n');
+    if (tag === 'br') parts.push('\n');
+    const before = parts.length;
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) walk(child);
+    }
+    // Enlace con texto ("Ver aquí") cuyo destino real está solo en el href
+    const href = node.attrs?.href;
+    if (tag === 'a' && typeof href === 'string' && /^(?:https?|acestream):\/\//i.test(href)) {
+      const inner = parts.slice(before).join('');
+      if (!inner.includes(href)) parts.push(` ${href} `);
+    }
+    if (isBlock) parts.push('\n');
+  };
+  for (const node of nodes) walk(node);
+  return parts.join('').split(/\r?\n/);
+}
+
+/** Título y competición a partir de las líneas de texto que siguen a la hora. */
+function finishTitle(ev) {
+  const parts = ev.titleParts.filter(Boolean);
+  const match = parts.find(p => isMatchLine(p));
+  if (match) {
+    ev.title = cleanEventText(match);
+    const rest = parts.filter(p => p !== match).join(' · ');
+    if (rest) ev.competition = ev.competition ? `${ev.competition} · ${rest}` : rest;
+  } else {
+    ev.title = parts.join(' · ') || ev.competition || 'Evento';
+  }
+  delete ev.titleParts;
+  return ev;
+}
+
+/**
+ * Parsea nodos JSON de la API de Telegraph o un texto completo con saltos de línea.
+ * Devuelve un array de eventos con la propiedad extra `pageDate` ({ day, month, year } o null).
+ */
 export function parseTelegraphContent(nodesOrText) {
   let lines = [];
-  if (typeof nodesOrText === 'string') {
-    lines = nodesOrText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  } else if (Array.isArray(nodesOrText)) {
-    const textParts = [];
-    const walk = node => {
-      if (!node) return;
-      if (typeof node === 'string') {
-        textParts.push(node);
-        return;
-      }
-      const tag = node.tag;
-      const isBlock = ['p', 'h3', 'h4', 'header', 'figure', 'div'].includes(tag);
-      if (isBlock) textParts.push('\n');
-      if (tag === 'br') textParts.push('\n');
-      if (Array.isArray(node.children)) {
-        for (const child of node.children) walk(child);
-      }
-      if (isBlock) textParts.push('\n');
-    };
-    for (const node of nodesOrText) walk(node);
-    lines = textParts.join('').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  }
+  if (typeof nodesOrText === 'string') lines = nodesOrText.split(/\r?\n/);
+  else if (Array.isArray(nodesOrText)) lines = nodesToLines(nodesOrText);
+  lines = lines.map(l => l.trim()).filter(Boolean);
 
   const events = [];
+  let pageDate = null;
   let curSport = '';
   let curComp = '';
   let curEv = null;
 
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line || line.includes('━━━') || /FIN DE LA JORNADA|AGENDA DEPORTIVA/i.test(line)) continue;
+  const push = () => {
+    if (curEv && curEv.links.length) events.push(finishTitle(curEv));
+    curEv = null;
+  };
 
-    if (SPORT_PREFIX_RE.test(line)) {
-      curSport = cleanEventText(line);
+  for (const line of lines) {
+    if (SEPARATOR_RE.test(line)) { push(); continue; }
+    if (line.startsWith('📅') || (!pageDate && /^\W*(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\b/i.test(line))) {
+      const d = parseAgendaDate(line);
+      if (d && !pageDate) pageDate = d;
+      if (line.startsWith('📅')) continue;
+    }
+    if (SKIP_LINE_RE.test(line)) continue;
+
+    const links = extractLinksFromLine(line);
+    const textPart = cleanEventText(line.replace(/\b(?:https?|acestream):\/\/[^\s<>"'`]+/gi, ' ').replace(/\b[a-f0-9]{40}\b/gi, ' '));
+
+    // Deporte / competición: abre un bloque nuevo
+    if (!links.length && SPORT_PREFIX_RE.test(line)) {
+      push();
+      if (line.startsWith('🏆')) curComp = textPart;
+      else { curSport = textPart; curComp = textPart; }
       continue;
     }
-    if (line.startsWith('🏆')) {
-      curComp = cleanEventText(line.replace('🏆', ''));
-      continue;
-    }
 
-    const timeMatch = line.match(TIME_LINE_RE);
+    const timeMatch = textPart && textPart.length <= 160 ? textPart.match(LEAD_TIME_RE) : null;
     if (timeMatch) {
-      if (curEv && curEv.links.length) events.push(curEv);
+      push();
       const h = Number(timeMatch[1]);
       const m = Number(timeMatch[2]);
-      const title = cleanEventText(timeMatch[3]);
+      const rest = cleanEventText(timeMatch[3] || '');
       curEv = {
-        time: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`,
+        time: `${pad2(h)}:${pad2(m)}`,
         minutes: h * 60 + m,
-        title,
+        titleParts: rest ? [rest] : [],
+        title: '',
         sport: curSport,
         competition: curComp,
-        links: [],
+        links: [...links],
       };
       continue;
     }
 
-    const urls = (line.match(URL_RE) || []).map(u => u.replace(/[),.;:!?»”’\]]+$/u, '')).filter(Boolean);
-    if (urls.length && curEv) {
-      curEv.links.push(...urls);
+    if (links.length) {
+      if (curEv) curEv.links.push(...links);
+      continue;
     }
-  }
 
-  if (curEv && curEv.links.length) events.push(curEv);
+    // Etiquetas tipo "📺 Acestream": no son título
+    if (LABEL_LINE_RE.test(line) || /^acestream$/i.test(textPart)) continue;
+
+    // Texto tras la hora y antes de los enlaces: partido, prueba o sesión
+    if (curEv && !curEv.links.length && textPart) curEv.titleParts.push(textPart);
+  }
+  push();
+
+  for (const ev of events) ev.links = [...new Set(ev.links)];
+  Object.defineProperty(events, 'pageDate', { value: pageDate, enumerable: false });
   return events;
 }
 
@@ -152,72 +243,72 @@ export function parseTelegraphHtml(html) {
   const articleMatch = String(html).match(/<article[^>]*>([\s\S]*?)<\/article>/i);
   const content = articleMatch ? articleMatch[1] : html;
   const text = content
+    // El destino de los enlaces <a href="acestream://…">texto</a> se conserva como texto
+    .replace(/<a\b[^>]*href=["']((?:https?|acestream):\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href, inner) => (inner.includes(href) ? inner : `${inner} ${href}`))
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/p>/gi, '\n')
+    .replace(/<\/(p|h3|h4|li|div|blockquote)>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"');
+    .replace(/&quot;/g, '"')
+    .replace(/&nbsp;/g, ' ');
   return parseTelegraphContent(text);
 }
 
-/**
- * Descarga y parsea la agenda diaria de Telegra.ph.
- * Primero usa la API pública oficial (CORS abierto para navegadores y móvil).
- * Si falla, usa fetchPageHtml con proxies/CapacitorHttp como respaldo.
- */
-export async function fetchDailyTelegraphAgenda(date = new Date()) {
-  const slugs = getTelegraphSlugsForDate(date);
-  const primarySlug = slugs[0];
-  if (cachedAgenda.key === primarySlug && Date.now() - cachedAgenda.at < CACHE_TTL_MS) {
-    return cachedAgenda.events;
-  }
-
-  for (const slug of slugs) {
-    try {
-      // 1. API oficial pública de Telegraph
-      const apiUrl = `https://api.telegra.ph/getPage/${slug}?return_content=true`;
-      let data = null;
-      try {
-        const res = await fetch(apiUrl, { credentials: 'omit' });
-        if (res.ok) {
-          const json = await res.json();
-          if (json?.ok && json?.result?.content) {
-            data = json.result.content;
-          }
-        }
-      } catch (_) {}
-
-      if (data) {
-        const events = parseTelegraphContent(data);
-        if (events.length) {
-          cachedAgenda = { key: primarySlug, at: Date.now(), events };
-          return events;
-        }
-      }
-
-      // 2. Fallback descargando la página web
-      const pageUrl = `https://telegra.ph/${slug}`;
-      const html = await fetchPageHtml(pageUrl, 6000);
-      if (html) {
-        const events = parseTelegraphHtml(html);
-        if (events.length) {
-          cachedAgenda = { key: primarySlug, at: Date.now(), events };
-          return events;
-        }
-      }
-    } catch (e) {
-      console.warn(`[telegraphAgenda] Error leyendo ${slug}:`, e);
+async function fetchTelegraphPage(slug) {
+  // 1. API oficial pública de Telegraph (CORS abierto)
+  try {
+    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const t = setTimeout(() => ctl?.abort(), 7000);
+    const res = await fetch(`https://api.telegra.ph/getPage/${slug}?return_content=true`, { credentials: 'omit', signal: ctl?.signal });
+    clearTimeout(t);
+    if (res.ok) {
+      const json = await res.json();
+      if (json?.ok && json?.result?.content) return { slug, events: parseTelegraphContent(json.result.content) };
+      if (json?.error === 'PAGE_NOT_FOUND') return null;
     }
-  }
+  } catch (_) {}
+  // 2. Respaldo: la página web (APK sin CORS / proxies en la web)
+  const html = await fetchPageHtml(`https://telegra.ph/${slug}`, 6000).catch(() => '');
+  if (!html || /PAGE_NOT_FOUND|404 Not Found/i.test(html.slice(0, 2000))) return null;
+  return { slug, events: parseTelegraphHtml(html) };
+}
 
-  return [];
+function sameDay(pageDate, d) {
+  return pageDate && pageDate.day === d.getDate() && pageDate.month === d.getMonth() + 1
+    && (!pageDate.year || pageDate.year === d.getFullYear());
+}
+
+/**
+ * Descarga y parsea la agenda de Telegra.ph del día `date`.
+ * Se piden a la vez las direcciones candidatas y se elige la que trae ese día en su cabecera.
+ */
+export async function fetchDailyTelegraphAgenda(date = new Date(), base = DEFAULT_BASE) {
+  const d = date instanceof Date ? date : new Date(date);
+  const key = `${base}|${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  if (cachedAgenda.key === key && Date.now() - cachedAgenda.at < CACHE_TTL_MS) return cachedAgenda.events;
+
+  const slugs = getTelegraphSlugsForDate(d, base);
+  const pages = (await Promise.all(slugs.map(s => fetchTelegraphPage(s).catch(() => null)))).filter(p => p && p.events.length);
+  const { mm, dd } = slugDate(d);
+  const sameDateSlug = (s) => s.endsWith(`-${mm}-${dd}`) || s.endsWith(`-${dd}-${mm}`);
+
+  // 1. Página cuya cabecera dice ese día (la de más eventos si hay varias)
+  let chosen = pages.filter(p => sameDay(p.events.pageDate, d)).sort((a, b) => b.events.length - a.events.length)[0];
+  // 2. Sin cabecera de fecha: la que lleva la fecha del día en la dirección
+  if (!chosen) chosen = pages.find(p => !p.events.pageDate && sameDateSlug(p.slug));
+  const events = chosen ? chosen.events : [];
+  if (chosen) console.info(`[telegraphAgenda] Agenda del ${d.getDate()}/${d.getMonth() + 1} leída de ${chosen.slug}: ${events.length} eventos`);
+  else console.info(`[telegraphAgenda] No hay agenda de Telegra.ph para el ${d.getDate()}/${d.getMonth() + 1} (${slugs.join(', ')})`);
+  cachedAgenda = { key, at: Date.now(), events };
+  return events;
 }
 
 /**
  * Cruza una lista de eventos (p. ej. leídos de Telegram) con las guías (Telegra.ph y Fuentes Guía TV).
- * Asigna hora, minutos y enlaces Acestram coincidentes a los eventos que no los tenían.
+ * Asigna hora, minutos y enlaces AceStream coincidentes a los eventos que no los tenían.
+ * Marca en `usedGuides` (Set opcional) las entradas de la guía que han casado con algún evento.
  */
-export function enrichEventsWithGuide(events, guideEvents) {
+export function enrichEventsWithGuide(events, guideEvents, usedGuides = null) {
   if (!Array.isArray(events) || !events.length || !Array.isArray(guideEvents) || !guideEvents.length) {
     return events;
   }
@@ -227,6 +318,7 @@ export function enrichEventsWithGuide(events, guideEvents) {
       && (ev.minutes == null || g.minutes == null || Math.abs(ev.minutes - g.minutes) <= 60));
     const matched = candidates.sort((a, b) => Math.abs((a.minutes ?? 0) - (ev.minutes ?? 0)) - Math.abs((b.minutes ?? 0) - (ev.minutes ?? 0)))[0];
     if (matched) {
+      usedGuides?.add(matched);
       if (!ev.time || ev.time === '--:--') {
         ev.time = matched.time;
         ev.minutes = matched.minutes;

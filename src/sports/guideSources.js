@@ -164,7 +164,10 @@ async function readGuideItems(guide, range) {
   const type = detectGuideType(guide.url);
   if (type === 'telegraph') {
     const date = range?.startSec ? new Date(range.startSec * 1000) : new Date();
-    const list = await fetchDailyTelegraphAgenda(date);
+    // Base de la dirección configurada (sin la fecha): https://telegra.ph/Agenda-deportiva-la-flotilla[-12-03]
+    let base = '';
+    try { base = decodeURIComponent(new URL(guide.url).pathname.replace(/^\/+|\/+$/g, '')).replace(/-\d{1,2}-\d{1,2}(?:-\d+)?$/, ''); } catch (_) {}
+    const list = await fetchDailyTelegraphAgenda(date, base || undefined);
     // La agenda de Telegra.ph ya trae hora local y, a veces, enlaces acestream
     return { type, local: list.map(ev => {
       const minutes = ev.minutes != null ? ev.minutes + (guide.offset || 0) * 60 : null;

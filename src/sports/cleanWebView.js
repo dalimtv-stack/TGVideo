@@ -13,6 +13,34 @@ function getZoom() {
   return parseFloat(document.documentElement.style.zoom) || 1.0;
 }
 
+// Elemento a pantalla completa de referencia (la capa .live-player) para convertir coordenadas CSS de la
+// app en píxeles de la vista nativa. Antes se multiplicaba siempre por el zoom de Android TV, pero desde
+// Chrome/WebView 128 (zoom CSS estandarizado) getBoundingClientRect ya devuelve medidas con el zoom
+// aplicado: se multiplicaba dos veces, el visor nativo empezaba más arriba y tapaba la parte de abajo de
+// la barra superior (OSD cortado) y el puntero no coincidía con el sitio pulsado.
+let refEl = null;
+export function setCleanViewerReference(el) {
+  refEl = el || null;
+}
+
+function sane(v) {
+  return Number.isFinite(v) && v > 0.2 && v < 5 ? v : null;
+}
+
+/** Escala para medidas de getBoundingClientRect (p. ej. el borde inferior de la barra superior). */
+function rectScale() {
+  if (typeof window === 'undefined') return 1.0;
+  const w = refEl?.getBoundingClientRect?.().width || document.documentElement.getBoundingClientRect().width;
+  return sane(window.innerWidth / w) || getZoom();
+}
+
+/** Escala para coordenadas en píxeles de la capa (clientWidth), las que usa el puntero del mando. */
+function clientScale() {
+  if (typeof window === 'undefined') return 1.0;
+  const w = refEl?.clientWidth;
+  return (w && sane(window.innerWidth / w)) || rectScale();
+}
+
 /** true si estamos en la APK y el plugin nativo está registrado (requiere APK nueva). */
 export function isCleanViewerAvailable() {
   const isNative = typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.() || window.Capacitor?.platform === 'android');
@@ -35,10 +63,9 @@ export async function openCleanViewer({ url, top = 0, mode = 'player', onLoaded,
   if (onNavigated && plugin.addListener) {
     try { handles.push(await plugin.addListener('navigated', (ev) => onNavigated(ev || {}))); } catch (_) {}
   }
-  const z = getZoom();
   await plugin.open({
     url,
-    top: Math.max(0, Math.round(top * z)),
+    top: Math.max(0, Math.round(top * rectScale())),
     script: buildViewerScript(mode),
     adHosts: AD_HOST_PATTERNS,
     // En "Solo reproductor" no se cargan imágenes de la web (banners, carteles de apuestas…)
@@ -48,19 +75,19 @@ export async function openCleanViewer({ url, top = 0, mode = 'player', onLoaded,
 }
 
 export function setCleanViewerTop(top) {
-  const z = getZoom();
+  const z = rectScale();
   getPlugin()?.setBounds?.({ top: Math.max(0, Math.round(top * z)) })?.catch?.(() => {});
 }
 
 /** Puntero dibujado encima del visor. scroll = true lo muestra en modo desplazamiento (azul, cuadrado). */
 export function setCleanViewerCursor(x, y, visible = true, scroll = false) {
-  const z = getZoom();
+  const z = clientScale();
   getPlugin()?.setCursor?.({ x: Math.round(x * z), y: Math.round(y * z), visible, scroll })?.catch?.(() => {});
 }
 
 /** Desplaza la web arrastrando desde el puntero (dy > 0 baja la página). Requiere la APK nueva. */
 export function scrollCleanViewer(x, y, dx, dy) {
-  const z = getZoom();
+  const z = clientScale();
   getPlugin()?.scroll?.({ x: Math.round(x * z), y: Math.round(y * z), dx: Math.round(dx * z), dy: Math.round(dy * z) })?.catch?.(() => {});
 }
 
@@ -70,7 +97,7 @@ export async function goBackCleanViewer() {
 }
 
 export function tapCleanViewer(x, y) {
-  const z = getZoom();
+  const z = clientScale();
   getPlugin()?.tap?.({ x: Math.round(x * z), y: Math.round(y * z) })?.catch?.(() => {});
 }
 

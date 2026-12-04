@@ -10,8 +10,8 @@ import { keepScreenOn } from '../player/wakeLock.js';
 import { isSnifferAvailable, resolveStream, cancelSniffer } from './streamSniffer.js';
 import { prepareCleanPage, findPlayerEmbedUrl } from './adShield.js';
 import { fetchPageHtml } from './webExtractor.js';
-import { checkFrameable } from './frameCheck.js';
-import { isCleanViewerAvailable, openCleanViewer, closeCleanViewer, setCleanViewerTop, tapCleanViewer, goBackCleanViewer } from './cleanWebView.js';
+import { checkFrameable, probeLink } from './frameCheck.js';
+import { isCleanViewerAvailable, openCleanViewer, closeCleanViewer, setCleanViewerTop, tapCleanViewer, goBackCleanViewer, setCleanViewerReference } from './cleanWebView.js';
 import { createRemoteCursor } from './remoteCursor.js';
 
 function esc(str) {
@@ -48,7 +48,50 @@ function getWebModePref() {
 function setWebModePref(mode) {
   try { localStorage.setItem('tgv_live_web_mode', mode); } catch (_) {}
 }
-const SNIFF_TIMEOUT_MS = 15000;
+const SNIFF_TIMEOUT_MS = 9000;
+// Webs donde el detector de señal ya falló: durante unas horas se abren directamente, sin esperar.
+const SNIFF_MEMORY_KEY = 'tgv_live_sniff_hosts_v1';
+const SNIFF_FAIL_TTL_MS = 12 * 60 * 60 * 1000;
+
+function hostKey(url) {
+  try {
+    const h = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+    const p = h.split('.');
+    return p.length > 2 ? p.slice(-2).join('.') : h;
+  } catch (_) { return ''; }
+}
+function readSniffMemory() {
+  try { return JSON.parse(localStorage.getItem(SNIFF_MEMORY_KEY) || '{}') || {}; } catch (_) { return {}; }
+}
+function rememberSniff(url, ok) {
+  const k = hostKey(url);
+  if (!k) return;
+  const mem = readSniffMemory();
+  mem[k] = { ok: Boolean(ok), at: Date.now() };
+  // Se guardan como mucho 200 webs (las más recientes)
+  const entries = Object.entries(mem).sort((a, b) => b[1].at - a[1].at).slice(0, 200);
+  try { localStorage.setItem(SNIFF_MEMORY_KEY, JSON.stringify(Object.fromEntries(entries))); } catch (_) {}
+}
+/** 'ok' | 'failed' | '' según lo que pasó la última vez con esta web. */
+function sniffHistory(url) {
+  const e = readSniffMemory()[hostKey(url)];
+  if (!e) return '';
+  if (e.ok) return 'ok';
+  return Date.now() - e.at < SNIFF_FAIL_TTL_MS ? 'failed' : '';
+}
+
+/**
+ * ¿Merece la pena buscar la señal directa con el WebView oculto?
+ * No si la web ya falló hace poco o si la página no tiene ningún indicio de reproductor (ni <video>,
+ * ni hls.js/JW Player/…, ni .m3u8, ni iframes): antes se esperaba siempre ~15 s para nada.
+ */
+function shouldSniff(url, probe) {
+  const past = sniffHistory(url);
+  if (past === 'ok') return true;
+  if (past === 'failed') return false;
+  if (probe?.kind === 'html' && probe.hints && !probe.hints.video && !probe.hints.iframe) return false;
+  return true;
+}
 
 /**
  * Fase previa para webs de retransmisión: busca la señal real con el WebView oculto nativo.
@@ -65,9 +108,10 @@ function sniffPhase({ url, title, subtitle, mount }) {
             <div class="live-player-title">${esc(title)}</div>
             ${subtitle ? `<div class="live-player-subtitle">${esc(subtitle)}</div>` : ''}
           </div>
+          <button type="button" class="player-osd-action-btn" id="pl-btn-skip" data-focusable title="Abrir la web sin esperar">Abrir la web ›</button>
           <span class="live-player-badge is-web">● BUSCANDO SEÑAL</span>
         </div>
-        <div class="live-player-status" id="live-status">Buscando la señal del directo…</div>
+        <div class="live-player-status" id="live-status">Buscando la señal del directo… (unos segundos)</div>
       </div>
     </div>`;
 
@@ -84,15 +128,30 @@ function sniffPhase({ url, title, subtitle, mount }) {
       finish({ status: 'closed' });
     };
 
-    registerPlayerController({ close: abort, onSelect: () => {}, onPlayPause: () => {} });
+    // Saltar la búsqueda: se abre la web directamente (no cuenta como fallo de la web)
+    const skip = () => {
+      cancelSniffer();
+      finish({ status: 'skipped' });
+    };
     const backBtn = mount.querySelector('#pl-btn-back');
-    if (backBtn) {
-      backBtn.onclick = abort;
-      backBtn.focus();
-    }
+    const skipBtn = mount.querySelector('#pl-btn-skip');
+    const toggle = () => ((document.activeElement === skipBtn ? backBtn : skipBtn) || backBtn)?.focus();
+    registerPlayerController({
+      close: abort,
+      onLeft: toggle,
+      onRight: toggle,
+      onSelect: () => (document.activeElement === skipBtn ? skip() : abort()),
+      onPlayPause: skip,
+    });
+    if (backBtn) backBtn.onclick = abort;
+    if (skipBtn) {
+      skipBtn.onclick = skip;
+      skipBtn.focus();
+    } else backBtn?.focus();
 
     resolveStream({ url, timeoutMs: SNIFF_TIMEOUT_MS })
       .then((stream) => finish({ status: 'ok', stream }))
+      // (si el usuario ya saltó o cerró, finish no hace nada)
       .catch((err) => {
         if (err?.code === 'CANCELLED') finish({ status: 'closed' });
         else finish({ status: 'failed', message: err?.message || 'No se encontró señal' });
@@ -132,16 +191,41 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
   if (!mount) mount = document.getElementById('app');
   // pageUrl: la web original del evento. `url` puede ser ya el reproductor embebido que se extrajo de ella;
   // "Web original" y "Limpieza fuerte" deben cargar SIEMPRE la web original, no el embed.
-  const webUrl = pageUrl && /^https?:\/\//i.test(pageUrl) ? pageUrl : url;
+  let webUrl = pageUrl && /^https?:\/\//i.test(pageUrl) ? pageUrl : url;
   const isIframe = mime === 'iframe' || mime === 'text/html';
   const ExoPlayerPlugin = window.Capacitor?.Plugins?.ExoPlayerPlugin;
   const useExo = !isIframe && isNativeAndroid() && Boolean(ExoPlayerPlugin);
 
+  // Webs: primero se resuelve el acortador (cutt.ly…) y se mira qué hay detrás (resultado en caché).
+  // El visor nativo y el detector bloquean los saltos automáticos a otro dominio: con la dirección del
+  // acortador se quedaban en negro. Si detrás hay un directo .m3u8 o un vídeo, se reproduce tal cual.
+  let probe = null;
+  if (isIframe && !isTrustedEmbed(url)) {
+    if (!mount.innerHTML.trim()) mount.innerHTML = '<div class="player live-player" style="background:#000"></div>';
+    probe = await probeLink(webUrl).catch(() => null);
+    if (probe?.finalUrl && /^https?:\/\//i.test(probe.finalUrl) && probe.finalUrl !== webUrl) {
+      if (url === webUrl) url = probe.finalUrl;
+      webUrl = probe.finalUrl;
+    }
+    if (probe?.kind === 'hls' || probe?.kind === 'video') {
+      return playLiveUrl({
+        url: probe.finalUrl || url,
+        mime: probe.kind === 'hls' ? 'application/x-mpegURL' : 'video/mp4',
+        headers,
+        skipSniff: true,
+        title, subtitle, mount, onClose, onError,
+      });
+    }
+  }
+
   // Webs de retransmisión en el APK: extraer primero la señal real (sin web visible, sin anuncios)
   let sniffFailed = false;
   // (los reproductores oficiales —YouTube, Twitch, Dailymotion— se cargan tal cual, sin rastrear)
-  if (isIframe && !skipSniff && !isTrustedEmbed(url) && isNativeAndroid() && ExoPlayerPlugin && isSnifferAvailable()) {
+  if (isIframe && !skipSniff && !isTrustedEmbed(url) && isNativeAndroid() && ExoPlayerPlugin && isSnifferAvailable()
+    && shouldSniff(webUrl, probe)) {
     const result = await sniffPhase({ url: webUrl, title, subtitle, mount });
+    if (result.status === 'ok') rememberSniff(webUrl, true);
+    else if (result.status === 'failed') rememberSniff(webUrl, false);
     if (result.status === 'closed') {
       mount.innerHTML = '';
       onClose?.();
@@ -160,8 +244,10 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
         onError,
       });
     }
-    console.warn('[livePlayer] Sin señal directa, se usa el reproductor web:', result.message);
-    sniffFailed = true;
+    if (result.status === 'failed') {
+      console.warn('[livePlayer] Sin señal directa, se usa el reproductor web:', result.message);
+      sniffFailed = true;
+    }
   }
 
   let closed = false;
@@ -437,14 +523,19 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
         };
       }
 
+      let nativeOpenedAt = 0;
       const openNative = async (mode) => {
         apkMode = mode;
+        nativeOpenedAt = Date.now();
         started = false;
         if (cleanBtn) cleanBtn.textContent = WEB_MODE_LABEL[mode];
         if (badge) badge.textContent = WEB_MODE_BADGE[mode];
         setStatus(mode === 'player' ? 'Cargando la web sin publicidad (solo reproductor)…' : 'Cargando la web original…');
         try { removeLoaded?.(); } catch (_) {}
         try {
+          // Referencia a pantalla completa para convertir medidas de la app en píxeles nativos
+          // (con zoom de Android TV la barra superior quedaba tapada: OSD cortado)
+          setCleanViewerReference(mount.querySelector('.live-player'));
           const top = topBar ? Math.ceil(topBar.getBoundingClientRect().bottom) : 0;
           removeLoaded = await openCleanViewer({
             url: webUrl,
@@ -452,10 +543,19 @@ export async function playLiveUrl({ url, mime = '', headers = null, skipSniff = 
             mode,
             onLoaded: () => { isPlaying = true; markStarted(); },
             // "Página anterior" del propio visor (p. ej. tras pulsar el botón que abre el reproductor externo)
-            onNavigated: (ev) => { if (nativeBackBtn) nativeBackBtn.style.display = ev?.canGoBack ? '' : 'none'; },
+            onNavigated: (ev) => {
+              if (nativeBackBtn) nativeBackBtn.style.display = ev?.canGoBack ? '' : 'none';
+              // La web se ha vaciado sola (protección anti-bots o redirección bloqueada): se avisa
+              if (/^about:blank/i.test(ev?.url || '') && !closed && Date.now() - nativeOpenedAt > 3000) {
+                setStatus('La web se ha cerrado sola (puede tener protección contra apps). Prueba otro enlace o ábrela en el navegador.');
+              }
+            },
           });
           if (closed) { await closeCleanViewer(); return false; }
           nativeViewerActive = true;
+          // Reajuste cuando la barra ya tiene su tamaño definitivo (fuentes y safe-area cargadas)
+          setTimeout(() => { if (!closed) fitViewport(); }, 300);
+          setTimeout(() => { if (!closed) fitViewport(); }, 1200);
           if (nativeBackBtn) nativeBackBtn.style.display = 'none';
           cursor?.center();
           return true;

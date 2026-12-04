@@ -7,7 +7,7 @@
 //    lo que lee la app: así se cargan los eventos del día con una sola descarga pequeña.
 // Cada actualización REEMPLAZA el documento del mismo mensaje (se edita), no envía otro.
 import { Api } from 'telegram';
-import { classifyLink } from './eventsParser.js';
+import { classifyLink, isViewableLink } from './eventsParser.js';
 
 export const AGENDA_PREFIX = 'tgvideo-agenda-';
 export const AGENDA_FORMAT = 'tgvideo-agenda';
@@ -93,7 +93,7 @@ export function buildAgendaHtml(payload, display = []) {
       <tr>
         <td class="h">${esc(ev.time || '—')}</td>
         <td><strong>${esc(ev.title)}</strong>${ev.competition ? `<br><small>${esc(ev.competition)}</small>` : ''}${ev.sources?.length ? `<br><small class="s">${esc(ev.sources.join(' · '))}</small>` : ''}</td>
-        <td>${(ev.links || []).map((u, i) => `<a href="${esc(u)}">${esc(linkLabel(u))} ${i + 1}</a>`).join('<br>')}</td>
+        <td>${(ev.links || []).filter(isViewableLink).map((u, i) => `<a href="${esc(u)}">${esc(linkLabel(u))} ${i + 1}</a>`).join('<br>')}</td>
       </tr>`).join('');
   const json = JSON.stringify(payload).replace(/</g, '\\u003c');
   return `<!doctype html>

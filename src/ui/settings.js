@@ -249,6 +249,8 @@ export function modal(title, body, subtitle = '', onClose = null) {
   const previousFocus = document.activeElement;
   const overlay = document.createElement('div');
   overlay.className = 'settings-overlay';
+  // Abierto desde el panel de perfil de la skin Android TV: se muestra como hoja lateral
+  if (document.querySelector('.settings-overlay.tvp')) overlay.classList.add('tv-sheet');
   const subtitleHtml = subtitle ? `<div class="modal-subtitle" style="font-size:0.85rem;color:#aaa;margin-top:0.35rem;font-weight:normal;word-break:break-word;">${subtitle}</div>` : '';
   overlay.innerHTML = `<section class="settings-dialog" role="dialog" aria-modal="true" aria-label="${esc(title)}"><header style="align-items:flex-start;"><div><h2 style="font-size:1.15rem;word-break:break-all;line-height:1.35;">${esc(title)}</h2>${subtitleHtml}</div><button class="btn-icon" data-focusable aria-label="Cerrar">×</button></header>${body}</section>`;
   document.body.append(overlay);
@@ -417,7 +419,21 @@ export function modal(title, body, subtitle = '', onClose = null) {
   return { overlay, close };
 }
 
+/** Muestra solo los bloques (fieldset[data-sec]) pedidos; devuelve true si se filtró algo. */
+function filterSections(overlay, only) {
+  if (!Array.isArray(only) || !only.length) return false;
+  overlay.querySelectorAll('fieldset[data-sec]').forEach(fs => {
+    if (!only.includes(fs.dataset.sec)) fs.style.display = 'none';
+  });
+  return true;
+}
+
 export async function showProfileMenu({ profile, sync, onSwitch, onChanged, onGlobalChanged, onOpenAdmin, libraryTitles = [] }) {
+  // Skin Android TV: panel lateral a pantalla completa con la estructura reorganizada
+  if (typeof document !== 'undefined' && document.documentElement.classList.contains('skin-androidtv')) {
+    const { showTvProfilePanel } = await import('../skins/androidtv/tvProfilePanel.js');
+    return showTvProfilePanel({ profile, sync, onSwitch, onChanged, onGlobalChanged, onOpenAdmin, libraryTitles });
+  }
   const isApk = isAndroidApp();
   let updateInfo = null;
 
@@ -552,7 +568,7 @@ export async function showProfileMenu({ profile, sync, onSwitch, onChanged, onGl
 }
 
 // 4. Ajustes de desarrollador: Registro de log en Telegram (cada 60 segundos)
-function developerSettings(profile, sync) {
+export function developerSettings(profile, sync) {
   const isEnabled = isDevLogEnabled();
 
   const { overlay, close } = modal('Desarrollador', `
@@ -642,7 +658,7 @@ function developerSettings(profile, sync) {
 }
 
 // 1. Ajustes de perfil: Nombre y Avatar
-function profileSettings(profile, sync, onChanged) {
+export function profileSettings(profile, sync, onChanged) {
   let selectedAvatar = profile.avatar || '👤';
 
   const { overlay, close } = modal('Ajustes de perfil', `
@@ -697,7 +713,7 @@ function profileSettings(profile, sync, onChanged) {
 
 // 2. Ajustes de dispositivo: Reproductor, salto y tamaño de interfaz
 // Ajustes de cuenta: Configuración de la cuenta Telegram (Normal / Premium) compartida para todos los dispositivos y perfiles
-async function accountSettings(sync, onGlobalChanged) {
+export async function accountSettings(sync, onGlobalChanged) {
   let detectedType = null;
   let meInfo = null;
   try {
@@ -780,7 +796,7 @@ async function accountSettings(sync, onGlobalChanged) {
   };
 }
 
-function deviceSettings(profile, sync, onChanged) {
+export function deviceSettings(profile, sync, onChanged, opts = {}) {
   const devSettings = getDeviceSettings(profile);
   const isAndroidApp = typeof window !== 'undefined' &&
     (window.Capacitor?.isNativePlatform?.() || window.Capacitor?.platform === 'android');
@@ -800,9 +816,9 @@ function deviceSettings(profile, sync, onChanged) {
                 </div>
               </label>` : '';
 
-  const { overlay, close } = modal('Ajustes de dispositivo', `
+  const { overlay, close } = modal(opts.title || 'Ajustes de dispositivo', `
     <form class="device-settings-form">
-      <fieldset class="settings-section">
+      <fieldset class="settings-section" data-sec="player">
             <legend class="settings-legend">Reproductor</legend>
             <div class="settings-radios">
               ${exoPlayerOption}
@@ -825,7 +841,7 @@ function deviceSettings(profile, sync, onChanged) {
             </div>
           </fieldset>
 
-          <fieldset class="settings-section">
+          <fieldset class="settings-section" data-sec="playback">
             <legend class="settings-legend">Reproducción e Interfaz</legend>
             <div class="settings-field-row">
               <label class="settings-label-inline">
@@ -843,7 +859,7 @@ function deviceSettings(profile, sync, onChanged) {
             </div>
           </fieldset>
 
-          <fieldset class="settings-section">
+          <fieldset class="settings-section" data-sec="posters">
             <legend class="settings-legend">Portadas en Caché (este dispositivo)</legend>
             <div class="settings-field-row">
               <label class="settings-label-inline">
@@ -890,6 +906,7 @@ function deviceSettings(profile, sync, onChanged) {
   `, 'Estas preferencias se guardan para este equipo sin alterar otros dispositivos');
 
   overlay.querySelector('#btn-device-skin').onclick = () => showSkinSettings(profile, sync, onChanged);
+  if (filterSections(overlay, opts.only)) overlay.querySelector('#btn-device-skin')?.parentElement?.style.setProperty('display', 'none');
 
   overlay.querySelector('#btn-refresh-posters')?.addEventListener('click', async () => {
     const btn = overlay.querySelector('#btn-refresh-posters');
@@ -1043,7 +1060,7 @@ function attachSkinFormNav(overlay) {
 }
 
 // Configuración visual independiente para facilitar futuras skins.
-function showSkinSettings(profile, sync, onChanged) {
+export function showSkinSettings(profile, sync, onChanged, opts = {}) {
   const device = getDeviceSettings(profile);
   const { overlay, close } = modal('Skin', `
     <form class="skin-settings-form">
@@ -1098,6 +1115,9 @@ function showSkinSettings(profile, sync, onChanged) {
   `, 'Personaliza la apariencia de este dispositivo');
   overlay.querySelector('.settings-dialog').classList.add('settings-dialog--fullscreen');
   overlay.querySelector('#btn-skin-news').onclick = () => showNewsSettings(profile, sync, onChanged);
+  // Con la skin Android TV activa la resolución no se aplica (usa unidades nativas de TV): se oculta
+  if (document.documentElement.classList.contains('skin-androidtv')) overlay.querySelector('input[name="pixelZoom"]')?.closest('fieldset')?.style.setProperty('display', 'none');
+  if (opts.hideNews) overlay.querySelector('#btn-skin-news')?.closest('fieldset')?.style.setProperty('display', 'none');
   const skinInput = overlay.querySelector('[name="skin"]');
   overlay.querySelectorAll('.skin-choice-btn').forEach(btn => {
     btn.onclick = () => {
@@ -1196,7 +1216,7 @@ function showSkinSettings(profile, sync, onChanged) {
 }
 
 // 3. Ajustes globales: TMDB y Caché de portadas
-function globalSettings(sync, onChanged, libraryTitles = []) {
+export function globalSettings(sync, onChanged, libraryTitles = [], opts = {}) {
   const ownKey = !!getGlobalConfig().tmdb?.apiKey;
   const demoAvailable = !!import.meta.env?.VITE_TMDB_DEMO_API_KEY;
   const status = ownKey ? 'Usando tu clave personalizada de TMDB.' : demoAvailable ? 'Usando clave demo integrada.' : 'No hay clave demo configurada. Introduce tu clave de TMDB.';
@@ -1207,9 +1227,9 @@ function globalSettings(sync, onChanged, libraryTitles = []) {
   const tvdbStatus = ownTvdbKey ? 'Clave de TheTVDB v4 configurada y activa para completar episodios sin traducir.' : 'Opcional. Introduce tu clave de TheTVDB v4 para obtener títulos y sinopsis de episodios cuando no estén en castellano en TMDB.';
   const currentMaxMb = getCacheMaxMb() || 100;
 
-  const { overlay, close } = modal('Ajustes globales', `
+  const { overlay, close } = modal(opts.title || 'Ajustes globales', `
     <form class="global-settings-form">
-      <fieldset class="settings-section">
+      <fieldset class="settings-section" data-sec="keys">
         <legend class="settings-legend">Metadatos (TMDB)</legend>
         <p class="settings-hint">${status}</p>
         <label>Clave de TMDB
@@ -1218,7 +1238,7 @@ function globalSettings(sync, onChanged, libraryTitles = []) {
         ${ownKey ? `<button class="btn-ghost btn-sm" data-focusable type="button" id="reset-tmdb">${demoAvailable ? 'Usar clave demo' : 'Eliminar clave personalizada'}</button>` : ''}
       </fieldset>
 
-      <fieldset class="settings-section">
+      <fieldset class="settings-section" data-sec="keys">
         <legend class="settings-legend">Imágenes de Fanart.tv</legend>
         <p class="settings-hint">${fanartStatus}</p>
         <label>Clave de Fanart.tv
@@ -1227,7 +1247,7 @@ function globalSettings(sync, onChanged, libraryTitles = []) {
         ${ownFanartKey ? `<button class="btn-ghost btn-sm" data-focusable type="button" id="reset-fanart">Eliminar clave de Fanart.tv</button>` : ''}
       </fieldset>
 
-      <fieldset class="settings-section">
+      <fieldset class="settings-section" data-sec="keys">
         <legend class="settings-legend">Metadatos de episodios (TheTVDB)</legend>
         <p class="settings-hint">${tvdbStatus}</p>
         <label>Clave de TheTVDB v4 (API Key)
@@ -1239,7 +1259,7 @@ function globalSettings(sync, onChanged, libraryTitles = []) {
         ${ownTvdbKey ? `<button class="btn-ghost btn-sm" data-focusable type="button" id="reset-tvdb">Eliminar clave de TheTVDB</button>` : ''}
       </fieldset>
 
-      <fieldset class="settings-section">
+      <fieldset class="settings-section" data-sec="cache">
         <legend class="settings-legend">Caché de portadas</legend>
         <p class="settings-hint">Almacena las carátulas en el dispositivo para no descargarlas continuamente.</p>
         <label>Límite de espacio en megas (MB)
@@ -1260,6 +1280,7 @@ function globalSettings(sync, onChanged, libraryTitles = []) {
       </div>
     </form>
   `);
+  filterSections(overlay, opts.only);
 
   const statsBox = overlay.querySelector('#cache-stats');
   const refreshStats = async () => {

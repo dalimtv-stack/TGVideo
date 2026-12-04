@@ -141,7 +141,10 @@ public class CleanWebViewPlugin extends Plugin {
                 pageHost = hostOf(url);
                 allowedSites.clear();
                 lastTapAt = 0;
-                lastUserNavAt = 0;
+                // La carga inicial cuenta como salto pedido por el usuario: así se siguen las redirecciones
+                // del servidor de los acortadores (cutt.ly → web del partido en otro dominio). Antes se
+                // bloqueaban y el visor se quedaba en negro.
+                lastUserNavAt = SystemClock.uptimeMillis();
                 topCss = top;
                 createViewer(blockImages);
                 viewer.loadUrl(url);

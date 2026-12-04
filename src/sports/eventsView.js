@@ -18,6 +18,7 @@ import { openUrlSourcesModal } from './urlSourcesModal.js';
 import { openGuideSourcesModal } from './guideSourcesModal.js';
 import { playLiveUrl } from './livePlayer.js';
 import { extractVideoFromWeb } from './webExtractor.js';
+import { probeLink } from './frameCheck.js';
 
 function esc(str) {
   return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -318,7 +319,9 @@ function renderList(main, data, ctx) {
       <h2 class="sports-group-title">${g.label} <span>${g.items.length}</span></h2>
       <div class="sports-event-list">
         ${g.items.map(ev => {
-          const kinds = [...new Set(sortEventLinks(ev.links).map(l => l.label))];
+          const viewLinks = sortEventLinks(ev.links);
+          const nLinks = viewLinks.length;
+          const kinds = [...new Set(viewLinks.map(l => l.label))];
           const idx = events.indexOf(ev);
           const metaSources = ev.sources?.length ? ev.sources.join(' · ') : (ev.isManual ? 'Manual' : 'Eventos');
           return `<button type="button" class="sports-event-card is-${g.id}" data-focusable data-idx="${idx}" data-key="${esc(eventKey(ev))}">
@@ -326,7 +329,7 @@ function renderList(main, data, ctx) {
             <span class="sports-event-info">
               <span class="sports-event-title">${esc(ev.title)}</span>
               ${ev.competition ? `<span class="sports-event-comp">${esc(ev.competition)}</span>` : ''}
-              <span class="sports-event-meta">${esc(metaSources)} · ${ev.links.length} ${ev.links.length === 1 ? 'enlace' : 'enlaces'} · ${esc(kinds.join(', '))}</span>
+              <span class="sports-event-meta">${esc(metaSources)} · ${nLinks} ${nLinks === 1 ? 'enlace' : 'enlaces'} · ${esc(kinds.join(', '))}</span>
             </span>
           </button>`;
         }).join('')}
@@ -355,9 +358,13 @@ function renderList(main, data, ctx) {
   }, 60);
 }
 
-export function openEvent(ev, ctx) {
-  // Directos (m3u8/mp4) → AceStream → webs
+export function openEvent(ev, ctx, opts = {}) {
+  // Directos (m3u8/mp4) → AceStream → webs (sin enlaces de Telegram: no son señales)
   const links = sortEventLinks(ev.links);
+  if (!links.length) {
+    showNotice('Este evento no tiene enlaces para ver');
+    return;
+  }
 
   // Si solo hay un enlace disponible:
   if (links.length === 1) {
@@ -409,13 +416,31 @@ export function openEvent(ev, ctx) {
     };
   });
 
-  setTimeout(() => overlay.querySelector('.sports-link-item')?.focus(), 60);
+  // Al volver del reproductor se deja el foco en el enlace que se había elegido
+  const focusIdx = opts.focusUrl ? links.findIndex(l => (l.rawUrl || l.url) === opts.focusUrl || l.url === opts.focusUrl) : -1;
+  setTimeout(() => (overlay.querySelector(`.sports-link-item[data-idx="${Math.max(0, focusIdx)}"]`) || overlay.querySelector('.sports-link-item'))?.focus(), 60);
+}
+
+/**
+ * Vuelta desde el reproductor (o desde la pantalla de error/búsqueda): si el evento tiene varios
+ * enlaces se vuelve a su lista de enlaces, con el foco en el que se había elegido. Antes se volvía
+ * a la agenda y había que buscar el evento otra vez.
+ */
+async function backToLinks(lnk, ev, ctx, links, { rerender = true } = {}) {
+  if (rerender) {
+    try { await ctx?.rerender?.(); } catch (_) {}
+  }
+  if ((links || []).length > 1) {
+    openEvent({ ...ev, links: links.map(l => l.rawUrl || l.url) }, ctx, { focusUrl: lnk.rawUrl || lnk.url });
+  }
 }
 
 // Búsqueda del reproductor en curso. Antes solo salía un aviso pequeño durante hasta ~30 s (la web se pide
 // directo y luego a varios proxies) y cada nueva pulsación lanzaba otra búsqueda en paralelo: había que
 // pulsar varias veces. Ahora hay una sola búsqueda a la vez, con pantalla visible, botón VOLVER y tope de tiempo.
-const EXTRACT_TIMEOUT_MS = 12000;
+const EXTRACT_TIMEOUT_MS = 7000;
+// Comprobación previa del enlace (acortador, tipo de contenido, indicios de reproductor)
+const PROBE_TIMEOUT_MS = 5000;
 let searching = false;
 
 function showSearchOverlay(title, subtitle, onCancel) {
@@ -484,7 +509,7 @@ function showPlayError({ message, lnk, ev, ctx, links }) {
     return true;
   };
   // VOLVER: a la lista de donde salió el canal (lista M3U/JSON, listado web) o a la agenda
-  const back = () => { if (finish()) ctx?.rerender?.(); };
+  const back = () => { if (finish()) backToLinks(lnk, ev, ctx, links); };
   registerPlayerController(overlayController(ov, back));
   ov.querySelector('#perr-back').onclick = back;
   // Se queda en esta pantalla tras abrir fuera: al volver a la app, VOLVER regresa a la lista
@@ -506,6 +531,8 @@ async function launchLink(lnk, ev, ctx, links = [lnk]) {
   const subtitle = [ev.time, ev.competition].filter(Boolean).join(' · ');
   const title = ev.title;
   const onError = (message) => showPlayError({ message, lnk, ev, ctx, links });
+  // Atrás en el reproductor: a la lista de enlaces del evento
+  const onClose = () => backToLinks(lnk, ev, ctx, links);
 
   // 1. Enlace reproducible directamente (HLS, MP4, embed de YouTube o Twitch)
   if (lnk.playable) {
@@ -517,7 +544,7 @@ async function launchLink(lnk, ev, ctx, links = [lnk]) {
       rawUrl: lnk.rawUrl || lnk.url,
       title,
       subtitle,
-      onClose: () => ctx?.rerender?.(),
+      onClose,
       onError,
     });
     return;
@@ -533,15 +560,50 @@ async function launchLink(lnk, ev, ctx, links = [lnk]) {
   if (searching) return; // ya hay una búsqueda en curso: se ignoran las pulsaciones repetidas
   searching = true;
   let cancelled = false;
-  const overlay = showSearchOverlay(title, subtitle, () => { cancelled = true; searching = false; });
+  const overlay = showSearchOverlay(title, subtitle, () => {
+    cancelled = true;
+    searching = false;
+    // La agenda sigue en pantalla: solo se vuelve a abrir la lista de enlaces
+    backToLinks(lnk, ev, ctx, links, { rerender: false });
+  });
+
+  // 3a. Comprobación rápida: resuelve acortadores (cutt.ly…) y mira qué hay detrás. Si es un directo
+  // HLS o un vídeo, se reproduce ya; si es una web sin ningún indicio de reproductor, se abre la web
+  // sin esperar a la extracción ni al detector de señal (antes se perdían ~27 s para nada).
+  const setSearchStatus = (txt) => { const el = document.getElementById('search-status'); if (el) el.textContent = txt; };
+  setSearchStatus('Comprobando el enlace…');
+  let probe = null;
+  try { probe = await probeLink(lnk.url, PROBE_TIMEOUT_MS); } catch (_) {}
+  if (cancelled) return;
+  const pageUrl = probe?.finalUrl && /^https?:\/\//i.test(probe.finalUrl) ? probe.finalUrl : lnk.url;
+  if (probe?.kind === 'hls' || probe?.kind === 'video') {
+    overlay.remove();
+    searching = false;
+    showNotice(`Señal directa (${probe.kind.toUpperCase()})`);
+    playLiveUrl({
+      url: pageUrl,
+      mime: probe.kind === 'hls' ? 'application/x-mpegURL' : 'video/mp4',
+      rawUrl: lnk.url,
+      title,
+      subtitle,
+      onClose,
+      onError,
+    });
+    return;
+  }
+  const noPlayerHints = probe?.kind === 'html' && probe.hints && !probe.hints.video && !probe.hints.iframe;
+
   let extracted = null;
-  try {
-    extracted = await Promise.race([
-      extractVideoFromWeb(lnk.url),
-      new Promise((resolve) => setTimeout(() => resolve(null), EXTRACT_TIMEOUT_MS)),
-    ]);
-  } catch (err) {
-    console.warn('[eventos] Error extrayendo señal de la web', err);
+  if (!noPlayerHints) {
+    setSearchStatus('Buscando el reproductor de la web…');
+    try {
+      extracted = await Promise.race([
+        extractVideoFromWeb(pageUrl),
+        new Promise((resolve) => setTimeout(() => resolve(null), EXTRACT_TIMEOUT_MS)),
+      ]);
+    } catch (err) {
+      console.warn('[eventos] Error extrayendo señal de la web', err);
+    }
   }
   if (cancelled) return; // el usuario volvió atrás mientras se buscaba
   overlay.remove();
@@ -556,24 +618,26 @@ async function launchLink(lnk, ev, ctx, links = [lnk]) {
       mime: candidate.mime || (candidate.kind === 'hls' ? 'application/x-mpegURL' : (candidate.kind === 'iframe' ? 'iframe' : 'text/html')),
       rawUrl: lnk.url,
       // La web original del evento: "Web original" y "Limpieza fuerte" la usan en lugar del embed extraído
-      pageUrl: (candidate.kind === 'iframe' || candidate.mime === 'iframe') ? lnk.url : '',
+      pageUrl: (candidate.kind === 'iframe' || candidate.mime === 'iframe') ? pageUrl : '',
       title,
       subtitle,
       isWebPage: candidate.kind === 'iframe' || candidate.mime === 'iframe',
-      onClose: () => ctx?.rerender?.(),
+      onClose,
       onError,
     });
     return;
   }
 
-  // Fallback: abrir en reproductor web integrado con visor y controles
+  // Fallback: abrir en reproductor web integrado con visor y controles (ya con la web final del acortador;
+  // sin indicios de reproductor no se espera al detector de señal)
   playLiveUrl({
-    url: lnk.url,
+    url: pageUrl,
     mime: 'text/html',
+    skipSniff: noPlayerHints,
     title,
     subtitle,
     isWebPage: true,
-    onClose: () => ctx?.rerender?.(),
+    onClose,
     onError,
   });
 }

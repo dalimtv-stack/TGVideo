@@ -4,6 +4,8 @@
 // dentro de un <iframe> (cabeceras X-Frame-Options / CSP frame-ancestors) para el origen de la app.
 // El navegador no deja leer esas cabeceras desde la app por CORS; por eso se mira aquí.
 // Las respuestas de error (403/503, desafíos anti-bots) no cuentan como bloqueo: blocked = null.
+// También devuelve el tipo (kind: hls/video/html/unknown), el Content-Type y, en páginas web, si hay
+// indicios de reproductor (hints) para que la app no espere al detector de señal cuando no los hay.
 
 const PRIVATE_HOST = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.|\[?::1\]?$|\[?f[cd])/i;
 const MAX_HOPS = 4;
@@ -65,6 +67,20 @@ function nextHop(html, base) {
   } catch (_) { return ''; }
 }
 
+// Indicios de reproductor en la página (si no hay ninguno, la app no espera al detector de señal)
+const HINT_VIDEO_RE = /<video\b|jwplayer|clappr|videojs|video\.js|hls(?:\.min|\.light)?\.js|new\s+Hls\b|plyr|flowplayer|dplayer|\.m3u8|shaka-player|mpegts|flv\.js|bitmovin|theoplayer|fluidplayer|mediaelement|player\.js/i;
+const HINT_IFRAME_RE = /<iframe\b/i;
+
+function kindOf(contentType, body, url) {
+  const ct = String(contentType || '').toLowerCase();
+  const head = String(body || '').slice(0, 64).trimStart();
+  if (head.startsWith('#EXTM3U') || /mpegurl/.test(ct)) return 'hls';
+  if (/^video\//.test(ct) || /dash\+xml/.test(ct)) return 'video';
+  if (/html|xhtml/.test(ct) || /^<(!doctype|html|head|body)/i.test(head)) return 'html';
+  if (/\.m3u8(\?|$)/i.test(url)) return 'hls';
+  return 'unknown';
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Cache-Control', 'public, max-age=300');
@@ -85,27 +101,34 @@ export default async function handler(req, res) {
         signal: ctl.signal,
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8',
+          'Accept': 'text/html,application/xhtml+xml,application/vnd.apple.mpegurl,*/*;q=0.8',
           'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8',
         },
       });
       const finalUrl = r.url || current;
       const ct = String(r.headers.get('content-type') || '');
       let next = '';
+      let body = '';
       if (r.ok && /html/i.test(ct)) {
-        next = nextHop(await readHead(r), finalUrl);
+        body = await readHead(r, 300000);
+        next = nextHop(body, finalUrl);
         if (next) {
           let h;
           try { h = new URL(next).hostname; } catch (_) { h = ''; }
           if (!h || PRIVATE_HOST.test(h)) next = '';
         }
+      } else if (r.ok && !/^video\//i.test(ct)) {
+        // Puede ser un .m3u8 servido como text/plain u octet-stream: basta con el principio
+        body = await readHead(r, 512);
       } else {
         try { await r.body?.cancel(); } catch (_) {}
       }
       if (next) { current = next; continue; }
-      if (!r.ok) return res.status(200).json({ finalUrl, status: r.status, blocked: null, reason: '' });
-      const reason = frameBlocked(r.headers, origin);
-      return res.status(200).json({ finalUrl, status: r.status, blocked: Boolean(reason), reason });
+      const kind = kindOf(ct, body, finalUrl);
+      const hints = kind === 'html' && body ? { video: HINT_VIDEO_RE.test(body), iframe: HINT_IFRAME_RE.test(body) } : null;
+      if (!r.ok) return res.status(200).json({ finalUrl, status: r.status, blocked: null, reason: '', kind, contentType: ct, hints });
+      const reason = kind === 'html' ? frameBlocked(r.headers, origin) : '';
+      return res.status(200).json({ finalUrl, status: r.status, blocked: Boolean(reason), reason, kind, contentType: ct, hints });
     }
     return res.status(200).json({ finalUrl: current, blocked: null, reason: '' });
   } catch (err) {
