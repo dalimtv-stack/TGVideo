@@ -163,3 +163,13 @@
   color: #ffffff !important;
   box-shadow: 0 0 14px rgba(56, 189, 248, 0.6) !important;
 }
+
+/* Casillas de los ajustes (Desarrollador…): con el mando no se veía cuál estaba enfocada */
+.settings-checkbox-label:focus,
+.settings-checkbox-label.dpad-focused {
+  border-color: #ffffff !important;
+  background: rgba(255, 255, 255, 0.16) !important;
+  outline: 2px solid #ffffff !important;
+  outline-offset: 2px !important;
+}
+.settings-checkbox-label input[type="checkbox"] { pointer-events: none; }

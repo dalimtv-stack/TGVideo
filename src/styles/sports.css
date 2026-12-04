@@ -463,3 +463,31 @@ body.exoplayer-active .live-player { background: transparent; }
 /* Listas JSON / M3U de URLs personalizadas (playlistImport.js) */
 .sports-playlist-logo { width: 2.2rem; height: 2.2rem; flex: 0 0 2.2rem; object-fit: contain; border-radius: 6px; background: rgba(255,255,255,.06); }
 .sports-playlist-overlay .sports-link-host { white-space: nowrap; flex-shrink: 0; }
+
+/* Puntero del mando: se oculta tras 5 s sin moverse; en modo desplazamiento se vuelve cuadrado */
+.virtual-cursor { transition: transform 0.04s linear, opacity 0.35s ease; }
+.virtual-cursor.is-idle { opacity: 0; }
+.virtual-cursor.is-scroll .virtual-cursor-ring { border-radius: 8px; background: rgba(56, 189, 248, 0.45); }
+.remote-cursor-toast {
+  position: absolute; left: 50%; bottom: .3rem; transform: translateX(-50%); z-index: 3;
+  max-width: 92%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: .3rem .9rem; border-radius: 9999px;
+  background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(56, 189, 248, 0.5); color: #e2e8f0;
+  font-size: .8rem; font-weight: 600; line-height: 1.3; pointer-events: none; opacity: 1; transition: opacity .4s ease;
+}
+.remote-cursor-toast.is-faded { opacity: 0; }
+
+/* Fuentes URL: subir / bajar / editar / quitar */
+.sports-url-sources-overlay .sports-links-config-list { max-height: 46vh; }
+.sports-links-config-btns { display: flex; gap: .35rem; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; }
+.sports-links-move, .sports-links-edit { flex: 0 0 auto; padding: .35rem .6rem; font-size: .85rem; }
+.sports-links-move[disabled] { opacity: .35; }
+.sports-links-config-item.is-editing { outline: 2px dashed rgba(56, 189, 248, .7); }
+.sports-links-config-item .sports-links-move:focus, .sports-links-config-item .sports-links-move.dpad-focused,
+.sports-links-config-item .sports-links-edit:focus, .sports-links-config-item .sports-links-edit.dpad-focused,
+#sports-link-cancel-edit:focus {
+  outline: 3px solid var(--theme-accent, #e50914); outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .sports-url-sources-overlay .sports-links-config-item { flex-direction: column; align-items: stretch; }
+}
