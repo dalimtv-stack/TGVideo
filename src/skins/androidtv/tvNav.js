@@ -126,7 +126,7 @@ export function attachTvNav(root) {
       }
     }
 
-    // Deportes: orden fijo por filas (En directo → Vídeos nuevos → Mis enlaces), sin adivinar por geometría.
+    // Deportes: orden fijo por filas (En directo → Mis enlaces → Vídeos nuevos), sin adivinar por geometría.
     //  · Volver → abajo: primer elemento de la primera fila.
     //  · Izquierda/derecha: elemento vecino de la misma fila; en los extremos no hace nada.
     //  · Abajo/arriba: primer elemento de la fila siguiente/anterior (desde la primera fila, arriba → Volver).

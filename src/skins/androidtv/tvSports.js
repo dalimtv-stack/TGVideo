@@ -1,7 +1,7 @@
 // src/skins/androidtv/tvSports.js
 // Deportes en la skin Android TV: fila de eventos en directo (tarjetas apaisadas con hora, equipos
-// y punto rojo; al pulsar se reproduce directamente), fila de vídeos nuevos de deportes y, debajo,
-// fila de URLs personalizadas (Fuentes → URLs personalizadas, sincronizadas entre dispositivos).
+// y punto rojo; al pulsar se reproduce directamente), fila de URLs personalizadas (Fuentes URL,
+// sincronizadas entre dispositivos) y, debajo, fila de vídeos nuevos de deportes.
 // Reutiliza la agenda de "Eventos::Deportes::tgstorage" y el lanzador de eventos de sports/.
 import { getCachedEvents, fetchTodayEvents, loadEventLinks } from '../../sports/eventsSources.js';
 import { openCustomLink, linkHost, linkIcon } from '../../sports/customLinks.js';
@@ -59,15 +59,15 @@ export function renderTvSports(app, ctx, sportTitles = []) {
         <h2 class="tv-row-title">En directo</h2>
         <div class="tv-row-track tv-events-track"></div>
       </section>
+      <section class="tv-row" data-row-id="custom-links" hidden>
+        <h2 class="tv-row-title">Mis enlaces</h2>
+        <div class="tv-row-track tv-links-track"></div>
+      </section>
       <section class="tv-row" data-row-id="sport-videos">
         <h2 class="tv-row-title">Vídeos nuevos</h2>
         ${videos.length
           ? `<div class="tv-row-track">${videos.map(t => tvCardHtml(t, { rowId: 'sport-videos', wide: true })).join('')}</div>`
           : '<div class="tv-event-empty">Aún no tienes vídeos de deportes en tus canales.</div>'}
-      </section>
-      <section class="tv-row" data-row-id="custom-links" hidden>
-        <h2 class="tv-row-title">Mis enlaces</h2>
-        <div class="tv-row-track tv-links-track"></div>
       </section>
     </div>`;
 
@@ -100,7 +100,7 @@ export function renderTvSports(app, ctx, sportTitles = []) {
     }
   };
 
-  // URLs personalizadas: debajo de los eventos y de los vídeos
+  // URLs personalizadas: debajo de los eventos y encima de los vídeos
   const linksRow = root.querySelector('[data-row-id="custom-links"]');
   loadEventLinks().then(links => {
     if (!root.isConnected || !links.length) return;
@@ -112,7 +112,11 @@ export function renderTvSports(app, ctx, sportTitles = []) {
   }).catch(err => console.warn('[tvSports] No se pudieron leer las URLs personalizadas:', err));
 
   paintEvents(!getCachedEvents());
-  setTimeout(() => focusTv(track.querySelector('.tv-event-card[data-live-idx]') || root.querySelector('.tv-card') || track.querySelector('.tv-event-card'), { smooth: false }), 60);
+  // Si al volver de una web se ha reabierto un modal (lista M3U, señales…), el foco se queda en él
+  setTimeout(() => {
+    if (document.querySelector('.admin-modal-overlay, .modal-overlay, .settings-overlay, .tv-select-overlay')) return;
+    focusTv(track.querySelector('.tv-event-card[data-live-idx]') || root.querySelector('.tv-card') || track.querySelector('.tv-event-card'), { smooth: false });
+  }, 60);
 
   // Actualiza la agenda sin bloquear la pantalla
   if (tg) {
