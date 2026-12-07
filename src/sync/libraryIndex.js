@@ -1,0 +1,430 @@
+// src/sync/libraryIndex.js
+/**
+ * Índice compartido de la videoteca entre dispositivos.
+ *
+ * - Un archivo por canal de vídeo en el canal privado «Videoteca::TGVideo::tgstorage»:
+ *     idx_<idCanal>_<últimoMensaje>_<hash8>.json.gz
+ *   El nombre ya dice si está al día, así que con un solo listado se sabe qué ha cambiado
+ *   sin descargar nada y sin un «manifiesto» que dos equipos puedan pisarse.
+ * - El índice es solo una CACHÉ: la verdad sigue estando en los captions de cada archivo y en
+ *   las identificaciones manuales (metadata_overrides). Cualquier índice se puede rehacer, y dos
+ *   equipos que generan el de un mismo canal obtienen el mismo resultado.
+ * - Sincronización a tres bandas por canal (local / remoto / último sincronizado):
+ *     · solo cambió lo remoto  → se adopta
+ *     · solo cambió lo local   → se publica
+ *     · cambiaron los dos      → se unen (archivos por id de mensaje, gana la edición más
+ *                                reciente; metadatos: gana lo remoto y se añaden los locales)
+ * - Va en un canal propio y no en «Perfiles» para no desplazar los JSON de perfiles del listado.
+ */
+import { Api } from 'telegram';
+import { compactFile, expandFile, applyNumberedSeries } from '../library/fileRecord.js';
+
+export const INDEX_CHANNEL_TITLE = 'Videoteca::TGVideo::tgstorage';
+const CH_KEY = 'tgvideo_index_channel_v1';
+const STATE_KEY = 'tgvideo_index_state_v1';
+const VERIFY_KEY = 'tgvideo_index_verify_v1';
+const FILE_RE = /^idx_(-?\d+)_(\d+)_([0-9a-f]{8})\.json(\.gz)?$/;
+const UPLOAD_PAUSE_MS = 1500;
+
+let deps = null; // { getClient, peerOf, kv, libKey }
+let indexChannel = readJSON(CH_KEY, null);
+let dialogsComplete = false;
+let remoteCache = null;
+let remoteCacheAt = 0;
+let publishTimer = null;
+let publishing = null;
+const pendingEdits = new Map();
+let editTimer = null;
+
+// ───────────────────────── utilidades ─────────────────────────
+function readJSON(key, def) {
+  try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : def; } catch (_) { return def; }
+}
+function writeJSON(key, val) {
+  try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) {}
+}
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+function withTimeout(p, ms) {
+  return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+}
+function floodSeconds(err) {
+  const m = /FLOOD_WAIT_(\d+)/.exec(String(err?.errorMessage || err?.message || err || ''));
+  return m ? Number(m[1]) : (err?.seconds ? Number(err.seconds) : 0);
+}
+
+/** JSON con claves ordenadas: el mismo contenido da el mismo texto en todos los equipos. */
+function stableStringify(v) {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v === undefined ? null : v);
+  if (Array.isArray(v)) return '[' + v.map(stableStringify).join(',') + ']';
+  const keys = Object.keys(v).filter(k => v[k] !== undefined).sort();
+  return '{' + keys.map(k => JSON.stringify(k) + ':' + stableStringify(v[k])).join(',') + '}';
+}
+function fnv8(str) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+async function gzip(str) {
+  if (typeof CompressionStream === 'undefined') return null;
+  const stream = new Blob([str]).stream().pipeThrough(new CompressionStream('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+async function gunzip(bytes) {
+  if (typeof DecompressionStream === 'undefined') return null;
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Response(stream).text();
+}
+
+/** Solo canales de vídeo propios (no externos ni virtuales). */
+function isIndexableEntry(chId, entry) {
+  return /^-?\d+$/.test(String(chId)) && /::tgstorage$/i.test(String(entry?.title || '')) && Array.isArray(entry?.files);
+}
+
+// ───────────────────────── contenido de un canal ─────────────────────────
+export function channelPayload(chId, entry, metadataMap = {}) {
+  const id = String(chId);
+  const files = (entry?.files || []).map(compactFile).sort((a, b) => b.m - a.m);
+  const meta = {};
+  for (const [k, v] of Object.entries(metadataMap || {})) {
+    if (v && (k === id || k.startsWith(id + ':') || k.startsWith(id + '#'))) meta[k] = v;
+  }
+  return { v: 1, id, title: entry?.title || '', top: Number(entry?.top) || 0, files, meta };
+}
+
+/** Hash del contenido. La fecha de edición no cuenta (solo sirve para decidir quién gana al unir). */
+export function payloadHash(p) {
+  const files = p.files.map(({ e, ...rest }) => rest);
+  return fnv8(stableStringify({ title: p.title, top: p.top, files, meta: p.meta }));
+}
+
+/** Integra un índice remoto en el objeto de biblioteca local (library_v2). */
+export function mergeShard(obj, ch, p, localChanged) {
+  const chId = String(ch.id);
+  const entry = obj.cache[chId];
+  let files;
+  let top = Number(p.top) || 0;
+  if (!entry?.files?.length || !localChanged) {
+    files = p.files.map(c => expandFile(ch, c));
+  } else {
+    const byId = new Map(p.files.map(c => [Number(c.m), expandFile(ch, c)]));
+    for (const f of entry.files) {
+      const id = Number(f.messageId);
+      const r = byId.get(id);
+      if (!r || (Number(f.editDate) || 0) > (Number(r.editDate) || 0)) byId.set(id, { ...f, channel: ch });
+    }
+    files = [...byId.values()];
+    top = Math.max(top, Number(entry.top) || 0);
+  }
+  files.sort((a, b) => Number(b.messageId) - Number(a.messageId));
+  applyNumberedSeries(ch, files);
+  obj.cache[chId] = { top, title: entry?.title || p.title || ch.title, files };
+  obj.metadataMap = obj.metadataMap || {};
+  for (const [k, v] of Object.entries(p.meta || {})) obj.metadataMap[k] = v;
+}
+
+// ───────────────────────── canal del índice ─────────────────────────
+export function initLibraryIndex(d) { deps = d; }
+
+/** loadLibrary() avisa de cada diálogo: así el canal del índice se encuentra sin pedir nada más. */
+export function noteDialogEntity(entity) {
+  if (!entity || entity.title !== INDEX_CHANNEL_TITLE || entity.left === true) return;
+  if (entity.className !== 'Channel') return;
+  const rec = { id: String(entity.id), hash: String(entity.accessHash || '0'), title: entity.title };
+  if (!indexChannel || indexChannel.id !== rec.id || indexChannel.hash !== rec.hash) {
+    indexChannel = rec;
+    writeJSON(CH_KEY, rec);
+  }
+}
+export function setDialogsComplete(v) { dialogsComplete = !!v; }
+
+async function ensureIndexChannel(client) {
+  if (indexChannel) return indexChannel;
+  try {
+    const res = await withTimeout(client.invoke(new Api.contacts.Search({ q: INDEX_CHANNEL_TITLE, limit: 10 })), 5000);
+    const found = (res.chats || []).find(c => c.title === INDEX_CHANNEL_TITLE && c.left !== true);
+    if (found) { noteDialogEntity(found); return indexChannel; }
+  } catch (_) {}
+  // Solo se crea si la lista de canales se leyó entera: si no, podría existir y no haberse visto.
+  if (!dialogsComplete) return null;
+  try {
+    const res = await client.invoke(new Api.channels.CreateChannel({
+      title: INDEX_CHANNEL_TITLE,
+      about: 'Índice compartido de la videoteca de TGVideo (no eliminar; se regenera solo)',
+      broadcast: true,
+      megagroup: false,
+    }));
+    const chat = res.chats?.[0];
+    if (chat) noteDialogEntity(chat);
+  } catch (err) {
+    console.warn('[index] No se pudo crear el canal del índice', err);
+  }
+  return indexChannel;
+}
+
+function forgetIndexChannelIfInvalid(err) {
+  if (/CHANNEL_INVALID|CHANNEL_PRIVATE|CHAT_ID_INVALID|PEER_ID_INVALID/i.test(String(err?.errorMessage || err?.message || ''))) {
+    indexChannel = null;
+    try { localStorage.removeItem(CH_KEY); } catch (_) {}
+  }
+}
+
+/** Lista los índices publicados: Map idCanal → { top, hash, gz, msgId, media, dupes[] } */
+export async function listRemote({ force = false } = {}) {
+  if (!force && remoteCache && Date.now() - remoteCacheAt < 30000) return remoteCache;
+  const map = new Map();
+  if (!deps || !indexChannel) return map;
+  const client = await deps.getClient();
+  if (!client) return map;
+  const peer = deps.peerOf(indexChannel);
+  let offsetId = 0;
+  try {
+    for (let page = 0; page < 5; page++) {
+      const msgs = await withTimeout(client.getMessages(peer, { limit: 100, offsetId }), 10000);
+      if (!msgs?.length) break;
+      for (const msg of msgs) {
+        const doc = msg.media?.document;
+        const name = doc?.attributes?.find(a => a.className === 'DocumentAttributeFilename')?.fileName;
+        const m = name && FILE_RE.exec(name);
+        if (!m) continue;
+        const rec = { chId: m[1], top: Number(m[2]), hash: m[3], gz: !!m[4], msgId: msg.id, media: msg.media, dupes: [] };
+        const cur = map.get(rec.chId);
+        if (!cur) { map.set(rec.chId, rec); continue; }
+        const better = rec.top > cur.top || (rec.top === cur.top && rec.msgId > cur.msgId);
+        if (better) { rec.dupes = [...cur.dupes, cur.msgId]; map.set(rec.chId, rec); } else cur.dupes.push(rec.msgId);
+      }
+      if (msgs.length < 100) break;
+      offsetId = msgs[msgs.length - 1].id;
+    }
+  } catch (err) {
+    forgetIndexChannelIfInvalid(err);
+    throw err;
+  }
+  remoteCache = map;
+  remoteCacheAt = Date.now();
+  return map;
+}
+
+async function downloadShard(client, r) {
+  try {
+    const buf = await withTimeout(client.downloadMedia(r.media, {}), 20000);
+    if (!buf) return null;
+    const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    const text = r.gz ? await gunzip(bytes) : new TextDecoder().decode(bytes);
+    if (!text) return null;
+    const p = JSON.parse(text);
+    return (p && p.v === 1 && Array.isArray(p.files)) ? p : null;
+  } catch (err) {
+    console.warn('[index] No se pudo leer el índice del canal', r.chId, err?.message || err);
+    return null;
+  }
+}
+
+// ───────────────────────── antes de montar la biblioteca ─────────────────────────
+/**
+ * Trae lo que otros equipos ya han publicado y lo mete en el objeto local (library_v2).
+ * Devuelve el objeto (nuevo si no había biblioteca local). Nunca lanza: si algo falla,
+ * la biblioteca se monta como siempre, escaneando.
+ */
+export async function syncIndexBefore(previousObj, channels, { timeoutMs = 12000 } = {}) {
+  const obj = previousObj || {};
+  if (!deps || !indexChannel || !Array.isArray(channels) || !channels.length) return obj;
+  const started = Date.now();
+  try {
+    const client = await deps.getClient();
+    if (!client) return obj;
+    const remote = await withTimeout(listRemote({ force: true }), timeoutMs);
+    if (!remote.size) return obj;
+    obj.cache = obj.cache || {};
+    obj.metadataMap = obj.metadataMap || {};
+    const synced = readJSON(STATE_KEY, {});
+    const byId = new Map(channels.map(c => [String(c.id), c]));
+    const todo = [];
+    for (const [chId, r] of remote) {
+      const ch = byId.get(chId);
+      if (!ch) continue; // canal que este equipo no ve
+      const entry = obj.cache[chId];
+      if (entry?.files?.length && synced[chId] === r.hash) continue; // lo remoto no ha cambiado
+      const localHash = entry?.files?.length ? payloadHash(channelPayload(chId, entry, obj.metadataMap)) : null;
+      if (localHash === r.hash) { synced[chId] = r.hash; continue; }
+      todo.push({ ch, r, localChanged: !!localHash && !!synced[chId] && localHash !== synced[chId] });
+    }
+    let adopted = 0;
+    for (let i = 0; i < todo.length; i += 3) {
+      if (Date.now() - started > timeoutMs) { console.warn('[index] Tiempo agotado; el resto se completa escaneando.'); break; }
+      await Promise.all(todo.slice(i, i + 3).map(async (t) => {
+        const p = await downloadShard(client, t.r);
+        if (!p) return;
+        mergeShard(obj, t.ch, p, t.localChanged);
+        synced[String(t.ch.id)] = t.r.hash;
+        adopted++;
+      }));
+    }
+    writeJSON(STATE_KEY, synced);
+    if (adopted) console.info(`[index] ${adopted} canales tomados del índice compartido (${Date.now() - started} ms).`);
+  } catch (err) {
+    console.warn('[index] Índice compartido no disponible, se escanea como siempre:', err?.message || err);
+  }
+  return obj;
+}
+
+// ───────────────────────── publicar ─────────────────────────
+/** Publica (agrupado) los canales que han cambiado en este equipo. */
+export function schedulePublish(delayMs = 20000) {
+  clearTimeout(publishTimer);
+  publishTimer = setTimeout(() => { publishNow().catch(e => console.warn('[index] publicar falló', e)); }, delayMs);
+}
+
+async function uploadShard(client, peer, p, hash) {
+  const json = JSON.stringify(p);
+  const gz = await gzip(json).catch(() => null);
+  const filename = `idx_${p.id}_${p.top}_${hash}.json${gz ? '.gz' : ''}`;
+  const file = new File([gz || json], filename, { type: gz ? 'application/gzip' : 'application/json' });
+  const uploaded = await client.uploadFile({ file, workers: 1 });
+  const sent = await client.sendFile(peer, {
+    file: uploaded,
+    caption: `Índice ${p.title.replace(/::tgstorage$/i, '')} · ${p.files.length} vídeos`,
+    forceDocument: true,
+    attributes: [new Api.DocumentAttributeFilename({ fileName: filename })],
+  });
+  return sent?.id || 0;
+}
+
+export function publishNow() {
+  if (publishing) return publishing;
+  publishing = (async () => {
+    if (!deps) return;
+    const client = await deps.getClient();
+    if (!client) return;
+    const obj = await deps.kv.get(deps.libKey).catch(() => null);
+    if (!obj?.cache) return;
+    if (!(await ensureIndexChannel(client))) return;
+    const peer = deps.peerOf(indexChannel);
+    const remote = await listRemote({ force: true });
+    const synced = readJSON(STATE_KEY, {});
+    let uploaded = 0;
+    for (const [chId, entry] of Object.entries(obj.cache)) {
+      if (!isIndexableEntry(chId, entry) || !entry.files.length) continue;
+      await sleep(0); // no bloquear la interfaz con muchos canales
+      const p = channelPayload(chId, entry, obj.metadataMap);
+      const hash = payloadHash(p);
+      const r = remote.get(chId);
+      if (r && r.hash === hash) { synced[chId] = hash; continue; }
+      // Hay novedades remotas sin integrar: primero se integran (en el próximo arranque).
+      if (r && synced[chId] && synced[chId] !== r.hash) continue;
+      if (r && !synced[chId] && r.top > p.top) continue;
+      let attempt = 0;
+      while (attempt < 2) {
+        try {
+          const newId = await uploadShard(client, peer, p, hash);
+          synced[chId] = hash;
+          uploaded++;
+          const old = [r?.msgId, ...(r?.dupes || [])].filter(id => id && id < newId);
+          if (old.length) await client.deleteMessages(peer, old, { revoke: true }).catch(() => {});
+          break;
+        } catch (err) {
+          const wait = floodSeconds(err);
+          forgetIndexChannelIfInvalid(err);
+          if (wait && wait <= 60 && attempt === 0) { await sleep(wait * 1000 + 500); attempt++; continue; }
+          console.warn('[index] No se pudo publicar el índice del canal', entry.title, err?.message || err);
+          writeJSON(STATE_KEY, synced);
+          return; // se reintentará en la próxima publicación
+        }
+      }
+      await sleep(UPLOAD_PAUSE_MS);
+    }
+    writeJSON(STATE_KEY, synced);
+    remoteCache = null;
+    if (uploaded) console.info(`[index] Publicados ${uploaded} índices de canal.`);
+  })().finally(() => { publishing = null; });
+  return publishing;
+}
+
+// ───────────────────────── ediciones de captions ─────────────────────────
+/**
+ * Avisar después de editar el caption de un mensaje desde la app. Actualiza la caché local de
+ * ese archivo (el último mensaje del canal no cambia con una edición, así que el escaneo
+ * incremental nunca la vería) y programa la publicación del índice de su canal.
+ */
+export function noteCaptionEdit(channelId, messageId, caption) {
+  const chId = String(channelId || '');
+  if (!chId || chId.startsWith('ext-') || !messageId) return;
+  pendingEdits.set(`${chId}:${messageId}`, { chId, m: Number(messageId), c: String(caption || ''), e: Math.floor(Date.now() / 1000) });
+  clearTimeout(editTimer);
+  editTimer = setTimeout(flushEdits, 3000);
+}
+
+async function flushEdits() {
+  if (!deps || !pendingEdits.size) return;
+  const edits = [...pendingEdits.values()];
+  pendingEdits.clear();
+  const obj = await deps.kv.get(deps.libKey).catch(() => null);
+  if (!obj?.cache) return;
+  let changed = 0;
+  for (const ed of edits) {
+    const entry = obj.cache[ed.chId];
+    const idx = entry?.files?.findIndex(f => Number(f.messageId) === ed.m) ?? -1;
+    if (idx < 0) continue;
+    const old = entry.files[idx];
+    const ch = old.channel || { id: ed.chId, title: entry.title };
+    const rec = expandFile(ch, { ...compactFile(old), c: ed.c, e: ed.e });
+    if (!rec.season && !rec.episode && rec.mediaType !== 'movie' && (old.season || old.episode)) {
+      rec.season = old.season; rec.episode = old.episode;
+    }
+    entry.files[idx] = rec;
+    changed++;
+  }
+  if (!changed) return;
+  await deps.kv.set(deps.libKey, obj).catch(() => {});
+  schedulePublish(15000);
+}
+
+// ───────────────────────── comprobación por turnos ─────────────────────────
+/**
+ * Borrados o ediciones hechos fuera de la app no cambian el último mensaje del canal.
+ * En cada arranque se re-escanean por completo unos pocos canales, por turnos, y si difieren
+ * se corrige la caché y se publica su índice.
+ */
+let verifyScheduled = false;
+export function verifyInBackground({ scanFiles, channels, count = 2, delayMs = 90000 } = {}) {
+  if (verifyScheduled || !deps || typeof scanFiles !== 'function' || !channels?.length) return;
+  verifyScheduled = true;
+  setTimeout(async () => {
+    try {
+      const client = await deps.getClient();
+      if (!client) return;
+      const obj = await deps.kv.get(deps.libKey).catch(() => null);
+      if (!obj?.cache) return;
+      const list = channels.filter(c => isIndexableEntry(c.id, obj.cache[String(c.id)])).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+      if (!list.length) return;
+      let ptr = Number(readJSON(VERIFY_KEY, 0)) || 0;
+      const fixed = {};
+      for (let i = 0; i < Math.min(count, list.length); i++) {
+        const ch = list[ptr % list.length];
+        ptr++;
+        const entry = obj.cache[String(ch.id)];
+        let files;
+        try { files = await scanFiles(client, deps.peerOf(ch), ch, 0); } catch (_) { continue; }
+        const norm = (arr) => stableStringify(arr.map(compactFile).map(({ e, ...r }) => r).sort((a, b) => b.m - a.m));
+        if (norm(files) !== norm(entry.files)) {
+          const top = Math.max(Number(entry.top) || 0, ...files.map(f => Number(f.messageId) || 0));
+          fixed[String(ch.id)] = { top, title: entry.title, files };
+        }
+        await sleep(3000);
+      }
+      writeJSON(VERIFY_KEY, ptr % list.length);
+      if (Object.keys(fixed).length) {
+        const fresh = await deps.kv.get(deps.libKey).catch(() => null);
+        if (!fresh?.cache) return;
+        Object.assign(fresh.cache, fixed);
+        await deps.kv.set(deps.libKey, fresh).catch(() => {});
+        console.info(`[index] Comprobación: corregidos ${Object.keys(fixed).length} canales.`);
+        schedulePublish(5000);
+      }
+    } catch (err) {
+      console.warn('[index] Comprobación por turnos falló', err?.message || err);
+    }
+  }, delayMs);
+}
