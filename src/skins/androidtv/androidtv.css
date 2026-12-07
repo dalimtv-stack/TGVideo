@@ -531,9 +531,12 @@ html.skin-androidtv .settings-overlay.tvp {
   animation: tvp-fade 0.24s ease-out;
 }
 @keyframes tvp-fade { from { opacity: 0; } to { opacity: 1; } }
-.tvp-close { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+html.skin-androidtv .tvp-close { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+/* En TV el contenedor no pinta nada: aside y detalle son celdas directas de la rejilla */
+html.skin-androidtv .tvp-shell { display: contents; }
+html.skin-androidtv .tvp-back { display: none; }
 
-.tvp-side {
+html.skin-androidtv .tvp-side {
   display: flex;
   flex-direction: column;
   gap: 4vh;
@@ -542,21 +545,21 @@ html.skin-androidtv .settings-overlay.tvp {
   border-right: 1px solid rgba(255, 255, 255, 0.07);
   min-height: 0;
 }
-.tvp-who { display: flex; align-items: center; gap: 1.1rem; }
-.tvp-avatar.avatar {
+html.skin-androidtv .tvp-who { display: flex; align-items: center; gap: 1.1rem; }
+html.skin-androidtv .tvp-avatar.avatar {
   width: clamp(56px, 5vw, 84px);
   height: clamp(56px, 5vw, 84px);
   font-size: clamp(1.4rem, 2vw, 2.2rem);
   flex: none;
   overflow: hidden;
 }
-.tvp-who-text { display: flex; flex-direction: column; min-width: 0; }
-.tvp-who-text strong { font-size: clamp(1.15rem, 1.6vw, 1.75rem); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tvp-who-text small { color: rgba(255, 255, 255, 0.5); font-size: clamp(0.8rem, 0.95vw, 1rem); margin-top: 0.15rem; }
+html.skin-androidtv .tvp-who-text { display: flex; flex-direction: column; min-width: 0; }
+html.skin-androidtv .tvp-who-text strong { font-size: clamp(1.15rem, 1.6vw, 1.75rem); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.skin-androidtv .tvp-who-text small { color: rgba(255, 255, 255, 0.5); font-size: clamp(0.8rem, 0.95vw, 1rem); margin-top: 0.15rem; }
 
-.tvp-sections { display: flex; flex-direction: column; gap: 0.35rem; overflow-y: auto; scrollbar-width: none; min-height: 0; padding: 0.4rem; margin: -0.4rem; }
-.tvp-sections::-webkit-scrollbar { display: none; }
-.tvp-sec {
+html.skin-androidtv .tvp-sections { display: flex; flex-direction: column; gap: 0.35rem; overflow-y: auto; scrollbar-width: none; min-height: 0; padding: 0.4rem; margin: -0.4rem; }
+html.skin-androidtv .tvp-sections::-webkit-scrollbar { display: none; }
+html.skin-androidtv .tvp-sec {
   position: relative;
   display: flex;
   align-items: center;
@@ -575,20 +578,20 @@ html.skin-androidtv .settings-overlay.tvp {
   outline: none;
   transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
 }
-.tvp-sec-icon { display: flex; font-size: 1.3em; opacity: 0.85; }
-.tvp-sec-label { flex: 1; }
-.tvp-sec-chev { opacity: 0; font-size: 1.4em; line-height: 1; transition: opacity 0.18s ease; }
-.tvp-sec.is-active { color: #fff; background: rgba(255, 255, 255, 0.08); }
-.tvp-sec.is-active .tvp-sec-chev { opacity: 0.5; }
-.tvp-sec:focus,
-.tvp-sec.dpad-focused {
+html.skin-androidtv .tvp-sec-icon { display: flex; font-size: 1.3em; opacity: 0.85; }
+html.skin-androidtv .tvp-sec-label { flex: 1; }
+html.skin-androidtv .tvp-sec-chev { opacity: 0; font-size: 1.4em; line-height: 1; transition: opacity 0.18s ease; }
+html.skin-androidtv .tvp-sec.is-active { color: #fff; background: rgba(255, 255, 255, 0.08); }
+html.skin-androidtv .tvp-sec.is-active .tvp-sec-chev { opacity: 0.5; }
+html.skin-androidtv .tvp-sec:focus,
+html.skin-androidtv .tvp-sec.dpad-focused {
   color: #0b0b10;
   background: rgba(255, 255, 255, 0.94);
   transform: scale(1.03);
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.45), 0 0 34px rgba(167, 139, 250, 0.35);
 }
-.tvp-sec:focus .tvp-sec-chev { opacity: 0.6; }
-.tvp-sec.has-dot::after {
+html.skin-androidtv .tvp-sec:focus .tvp-sec-chev { opacity: 0.6; }
+html.skin-androidtv .tvp-sec.has-dot::after {
   content: '';
   position: absolute;
   top: 0.8rem;
@@ -599,9 +602,9 @@ html.skin-androidtv .settings-overlay.tvp {
   background: #ff3b30;
   box-shadow: 0 0 0 2px #030306;
 }
-.tvp-version { margin-top: auto; color: rgba(255, 255, 255, 0.32); font-size: clamp(0.72rem, 0.8vw, 0.9rem); letter-spacing: 0.04em; }
+html.skin-androidtv .tvp-version { margin-top: auto; color: rgba(255, 255, 255, 0.32); font-size: clamp(0.72rem, 0.8vw, 0.9rem); letter-spacing: 0.04em; }
 
-.tvp-detail {
+html.skin-androidtv .tvp-detail {
   padding: 12vh 6vw 6vh 4.5vw;
   box-sizing: border-box;
   overflow-y: auto;
@@ -609,12 +612,12 @@ html.skin-androidtv .settings-overlay.tvp {
   min-height: 0;
   animation: tvp-detail-in 0.22s ease-out;
 }
-.tvp-detail::-webkit-scrollbar { display: none; }
+html.skin-androidtv .tvp-detail::-webkit-scrollbar { display: none; }
 @keyframes tvp-detail-in { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
-.tvp-detail-head { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
-.tvp-detail-icon { display: flex; font-size: clamp(1.8rem, 2.6vw, 2.8rem); color: rgba(255, 255, 255, 0.85); }
-.tvp-detail-head h2 { margin: 0; font-size: clamp(1.7rem, 2.6vw, 2.9rem); font-weight: 750; letter-spacing: -0.015em; }
-.tvp-scope {
+html.skin-androidtv .tvp-detail-head { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+html.skin-androidtv .tvp-detail-icon { display: flex; font-size: clamp(1.8rem, 2.6vw, 2.8rem); color: rgba(255, 255, 255, 0.85); }
+html.skin-androidtv .tvp-detail-head h2 { margin: 0; font-size: clamp(1.7rem, 2.6vw, 2.9rem); font-weight: 750; letter-spacing: -0.015em; }
+html.skin-androidtv .tvp-scope {
   padding: 0.3rem 0.85rem;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.16);
@@ -624,9 +627,9 @@ html.skin-androidtv .settings-overlay.tvp {
   font-weight: 600;
   letter-spacing: 0.02em;
 }
-.tvp-desc { margin: 1.2vh 0 4.5vh; max-width: 46ch; color: rgba(255, 255, 255, 0.55); font-size: clamp(0.9rem, 1.05vw, 1.15rem); line-height: 1.45; }
+html.skin-androidtv .tvp-desc { margin: 1.2vh 0 4.5vh; max-width: 46ch; color: rgba(255, 255, 255, 0.55); font-size: clamp(0.9rem, 1.05vw, 1.15rem); line-height: 1.45; }
 
-.tvp-rows {
+html.skin-androidtv .tvp-rows {
   display: flex;
   flex-direction: column;
   max-width: 980px;
@@ -635,7 +638,7 @@ html.skin-androidtv .settings-overlay.tvp {
   border: 1px solid rgba(255, 255, 255, 0.08);
   padding: 0.35rem;
 }
-.tvp-row {
+html.skin-androidtv .tvp-row {
   display: flex;
   align-items: center;
   gap: 1.2rem;
@@ -651,25 +654,25 @@ html.skin-androidtv .settings-overlay.tvp {
   outline: none;
   transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
 }
-.tvp-row + .tvp-row { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07); }
-.tvp-row-main { flex: 1; display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
-.tvp-row-main strong { font-size: clamp(1rem, 1.25vw, 1.35rem); font-weight: 650; }
-.tvp-row-main small { color: rgba(255, 255, 255, 0.5); font-size: clamp(0.78rem, 0.9vw, 0.98rem); }
-.tvp-row-value { color: rgba(255, 255, 255, 0.55); font-size: clamp(0.88rem, 1.05vw, 1.15rem); white-space: nowrap; }
-.tvp-chev { color: rgba(255, 255, 255, 0.35); font-size: 1.6em; line-height: 1; }
-.tvp-row.is-accent .tvp-row-main strong { color: #c4b5fd; }
-.tvp-row:focus,
-.tvp-row.dpad-focused {
+html.skin-androidtv .tvp-row + .tvp-row { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07); }
+html.skin-androidtv .tvp-row-main { flex: 1; display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
+html.skin-androidtv .tvp-row-main strong { font-size: clamp(1rem, 1.25vw, 1.35rem); font-weight: 650; }
+html.skin-androidtv .tvp-row-main small { color: rgba(255, 255, 255, 0.5); font-size: clamp(0.78rem, 0.9vw, 0.98rem); }
+html.skin-androidtv .tvp-row-value { color: rgba(255, 255, 255, 0.55); font-size: clamp(0.88rem, 1.05vw, 1.15rem); white-space: nowrap; }
+html.skin-androidtv .tvp-chev { color: rgba(255, 255, 255, 0.35); font-size: 1.6em; line-height: 1; }
+html.skin-androidtv .tvp-row.is-accent .tvp-row-main strong { color: #c4b5fd; }
+html.skin-androidtv .tvp-row:focus,
+html.skin-androidtv .tvp-row.dpad-focused {
   background: rgba(255, 255, 255, 0.94);
   color: #0b0b10;
   transform: scale(1.02);
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.45), 0 0 34px rgba(167, 139, 250, 0.35);
 }
-.tvp-row:focus + .tvp-row { box-shadow: none; }
-.tvp-row:focus .tvp-row-main small,
-.tvp-row:focus .tvp-row-value,
-.tvp-row:focus .tvp-chev { color: rgba(11, 11, 16, 0.6); }
-.tvp-row.is-accent:focus .tvp-row-main strong { color: #6d28d9; }
+html.skin-androidtv .tvp-row:focus + .tvp-row { box-shadow: none; }
+html.skin-androidtv .tvp-row:focus .tvp-row-main small,
+html.skin-androidtv .tvp-row:focus .tvp-row-value,
+html.skin-androidtv .tvp-row:focus .tvp-chev { color: rgba(11, 11, 16, 0.6); }
+html.skin-androidtv .tvp-row.is-accent:focus .tvp-row-main strong { color: #6d28d9; }
 
 /* ---- Formularios abiertos desde el panel: hoja lateral a la derecha ---- */
 html.skin-androidtv .settings-overlay.tv-sheet {
@@ -679,28 +682,87 @@ html.skin-androidtv .settings-overlay.tv-sheet {
   background: rgba(0, 0, 0, 0.45);
 }
 html.skin-androidtv .settings-overlay.tv-sheet > .settings-dialog:not(.imgpick-dialog-grid):not(.imgpick-dialog-menu) {
-  width: min(46vw, 820px) !important;
+  /* Ocupa la columna derecha del panel: se lee como "entrar" en la opción, con las secciones a la vista */
+  width: calc(100vw - max(320px, 34vw)) !important;
   max-width: none !important;
   height: 100vh !important;
   height: 100dvh !important;
   max-height: none !important;
   margin: 0 !important;
-  padding: 6vh 2.8vw 4vh !important;
+  padding: 8vh 5vw 0 4.5vw !important;
   box-sizing: border-box;
   border: none;
-  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 28px 0 0 28px !important;
-  background: rgba(20, 20, 26, 0.94);
+  background: rgba(14, 14, 20, 0.97);
+  --sp-sheet-bg: #0f0f15;
   -webkit-backdrop-filter: blur(30px);
   backdrop-filter: blur(30px);
   box-shadow: -30px 0 80px rgba(0, 0, 0, 0.6);
   overflow-y: auto;
+  scrollbar-width: none;
+  display: flex;
+  flex-direction: column;
   animation: tvp-sheet-in 0.26s cubic-bezier(0.2, 0.9, 0.3, 1);
 }
+html.skin-androidtv .settings-overlay.tv-sheet > .settings-dialog::-webkit-scrollbar { display: none; }
 html.skin-androidtv .settings-overlay.tv-sheet > .settings-dialog.settings-dialog--fullscreen {
-  width: min(80vw, 1400px) !important;
+  width: calc(100vw - max(320px, 34vw)) !important;
 }
 @keyframes tvp-sheet-in { from { transform: translateX(40px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* Formularios del panel en TV: mismo lenguaje que el panel, a tamaño de televisor.
+   La estructura y los colores comunes están en src/styles/settingsPanel.css. */
+html.skin-androidtv .tv-sheet .settings-dialog > header h2 { font-size: clamp(1.7rem, 2.4vw, 2.7rem) !important; }
+html.skin-androidtv .tv-sheet .settings-dialog > header .modal-subtitle { font-size: clamp(0.9rem, 1.05vw, 1.15rem) !important; }
+html.skin-androidtv .tv-sheet .settings-legend,
+html.skin-androidtv .tv-sheet .news-section > legend { font-size: clamp(0.78rem, 0.88vw, 0.95rem) !important; }
+html.skin-androidtv .tv-sheet .settings-radio-label strong,
+html.skin-androidtv .tv-sheet .settings-checkbox-label strong,
+html.skin-androidtv .tv-sheet .settings-label-inline > span,
+html.skin-androidtv .tv-sheet .ui-scale-header,
+html.skin-androidtv .tv-sheet .settings-section .btn-ghost,
+html.skin-androidtv .tv-sheet .news-section .btn-ghost,
+html.skin-androidtv .tv-sheet .settings-fields > label,
+html.skin-androidtv .tv-sheet .settings-section > label:not(.settings-radio-label):not(.settings-checkbox-label):not(.ui-scale-setting) {
+  font-size: clamp(1rem, 1.2vw, 1.3rem) !important;
+}
+html.skin-androidtv .tv-sheet .settings-radio-label small,
+html.skin-androidtv .tv-sheet .settings-checkbox-label small,
+html.skin-androidtv .tv-sheet .settings-hint { font-size: clamp(0.8rem, 0.92vw, 1rem) !important; }
+html.skin-androidtv .tv-sheet .settings-select,
+html.skin-androidtv .tv-sheet .settings-dialog input:not([type="range"]):not([type="checkbox"]):not([type="radio"]) { font-size: clamp(0.95rem, 1.1vw, 1.2rem) !important; }
+html.skin-androidtv .tv-sheet .settings-actions .btn,
+html.skin-androidtv .tv-sheet .settings-actions .btn-ghost { font-size: clamp(1rem, 1.15vw, 1.25rem) !important; padding: 0.95rem 2rem !important; }
+/* En TV el foco de mando se marca siempre (no depende de :focus-visible) */
+html.skin-androidtv .tv-sheet .settings-radio-label:focus,
+html.skin-androidtv .tv-sheet .settings-checkbox-label:focus,
+html.skin-androidtv .tv-sheet .settings-section .btn-ghost:focus,
+html.skin-androidtv .tv-sheet .news-section .btn-ghost:focus,
+html.skin-androidtv .tv-sheet .skin-choice-btn:focus {
+  background: rgba(255, 255, 255, 0.94) !important;
+  color: #0b0b10 !important;
+  transform: scale(1.02);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.45), 0 0 34px rgba(167, 139, 250, 0.35) !important;
+}
+html.skin-androidtv .tv-sheet .settings-radio-label:focus strong,
+html.skin-androidtv .tv-sheet .settings-checkbox-label:focus strong { color: #0b0b10 !important; }
+html.skin-androidtv .tv-sheet .settings-radio-label:focus small,
+html.skin-androidtv .tv-sheet .settings-checkbox-label:focus small { color: rgba(11, 11, 16, 0.62) !important; }
+html.skin-androidtv .tv-sheet .settings-actions .btn:focus,
+html.skin-androidtv .tv-sheet .settings-actions .btn-ghost:focus {
+  background: #fff !important;
+  color: #0b0b10 !important;
+  transform: scale(1.05);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.45), 0 0 34px rgba(167, 139, 250, 0.4) !important;
+}
+html.skin-androidtv .tv-sheet .settings-select:focus,
+html.skin-androidtv .tv-sheet .settings-dialog input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):focus {
+  background: rgba(255, 255, 255, 0.94) !important;
+  color: #0b0b10 !important;
+  outline: none !important;
+}
+html.skin-androidtv .tv-sheet .ui-scale-setting:focus-within { background: rgba(255, 255, 255, 0.1) !important; }
 
 /* ---- Eventos: barra superior (OSD) del reproductor de directos y webs ----
    En la TV se veía cortada: los botones saltaban a 2-3 filas y el visor nativo de la APK (colocado
