@@ -19,7 +19,8 @@ import './style.css';
 import { createTelegramClient } from './core/telegram.js';
 import { createTelegramSync, getCachedProfiles } from './sync/telegramSync.js';
 import { loadLibrary, restoreLocalLibraryCache, keepKnownChannels } from './library/channels.js';
-import { buildTitles, mergeMoviesByTmdb, attachAutoCollections, needsTmdbEnrichment } from './library/titles.js';
+import { buildTitles, scanFiles, mergeMoviesByTmdb, attachAutoCollections, needsTmdbEnrichment } from './library/titles.js';
+import { initLibraryIndex, syncIndexBefore, schedulePublish, verifyInBackground } from './sync/libraryIndex.js';
 import { buildHomeRows, posterColor, hasLibraryChanges, smoothUpdateHomeRows, updateHomeContinueWatching } from './ui/home.js';
 import { getNewsPrefs } from './library/newsPrefs.js';
 import { initDpad, setBackHandler, focusFirst, focusInRow } from './ui/dpad.js';
@@ -49,7 +50,9 @@ import { getEpisodeOverride, saveEpisodeOverride } from './ui/externalTitlesCach
 import { setupTvPlatform, isAndroidApp } from './core/platform.js';
 import { promptUI, promptPhoneUI, promptCodeUI, promptApiCredentialsUI } from './ui/authPrompts.js';
 import { isTvSkinActive, mergeRemoteSeen } from './skins/androidtv/tvSkinPrefs.js';
-import { renderTvSkin, clearTvSkinMarker } from './skins/androidtv/tvSkin.js';
+import { renderTvSkin, clearTvSkinMarker, updateTvCardPoster } from './skins/androidtv/tvSkin.js';
+import { showLibraryLoadScreen, updateLibraryLoadScreen } from './ui/libraryLoadScreen.js';
+import { startUploadTask, updateUploadTask, finishUploadTask, removeUploadTask } from './ui/uploadTasks.js';
 setupTvPlatform();
 const kv = createKV();
 const LIB_KEY = 'library_v2';
@@ -184,6 +187,7 @@ async function persistTitlesMetadata() {
       }));
     }
     await kv.set(LIB_KEY, saved);
+    schedulePublish();
   } catch (_) {}
 }
 const libraryViews = createLibraryViews({
@@ -226,11 +230,13 @@ async function refreshLibrary(tg, { force = false, onProgress } = {}) {
   const channels = await loadLibrary(client);
   // En una actualización completa se invalida el caché de los canales TGStorage,
   // pero se conserva la biblioteca previa para restaurar los canales externos.
-  const previousObj = await kv.get(LIB_KEY).catch(() => null);
+  let previousObj = await kv.get(LIB_KEY).catch(() => null);
   // Si Telegram falló al listar los canales, no perder los que ya se conocían (ni sus versiones).
   const extIds = new Set(((await kv.get('external_sources_v1').catch(() => [])) || []).map(e => String(e.id)));
   keepKnownChannels(channels, previousObj?.channels || CHANNELS_CACHE, extIds);
   CHANNELS_CACHE = channels;
+  // Lo que otros equipos ya escanearon e identificaron (índice compartido por canal en Telegram)
+  if (!force) previousObj = await syncIndexBefore(previousObj, channels);
   const savedObj = force ? null : previousObj;
   const saved = savedObj?.cache || {};
   const savedMeta = previousObj?.metadataMap || {};
@@ -308,6 +314,8 @@ async function refreshLibrary(tg, { force = false, onProgress } = {}) {
   }
   const titlesForCache = titles.map(t => ({ ...t, channel: t.channel ? { id: t.channel.id, name: t.channel.name, title: t.channel.title, category: t.channel.category, group: t.channel.group } : null }));
   await kv.set(LIB_KEY, { titles: titlesForCache, cache: cleanedCache, channels: allChannels, sig, metadataMap, episodeOverrides, savedAt: Date.now() }).catch(e => console.warn('[kv]', e));
+  schedulePublish();
+  verifyInBackground({ scanFiles, channels });
   return { titles, sig };
 }
 
@@ -480,10 +488,12 @@ let BG_LIBRARY_PROMISE = null;
 let BG_LIBRARY_DONE = false;
 let BG_LIBRARY_STATUS = '';
 let WAITING_USER_SCREEN = false;
+// Se resuelve en cuanto los canales están leídos (títulos disponibles), sin esperar a TMDB ni carátulas
+let BG_SCAN_PROMISE = null;
 
-function updateBackgroundProgress(statusText) {
+function updateBackgroundProgress(statusText, done = null, total = null) {
   BG_LIBRARY_STATUS = statusText;
-  if (WAITING_USER_SCREEN) {
+  if (WAITING_USER_SCREEN && !updateLibraryLoadScreen(statusText, done, total)) {
     const p = document.querySelector('.screen.center p');
     if (p) p.textContent = statusText;
   }
@@ -493,6 +503,7 @@ const refreshHomePosters = (p) => (TITLES_CACHE || []).forEach(t => { if (applyI
 function updateCardPosterInDom(title, profile = null) {
   if (!title) return;
   if (profile) applyImagePrefs(title, profile);
+  updateTvCardPoster(title);
   const displayName = title.metadata?.name || title.metadata?.title || title.nombre;
   const posterUrl = title.metadata?.poster;
   document.querySelectorAll('.lib-card').forEach(card => {
@@ -532,35 +543,53 @@ function updateCardPosterInDom(title, profile = null) {
   }
 }
 
-function startBackgroundLibraryCheck(tg) {
+function startBackgroundLibraryCheck(tg, { force = false } = {}) {
   if (BG_LIBRARY_PROMISE) return BG_LIBRARY_PROMISE;
   BG_LIBRARY_DONE = false;
   BG_LIBRARY_STATUS = 'Comprobando nuevos vídeos…';
   const prevTitlesSnapshot = TITLES_CACHE ? [...TITLES_CACHE] : [];
+  let scanReady;
+  BG_SCAN_PROMISE = new Promise(r => { scanReady = r; });
   BG_LIBRARY_PROMISE = (async () => {
+    let enrichTask = null;
     try {
-      const onProgress = (d, n) => updateBackgroundProgress(`Buscando nuevos vídeos… ${d}/${n}`);
-      const refreshed = await refreshLibrary(tg, { force: false, onProgress });
+      const onProgress = (d, n) => updateBackgroundProgress(`Leyendo canales… ${d} de ${n}`, d, n);
+      const refreshed = await refreshLibrary(tg, { force, onProgress });
       let titles = attachAutoCollections(mergeMoviesByTmdb(applyOverridesAndUnbundle(refreshed.titles || [])));
       TITLES_CACHE = titles;
       CHECKED = true;
+      scanReady(); // quien espera en pantalla ya puede abrir la Home; lo demás sigue en segundo plano
       const pendingTitles = titles.filter(t => !isExternalTitle(t) && needsTmdbEnrichment(t));
       if (pendingTitles.length > 0) {
         updateBackgroundProgress(`Identificando vídeos con TMDB (0/${pendingTitles.length})…`);
+        // Con muchos títulos pendientes (instalación nueva) se enseña el avance en la barra inferior
+        if (pendingTitles.length >= 10) enrichTask = startUploadTask('Completando fichas y portadas', `0 de ${pendingTitles.length}`, 0, () => metadataController?.abort());
         metadataController?.abort();
         metadataController = new AbortController();
         const profileId = localStorage.getItem('tgvideo_last_profile_id');
         const profiles = typeof getCachedProfiles === 'function' ? getCachedProfiles() : [];
         const curProfile = profiles.find(p => p.id === profileId) || profiles[0] || null;
+        // La Home no lanza otra identificación en paralelo mientras esta está en marcha
+        const bgRun = { profileId: (window.currentProfile || curProfile)?.id };
+        BG_ENRICH = bgRun;
         await enrichTitles(pendingTitles, {
           signal: metadataController.signal,
-          onProgress: (d, total) => updateBackgroundProgress(`Identificando vídeos con TMDB (${d}/${total})…`),
+          onProgress: (d, total) => {
+            updateBackgroundProgress(`Identificando vídeos con TMDB (${d}/${total})…`);
+            if (enrichTask) updateUploadTask(enrichTask, { status: `${d} de ${total}`, percent: total ? (d / total) * 100 : 0 });
+          },
           onUpdate: (title) => {
             if (title?.metadata?.poster) TMDB_ATTEMPTED.add(title.id);
             updateCardPosterInDom(title, window.currentProfile || curProfile);
           },
-        });
+        }).finally(() => { if (BG_ENRICH === bgRun) BG_ENRICH = null; });
         pendingTitles.forEach(t => { if (t.metadata?.poster) TMDB_ATTEMPTED.add(t.id); });
+        if (enrichTask) {
+          const id = enrichTask;
+          finishUploadTask(id, metadataController.signal.aborted ? 'Detenido; se completará en el próximo arranque' : 'Fichas y portadas al día');
+          setTimeout(() => removeUploadTask(id), 6000);
+          enrichTask = null;
+        }
         persistTitlesMetadata();
         titles = attachAutoCollections(mergeMoviesByTmdb(titles));
         TITLES_CACHE = titles;
@@ -624,6 +653,9 @@ function startBackgroundLibraryCheck(tg) {
       BG_LIBRARY_DONE = true;
       if (!TITLES_CACHE) TITLES_CACHE = [];
       return TITLES_CACHE;
+    } finally {
+      scanReady();
+      if (enrichTask) finishUploadTask(enrichTask, 'Detenido; se completará en el próximo arranque');
     }
   })();
   return BG_LIBRARY_PROMISE;
@@ -692,51 +724,24 @@ async function syncProfileOnly(sync, profile) {
   }
 }
 
+// Sin biblioteca en memoria: se espera SOLO a leer los canales (con una pantalla que explica qué pasa).
+// La identificación TMDB y las carátulas siguen en segundo plano con la Home ya abierta, que se va
+// completando sola; antes se esperaba a todo y una videoteca grande parecía colgada durante minutos.
 async function loadAndSyncAll(tg, sync, profile, { force = false } = {}) {
-  showLoading('Sincronizando perfil…');
+  const firstRun = !(await kv.get(LIB_KEY).catch(() => null))?.titles?.length;
+  showLibraryLoadScreen(app, { firstRun, status: 'Sincronizando perfil…' });
   await syncProfileOnly(sync, profile);
-  BG_LIBRARY_PROMISE = null;
-  BG_LIBRARY_DONE = false;
   WAITING_USER_SCREEN = true;
-  showLoading('Comprobando nuevos vídeos…');
-  const onProgress = (d, n) => {
-    updateBackgroundProgress(`Buscando nuevos vídeos… ${d}/${n}`);
-  };
-  try {
-    const refreshed = await refreshLibrary(tg, { force, onProgress });
-    TITLES_CACHE = refreshed.titles || [];
-  } catch (err) {
-    console.error('Error cargando biblioteca', err);
-    if (!TITLES_CACHE) TITLES_CACHE = [];
+  updateBackgroundProgress(BG_LIBRARY_STATUS || 'Conectando con tus canales…');
+  if (force && BG_LIBRARY_PROMISE && !BG_LIBRARY_DONE) { metadataController?.abort(); await BG_LIBRARY_PROMISE.catch(() => {}); }
+  if (force || !BG_LIBRARY_PROMISE || BG_LIBRARY_DONE) {
+    BG_LIBRARY_PROMISE = null;
+    startBackgroundLibraryCheck(tg, { force });
   }
-  CHECKED = true;
-  let titles = applyOverridesAndUnbundle(TITLES_CACHE || []);
-  titles = attachAutoCollections(mergeMoviesByTmdb(titles));
-  TITLES_CACHE = titles;
-  const pendingTitles = titles.filter(t => !isExternalTitle(t) && needsTmdbEnrichment(t));
-  pendingTitles.forEach(t => TMDB_ATTEMPTED.add(t.id));
-  if (pendingTitles.length > 0) {
-    showLoading(`Identificando vídeos con TMDB (0/${pendingTitles.length})…`);
-    metadataController?.abort();
-    metadataController = new AbortController();
-    await enrichTitles(pendingTitles, {
-      signal: metadataController.signal,
-      onProgress: (d, total) => {
-        showLoading(`Identificando vídeos con TMDB (${d}/${total})…`);
-      },
-      onUpdate: (title) => {
-        updateCardPosterInDom(title, profile);
-      },
-    });
-    persistTitlesMetadata();
-    titles = attachAutoCollections(mergeMoviesByTmdb(titles));
-    TITLES_CACHE = titles;
-  }
-  titles.forEach(t => applyImagePrefs(t, profile));
-  showLoading('Cargando carátulas…');
-  await prewarmPosterCache(titles);
+  await BG_SCAN_PROMISE;
   WAITING_USER_SCREEN = false;
-  BG_LIBRARY_DONE = true;
+  if (!TITLES_CACHE) TITLES_CACHE = [];
+  TITLES_CACHE.forEach(t => applyImagePrefs(t, profile));
   return TITLES_CACHE;
 }
 
@@ -1289,12 +1294,11 @@ async function showProfileSelector(tg, sync) {
           if (!TITLES_CACHE) {
             await loadLocalLibraryCache();
           }
-          if ((!TITLES_CACHE || TITLES_CACHE.length === 0) && BG_LIBRARY_PROMISE && !BG_LIBRARY_DONE) {
-            if (BG_LIBRARY_STATUS) {
-              showLoading(BG_LIBRARY_STATUS);
-            }
+          if ((!TITLES_CACHE || TITLES_CACHE.length === 0) && BG_LIBRARY_PROMISE && !BG_LIBRARY_DONE && BG_SCAN_PROMISE) {
+            // Solo hasta tener los canales leídos; TMDB y carátulas continúan con la Home abierta
+            showLibraryLoadScreen(app, { firstRun: true, status: BG_LIBRARY_STATUS || 'Leyendo canales…' });
             WAITING_USER_SCREEN = true;
-            await BG_LIBRARY_PROMISE;
+            await BG_SCAN_PROMISE;
             WAITING_USER_SCREEN = false;
           }
           if (isDevLogEnabled()) {
@@ -1416,6 +1420,7 @@ async function start() {
     });
     window.tg = tg;
     window.sync = sync;
+    initLibraryIndex({ getClient: async () => { await tg.ready(); return tg.getClient(); }, peerOf: tg.peerOf, kv, libKey: LIB_KEY });
     initContextMenu({ tg, getTitles: () => TITLES_CACHE, getChannels: () => CHANNELS_CACHE });
 
     // Sincronizaciones en segundo plano
