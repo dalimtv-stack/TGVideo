@@ -101,7 +101,14 @@ function traceMetadataSource(title, virtualId, metadataMap) {
     if (f.messageId) tryMap(`${virtualId}:${f.messageId}`, `archivo ${f.messageId}`);
   }
   const embedded = files.filter(f => f.metadata).slice(0, 5).map(f => ({ source: 'archivo.metadata', via: `archivo ${f.messageId}`, meta: metaSummary(f.metadata) }));
-  return { hits: hits.slice(0, 20), embedded };
+  // Agrupar coincidencias iguales (misma fuente e identificación) para no repetirlas por cada archivo
+  const dedup = new Map();
+  for (const h of hits) {
+    const k = `${h.source}|${h.meta?.id}|${h.meta?.name}|${h.meta?.kind}`;
+    if (!dedup.has(k)) dedup.set(k, { ...h, count: 1 });
+    else dedup.get(k).count++;
+  }
+  return { hits: [...dedup.values()].slice(0, 8), embedded: embedded.slice(0, 2) };
 }
 
 function suspicionsFor(title, category) {
@@ -252,6 +259,66 @@ export function buildIdentificationDiagnostics({ channel, files = [], builtTitle
   };
 }
 
+const dropEmpty = obj => {
+  if (Array.isArray(obj)) return obj.map(dropEmpty);
+  if (!obj || typeof obj !== 'object') return obj;
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === null || v === undefined || v === false || v === '' || (Array.isArray(v) && v.length === 0)) continue;
+    out[k] = dropEmpty(v);
+  }
+  return out;
+};
+
+/**
+ * Versión compacta para enviar: solo fichas sospechosas o con varios archivos, sus archivos,
+ * las diferencias entre lo mostrado y lo reconstruido, y los últimos avisos.
+ */
+export function compactDiagnostics(diag, { maxTitles = 400, maxFiles = 4000 } = {}) {
+  const ref = diag.shownTitles.length ? diag.shownTitles : diag.builtTitles;
+  const interesting = ref
+    .filter(t => t.suspicions.length || t.filesCount > 1)
+    .sort((a, b) => (b.suspicions.length - a.suspicions.length) || (b.filesCount - a.filesCount))
+    .slice(0, maxTitles);
+  const ids = new Set(interesting.map(t => t.id));
+  const titles = interesting.map(t => ({
+    id: t.id, tipo: t.tipo, nombre: t.nombre, yearHint: t.yearHint, tmdbId: t.tmdbId,
+    isUnknownSeries: t.isUnknownSeries, metadata: t.metadata, filesCount: t.filesCount,
+    fileNames: t.fileNames.slice(0, 12), suspicions: t.suspicions, metadataSource: t.metadataSource,
+  }));
+  const files = diag.files
+    .filter(f => f.assignedTitle && ids.has(f.assignedTitle.id))
+    .slice(0, maxFiles)
+    .map(f => ({
+      messageId: f.messageId, fileName: f.fileName, captionFileName: f.captionFileName,
+      caption: cut(f.caption, 220), captionTmdbId: f.captionTmdbId, mediaType: f.mediaType,
+      season: f.season, episode: f.episode, identifiedAsMovie: f.identifiedAsMovie,
+      parsed: { ...f.parsed, captionTitles: (f.parsed.captionTitles || []).slice(0, 2) },
+      fileMetadata: f.fileMetadata, seriesMove: f.seriesMove,
+      title: f.assignedTitle.id,
+    }));
+  // Diferencias entre lo que muestra la app y lo que sale al reconstruir desde los archivos
+  const builtById = new Map(diag.builtTitles.map(t => [t.id, t]));
+  const differences = [];
+  if (diag.shownTitles.length) {
+    for (const t of diag.shownTitles) {
+      const b = builtById.get(t.id);
+      if (!b) { differences.push({ id: t.id, nombre: t.nombre, onlyInShown: true }); continue; }
+      if (b.nombre !== t.nombre || String(b.tmdbId || '') !== String(t.tmdbId || '') || b.filesCount !== t.filesCount || b.tipo !== t.tipo) {
+        differences.push({ id: t.id, shown: { nombre: t.nombre, tipo: t.tipo, tmdbId: t.tmdbId, files: t.filesCount }, built: { nombre: b.nombre, tipo: b.tipo, tmdbId: b.tmdbId, files: b.filesCount } });
+      }
+    }
+  }
+  return dropEmpty({
+    kind: diag.kind, compact: true, version: diag.version, generatedAt: diag.generatedAt,
+    appVersion: diag.appVersion, platform: diag.platform, channel: diag.channel, summary: diag.summary,
+    sharedTmdb: diag.sharedTmdb.slice(0, 60).map(x => ({ ...x, titles: x.titles.slice(0, 15), totalTitles: x.titles.length })),
+    differences: differences.slice(0, 200),
+    titles, files,
+    log: diag.log.slice(-300),
+  });
+}
+
 function downloadText(text, filename) {
   const blob = new Blob([text], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -265,9 +332,13 @@ const escHtml = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;'
 
 /** Muestra un modal con el resumen y botones Descargar / Copiar / Compartir. */
 export function showIdentificationDiagnosticsModal(diag) {
-  const json = JSON.stringify(diag, null, 1);
+  let fullJson = null;
+  const getFull = () => (fullJson ??= JSON.stringify(diag));
+  const json = JSON.stringify(compactDiagnostics(diag));
   const safeName = String(diag.channel?.title || diag.channel?.id || 'canal').replace(/[^\w\-]+/g, '_').slice(0, 40);
-  const filename = `tgvideo-diagnostico-${safeName}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.json`;
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+  const filename = `tgvideo-diagnostico-${safeName}-${stamp}.json`;
+  const fullFilename = `tgvideo-diagnostico-COMPLETO-${safeName}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.json`;
   const s = diag.summary;
   const overlay = document.createElement('div');
   overlay.className = 'modal-overlay';
@@ -284,12 +355,13 @@ export function showIdentificationDiagnosticsModal(diag) {
         <li>Avisos de consola guardados: <b>${diag.log.length}</b></li>
       </ul>
       ${s.biggestGroups.length ? `<div style="font-size:0.8rem;color:#cbd5e1;margin-bottom:0.9rem;"><b>Grupos más grandes:</b><br>${s.biggestGroups.slice(0, 8).map(g => `${escHtml(g.nombre)} (${g.tipo}, ${g.files} archivos)`).join('<br>')}</div>` : ''}
-      <p style="color:#94a3b8;font-size:0.8rem;margin:0 0 1rem;">No contiene sesión ni claves de Telegram/TMDB: solo nombres de archivo, captions e identificaciones. Tamaño: ${(json.length / 1024).toFixed(0)} KB.</p>
+      <p style="color:#94a3b8;font-size:0.8rem;margin:0 0 1rem;">No contiene sesión ni claves de Telegram/TMDB: solo nombres de archivo, captions e identificaciones. Archivo compacto (solo fichas sospechosas o agrupadas): <b>${(json.length / 1024 / 1024).toFixed(2)} MB</b>. Envíame este.</p>
       <div id="diag-status" style="font-size:0.85rem;color:#4ade80;min-height:1.2em;margin-bottom:0.6rem;"></div>
       <div style="display:flex;flex-wrap:wrap;gap:0.6rem;justify-content:flex-end;">
         <button type="button" data-focusable class="btn btn-primary" id="diag-download">⬇️ Descargar JSON</button>
         ${typeof navigator !== 'undefined' && navigator.share ? '<button type="button" data-focusable class="btn btn-secondary" id="diag-share">📤 Compartir</button>' : ''}
         <button type="button" data-focusable class="btn btn-secondary" id="diag-copy">📋 Copiar</button>
+        <button type="button" data-focusable class="btn btn-secondary" id="diag-full">Completo (grande)</button>
         <button type="button" data-focusable class="btn btn-secondary" id="diag-close">Cerrar</button>
       </div>
     </div>`;
@@ -301,6 +373,10 @@ export function showIdentificationDiagnosticsModal(diag) {
   overlay.querySelector('#diag-download').onclick = () => {
     try { downloadText(json, filename); status.textContent = `Descargado: ${filename}`; }
     catch (err) { status.style.color = '#f87171'; status.textContent = `No se pudo descargar: ${err.message || err}. Usa Copiar.`; }
+  };
+  overlay.querySelector('#diag-full').onclick = () => {
+    try { const full = getFull(); downloadText(full, fullFilename); status.textContent = `Descargado completo (${(full.length / 1024 / 1024).toFixed(1)} MB): ${fullFilename}`; }
+    catch (err) { status.style.color = '#f87171'; status.textContent = `No se pudo descargar: ${err.message || err}`; }
   };
   overlay.querySelector('#diag-copy').onclick = async () => {
     try { await navigator.clipboard.writeText(json); status.textContent = 'Copiado al portapapeles.'; }
