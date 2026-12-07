@@ -11,6 +11,23 @@ export const EXT_CHANNEL_TITLES_CACHE = new Map();
 const episodeOverridesMap = new Map();
 const seriesMovesMap = new Map();
 
+/**
+ * Avisa de que las correcciones locales de un canal externo han cambiado, para que su copia en
+ * la videoteca (sync/externalIndex.js) se vuelva a guardar. Es un evento para no crear
+ * dependencias circulares entre módulos.
+ */
+export function notifyExternalChannelChanged(channelId) {
+  const id = String(channelId || "").replace(/^ext-/, "").split("#")[0].trim();
+  if (!id || typeof window === "undefined") return;
+  try { window.dispatchEvent(new CustomEvent("tgvideo:ext-channel-changed", { detail: { channelId: id } })); } catch (_) {}
+}
+
+function channelOfItem(item) {
+  if (!item) return "";
+  if (typeof item === "string") return item.split(":")[0];
+  return String(item.channelId || item.channel?.id || (item.key ? String(item.key).split(":")[0] : "") || "");
+}
+
 export function clearExternalChannelCache(channelId) {
   if (channelId) {
     const s = String(channelId);
@@ -113,6 +130,7 @@ export async function hideExternalFiles(filesOrKeys) {
     const arr = Array.from(set);
     await kv.set(EXT_HIDDEN_KEY, arr).catch(console.warn);
     try { localStorage.setItem("tg_ext_hidden_keys_v1", JSON.stringify(arr)); } catch (_) {}
+    for (const ch of new Set(list.map(channelOfItem).filter(Boolean))) notifyExternalChannelChanged(ch);
   }
   return set;
 }
@@ -149,6 +167,7 @@ export async function unhideExternalFiles(filesOrKeys) {
     const arr = Array.from(set);
     await kv.set(EXT_HIDDEN_KEY, arr).catch(console.warn);
     try { localStorage.setItem("tg_ext_hidden_keys_v1", JSON.stringify(arr)); } catch (_) {}
+    for (const ch of new Set(list.map(channelOfItem).filter(Boolean))) notifyExternalChannelChanged(ch);
   }
   return set;
 }
@@ -304,6 +323,8 @@ export async function saveEpisodeOverride({ title, file, season, episode, name =
     }
   }
 
+  notifyExternalChannelChanged(chId);
+
   if (file) {
     file.season = s;
     file.episode = ep;
@@ -375,8 +396,10 @@ export function getEpisodeSeriesMove(fileOrKey) {
       || seriesMovesMap.get(`ext-${rawCh}:${msgId}`);
     if (cand) return cand;
   }
-  if (f.captionFileName && seriesMovesMap.has(f.captionFileName)) return seriesMovesMap.get(f.captionFileName);
-  if (f.fileName && seriesMovesMap.has(f.fileName)) return seriesMovesMap.get(f.fileName);
+  // Antes también se buscaba por nombre de archivo a secas. Eso hacía que un episodio llamado
+  // igual en OTRA serie u otro canal (p. ej. «Capítulo 1.avi») se arrastrara a la serie destino
+  // de una reubicación: era una de las causas de series distintas fusionadas. Ahora solo cuenta
+  // el mensaje concreto (canal + id de mensaje).
   return null;
 }
 
@@ -414,9 +437,6 @@ export async function saveEpisodeSeriesMove({ file, sourceTitle, targetTitle, ta
       keys.add(`ext-${rawCh}:${msgId}`);
     }
   }
-  if (file?.fileName) keys.add(String(file.fileName).trim());
-  if (file?.captionFileName) keys.add(String(file.captionFileName).trim());
-
   for (const k of keys) {
     seriesMovesMap.set(k, moveData);
   }
@@ -451,7 +471,7 @@ export async function saveEpisodeSeriesMove({ file, sourceTitle, targetTitle, ta
       if (Array.isArray(extFiles) && extFiles.length > 0) {
         let touched = false;
         for (const ef of extFiles) {
-          const match = (msgId && String(ef.messageId) === msgId) || (ef.key && keys.has(ef.key)) || (ef.fileName && keys.has(ef.fileName));
+          const match = (msgId && String(ef.messageId) === msgId) || (ef.key && keys.has(ef.key));
           if (match) {
             ef.season = s;
             ef.episode = ep;
@@ -476,6 +496,7 @@ export async function saveEpisodeSeriesMove({ file, sourceTitle, targetTitle, ta
     file.targetSeriesName = targetName;
     file.targetSeriesId = targetId;
   }
+  notifyExternalChannelChanged(chId);
   return moveData;
 }
 
@@ -520,11 +541,8 @@ export function filterSeriesFilesByMoves(title, channelPool = []) {
   // 2. Incorporar archivos de channelPool que hayan sido reubicados hacia esta serie
   if (Array.isArray(channelPool) && channelPool.length > 0) {
     const fileKeys = new Set();
-    const addFileKey = (f) => {
-      if (f.key) fileKeys.add(String(f.key));
-      if (f.messageId) fileKeys.add(String(f.messageId));
-      if (f.fileName) fileKeys.add(String(f.fileName));
-    };
+    const fileId = (f) => f.key ? String(f.key) : `${f.channelId || f.channel?.id || ""}:${f.messageId}`;
+    const addFileKey = (f) => { fileKeys.add(fileId(f)); };
     files.forEach(addFileKey);
 
     for (const otherTitle of channelPool) {
@@ -532,9 +550,7 @@ export function filterSeriesFilesByMoves(title, channelPool = []) {
       for (const of of otherTitle.archivos) {
         const move = getEpisodeSeriesMove(of);
         if (isMatchingThisTitle(move)) {
-          const hasKey = (of.key && fileKeys.has(String(of.key))) ||
-                         (of.messageId && fileKeys.has(String(of.messageId))) ||
-                         (of.fileName && fileKeys.has(String(of.fileName)));
+          const hasKey = fileKeys.has(fileId(of));
           if (!hasKey) {
             if (Number.isInteger(move.season)) of.season = move.season;
             if (Number.isInteger(move.episode)) of.episode = move.episode;
@@ -617,4 +633,75 @@ export function applySeriesMoves(titles) {
   }
 
   return titles.filter(t => Array.isArray(t.archivos) && t.archivos.length > 0);
+}
+
+// ───────────── correcciones locales de un canal (para su copia en la videoteca) ─────────────
+
+function keyBelongsToChannel(key, channelId) {
+  const k = String(key || "");
+  const id = String(channelId || "").replace(/^ext-/, "");
+  if (!id) return false;
+  return k.startsWith(`${id}:`) || k.startsWith(`${id}#`) || k.startsWith(`ext-${id}:`) || k.startsWith(`ext-${id}#`);
+}
+
+function readStore(key) {
+  let out = {};
+  try { const raw = localStorage.getItem(key); if (raw) out = { ...JSON.parse(raw) }; } catch (_) {}
+  return out;
+}
+
+/**
+ * Correcciones locales (episodios, reubicaciones y ocultos) de UN canal externo.
+ * Las identificaciones TMDB no van aquí: ya se sincronizan aparte (metadata_overrides).
+ */
+export async function getChannelLocalCorrections(channelId) {
+  const eoAll = { ...readStore(EPISODE_OVERRIDES_KEY), ...((await kv.get(EPISODE_OVERRIDES_KEY).catch(() => null)) || {}) };
+  const smAll = { ...readStore(SERIES_MOVES_KEY), ...((await kv.get(SERIES_MOVES_KEY).catch(() => null)) || {}) };
+  const hiddenAll = await getHiddenExternalKeys();
+  const eo = {};
+  const sm = {};
+  for (const [k, v] of Object.entries(eoAll)) if (v && keyBelongsToChannel(k, channelId)) eo[k] = v;
+  for (const [k, v] of Object.entries(smAll)) if (v && keyBelongsToChannel(k, channelId)) sm[k] = v;
+  const hidden = [...hiddenAll].filter(k => keyBelongsToChannel(k, channelId)).sort();
+  return { eo, sm, hidden };
+}
+
+/**
+ * Incorpora las correcciones de un canal traídas de la videoteca. Lo que ya hay en este equipo
+ * se respeta salvo que lo remoto sea más reciente (updated_at).
+ */
+export async function mergeChannelLocalCorrections({ eo = {}, sm = {}, hidden = [] } = {}) {
+  const newer = (a, b) => !a || (Number(b?.updated_at) || 0) > (Number(a?.updated_at) || 0);
+
+  const eoStore = { ...readStore(EPISODE_OVERRIDES_KEY), ...((await kv.get(EPISODE_OVERRIDES_KEY).catch(() => null)) || {}) };
+  let eoChanged = false;
+  for (const [k, v] of Object.entries(eo || {})) {
+    if (v && newer(eoStore[k], v)) { eoStore[k] = v; episodeOverridesMap.set(k, v); eoChanged = true; }
+  }
+  if (eoChanged) {
+    try { localStorage.setItem(EPISODE_OVERRIDES_KEY, JSON.stringify(eoStore)); } catch (_) {}
+    await kv.set(EPISODE_OVERRIDES_KEY, eoStore).catch(() => {});
+  }
+
+  const smStore = { ...readStore(SERIES_MOVES_KEY), ...((await kv.get(SERIES_MOVES_KEY).catch(() => null)) || {}) };
+  let smChanged = false;
+  for (const [k, v] of Object.entries(sm || {})) {
+    if (v && newer(smStore[k], v)) { smStore[k] = v; seriesMovesMap.set(k, v); smChanged = true; }
+  }
+  if (smChanged) {
+    try { localStorage.setItem(SERIES_MOVES_KEY, JSON.stringify(smStore)); } catch (_) {}
+    await kv.set(SERIES_MOVES_KEY, smStore).catch(() => {});
+  }
+
+  if (Array.isArray(hidden) && hidden.length) {
+    const set = await getHiddenExternalKeys();
+    let changed = false;
+    for (const k of hidden) if (k && !set.has(k)) { set.add(k); changed = true; }
+    if (changed) {
+      const arr = Array.from(set);
+      await kv.set(EXT_HIDDEN_KEY, arr).catch(() => {});
+      try { localStorage.setItem("tg_ext_hidden_keys_v1", JSON.stringify(arr)); } catch (_) {}
+    }
+  }
+  return { eoChanged, smChanged };
 }
