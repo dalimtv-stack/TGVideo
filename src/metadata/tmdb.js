@@ -45,7 +45,8 @@ export function extractTitleAndYear(name = "") {
   // Si está al INICIO: eliminar solo el prefijo del episodio para conservar el título que viene detrás (ej: 1x01 - Castle Rock, T7 C14 - Aida)
   str = str.replace(/^\s*(?:[ST]\d{1,2}[\s,–—.:_-]*[EC]\d{1,4}|\d{1,2}\s*x\s*\d{1,4}|(?:T(?:emp(?:orada)?)?|S(?:eason)?)\b[\s,–—.:_-]*\d{1,2}[\s,–—.:_-]*(?:[EC]|ep|cap(?:[ií]tulo)?|ch(?:apter)?)?[\s,–—.:_-]*\d{1,4}|(?:ep(?:isodio)?|cap(?:[ií]tulo)?)\b[\s,–—.:_-]*\d{1,4})\s*[-–—:._]*\s*/i, " ");
   // Si está en medio o al final: eliminar desde el código del episodio hasta el final
-  str = str.replace(/(?:[ST]\d{1,2}[\s,–—.:_-]*[EC]\d{1,4}|\d{1,2}\s*x\s*\d{1,4}|(?:T(?:emp(?:orada)?)?|S(?:eason)?)\b[\s,–—.:_-]*\d{1,2}[\s,–—.:_-]*(?:[EC]|ep|cap(?:[ií]tulo)?|ch(?:apter)?)?[\s,–—.:_-]*\d{1,4}|(?:ep(?:isodio)?|cap(?:[ií]tulo)?)\b[\s,–—.:_-]*\d{1,4}).*/i, " ");
+  // \b inicial: antes "The Gallerist 2026" → "The Galleris" (la "t" final + año se leía como T20 E26)
+  str = str.replace(/\b(?:[ST]\d{1,2}[\s,–—.:_-]*[EC]\d{1,4}|\d{1,2}\s*x\s*\d{1,4}|(?:T(?:emp(?:orada)?)?|S(?:eason)?)\b[\s,–—.:_-]*\d{1,2}[\s,–—.:_-]*(?:[EC]|ep|cap(?:[ií]tulo)?|ch(?:apter)?)?[\s,–—.:_-]*\d{1,4}|(?:ep(?:isodio)?|cap(?:[ií]tulo)?)\b[\s,–—.:_-]*\d{1,4}).*/i, " ");
   str = str.replace(/\d{1,2}x\d{1,4}.*/i, " ");
 
   // 5. Eliminar desde la primera palabra clave suelta de calidad hasta el final
@@ -131,7 +132,18 @@ export function isGenreOnlyLine(line = "") {
     .split(/\s*(?:[|,/·•;+]|\s-\s|\sy\s|\s&\s|\sand\s)\s*/)
     .map(x => x.replace(/[^a-z\- ]/g, "").replace(/\s+/g, " ").trim())
     .filter(Boolean);
-  return parts.length > 0 && parts.every(x => GENRE_SET.has(x));
+  return parts.length > 0 && parts.every(x => GENRE_SET.has(x) || isGenreWordRun(x));
+}
+// "THRILLER SUSPENSE", "ACCIÓN DRAMA", "CIENCIA FICCION TERROR": varios géneros separados solo por espacios
+function isGenreWordRun(part = "") {
+  const words = part.split(" ").filter(Boolean);
+  if (words.length < 2) return false;
+  for (let i = 0; i < words.length;) {
+    if (i + 1 < words.length && GENRE_SET.has(`${words[i]} ${words[i + 1]}`)) { i += 2; continue; }
+    if (GENRE_SET.has(words[i])) { i += 1; continue; }
+    return false;
+  }
+  return true;
 }
 
 // Año suelto en una línea sin texto ("🍿 2.025 10⭐️", "📅 2025"): admite el punto de millares.
@@ -162,7 +174,10 @@ export function metadataMatchesNames(meta, names = []) {
       if (!nm || !nc) continue;
       if (nm === nc) return true;
       if (nm.length >= 4 && nc.length >= 4 && (nm.includes(nc) || nc.includes(nm))) return true;
-      if (matchWords(c).some(w => mw.has(w))) return true;
+      // Palabras en común: no basta una palabra corta suelta ("año" ≠ "Un año más")
+      const cw = [...new Set(matchWords(c))];
+      const shared = cw.filter(w => mw.has(w));
+      if (shared.length && shared.some(w => w.length >= 4) && shared.length / Math.min(cw.length, mw.size) >= 0.5) return true;
     }
   }
   return false;
@@ -179,12 +194,17 @@ export function extractTitlesFromCaption(caption = "") {
   const lines = cleanText.split("\n").map(l => stripEmojiText(l.replace(/[*_`~]+/g, "")).replace(/^[\s\p{Extended_Pictographic}🎬📽️🎞️▶️•·\-–—]+/u, "").trim()).filter(Boolean);
   const out = [];
   const captionYear = lines.map(captionStandaloneYear).find(Boolean) || null;
+  // Líneas de ficha ("Año: 2010", "📅año 2023", "NOTA: -/10", "Nota Filmaffinity: 6'8") y avisos
+  // ("ESTRENO EXCLUSIVO"): antes "Año" se buscaba en TMDB y daba la serie "Un año más".
+  const labelLine = /^(?:a[ñn]o|year|fecha|nota|notas|filmaffinity|tmdb|imdb|pa[ií]s|director|direcci[oó]n|reparto|casting|guion|guionista|estreno|valoraci[oó]n|calificaci[oó]n|puntuaci[oó]n|edad|duraci[oó]n|g[eé]neros?|idiomas?|versi[oó]n|calidad|audio)\s*(?:[:：=]|\d|$)|^(?:a[ñn]o|year|fecha|nota|notas|filmaffinity|tmdb|imdb|pa[ií]s|director|direcci[oó]n|reparto|casting|guion|guionista|estreno|valoraci[oó]n|calificaci[oó]n|puntuaci[oó]n|edad|duraci[oó]n|g[eé]neros?|idiomas?|versi[oó]n|calidad|audio)(?:\s+\p{L}+){1,2}\s*[:：=]/iu;
+  const noticeLine = /^(?:estreno(?:\s+exclusivo)?|exclusivo|novedad(?:es)?|nuevo|new|premiere|tr[aá]iler(?:\s.*)?)$/i;
   const push = (title, year) => {
     const t = String(title || "").replace(/[\s.:;,|\-–—]+$/, "").replace(/^[\s.:;,|\-–—]+/, "").replace(/\s+/g, " ").trim();
     if (t.length < 2 || t.length > 120) return;
     if (countLetters(t) < 2) return; // Sin letras reales (solo emojis/símbolos): no es un título
     if (promoPattern.test(t)) return; // Bloquear spam/promociones como nombres de películas
     if (isGenreOnlyLine(t)) return; // "ACCIÓN", "Drama | Crimen": géneros, no títulos
+    if (labelLine.test(t) || noticeLine.test(t)) return;
     if (!out.some(o => o.title.toLowerCase() === t.toLowerCase() && o.year === (year || null))) out.push({ title: t, year: year || null });
   };
 
@@ -201,7 +221,8 @@ export function extractTitlesFromCaption(caption = "") {
   // 2. Líneas generales evitando publicidad
   for (const line of lines.slice(0, 4)) {
     if (/^(sinopsis|synopsis|argumento|resumen)\b/i.test(line)) break;
-    if (skipLine.test(line) || promoPattern.test(line) || isGenreOnlyLine(line)) continue;
+    if (skipLine.test(line) || promoPattern.test(line) || isGenreOnlyLine(line) || labelLine.test(line) || noticeLine.test(line)) continue;
+    if (/^(?:t[ií]tulo|pel[ií]cula|movie|nombre\s+de\s+archivo)\s*[:\-]/i.test(line)) continue; // ya tratado arriba
     // 1) "Título (1976) ..." o "Título [1976] ..."
     const m = line.match(/^(.+?)\s*[\(\[]\s*((?:19\d{2}|20[0-3]\d))\s*[\)\]]/);
     if (m) { push(m[1], m[2]); continue; }
