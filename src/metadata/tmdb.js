@@ -951,6 +951,28 @@ function titleNameCandidates(title, query) {
   return [...new Set(names.filter(Boolean))];
 }
 
+// ¿Algún archivo del título tiene número de episodio real?
+function titleHasEpisodeFiles(title) {
+  return (title?.archivos || []).some(f => f && f.mediaType !== 'movie' && !f.identifiedAsMovie && (
+    Number(f.episode) > 0 || f.captionEpisodeOverride || f.seriesMove ||
+    parseEpisode(f.captionFileName || f.fileName || f.label || '')?.episode > 0
+  ));
+}
+
+/**
+ * Identificación automática sin sentido para este título (las manuales nunca pasan por aquí):
+ * - el nombre TMDB es solo un género ("Drama", "Accion", "Comedia"…), o
+ * - es una SERIE, ningún archivo tiene episodio y el nombre no se parece a nada del archivo/caption.
+ */
+function isImplausibleForTitle(meta, title, query) {
+  if (!meta || typeof meta !== 'object') return false;
+  const name = meta.name || meta.title || '';
+  if (name && isGenreOnlyLine(name)) return true;
+  const isTv = meta.type === 'tv' || identifiedMediaKind(meta) === 'tv';
+  if (!isTv || titleHasEpisodeFiles(title)) return false;
+  return !metadataMatchesNames(meta, titleNameCandidates(title, query));
+}
+
 export async function enrichTitle(title, { signal } = {}) {
   if (!["pelicula", "serie"].includes(title?.tipo)) return null;
   if (title.isUnknownSeries || /^serie\s+desconocida/i.test(title.nombre || '') || /^(?:serie|desconocida|unknown|sin secci[oó]n|\(sin secci[oó]n\)|\d+)$/i.test((title.nombre || '').trim())) {
@@ -1046,8 +1068,11 @@ export async function enrichTitle(title, { signal } = {}) {
   } else if (knownKind === 'tv') {
     title.tipo = "serie";
   } else {
-    const hasSeriesFiles = title.archivos && title.archivos.some(f => f.mediaType !== 'movie' && (
-      (Number(f.season) > 0 || Number(f.episode) > 0) ||
+    // OJO: la temporada sola NO cuenta. El agrupador pone temporada 1 por defecto a todos los
+    // archivos sin episodio (también a las películas), y eso convertía cualquier película sin
+    // identificar en "serie" → se buscaba en TMDB como serie y salían "Drama", "Comedia"…
+    const hasSeriesFiles = title.archivos && title.archivos.some(f => f.mediaType !== 'movie' && !f.identifiedAsMovie && (
+      Number(f.episode) > 0 ||
       f.captionEpisodeOverride ||
       parseEpisode(f.captionFileName || f.fileName || f.label)?.season > 0 ||
       parseEpisode(f.captionFileName || f.fileName || f.label)?.episode > 0
@@ -1056,6 +1081,7 @@ export async function enrichTitle(title, { signal } = {}) {
       title.tipo = "serie";
     }
   }
+  const originalTipo = title.tipo;
   let type = title.tipo === "serie" ? "tv" : "movie";
   const directId = parseTmdbId(title.tmdbId || title.archivos?.find(f => f.tmdbId)?.tmdbId);
   const parsed = extractTitleAndYear(title.nombre);
@@ -1066,6 +1092,11 @@ export async function enrichTitle(title, { signal } = {}) {
   let cached = await kv.get(cacheKey).catch(() => null);
   // Identificación cruzada absurda guardada en caché (película → serie sin parecido de nombre, p. ej.
   // "Jurassic World. El renacer" → serie "Accion"): se descarta y se vuelve a buscar.
+  if (cached && !directId && isImplausibleForTitle(cached, title, query)) {
+    console.warn(`[tmdb] Descartada identificación en caché sin sentido: "${title.nombre}" → "${cached.name || cached.title}" (${cached.type} ${cached.id})`);
+    kv.del?.(cacheKey)?.catch?.(() => {});
+    cached = null;
+  }
   if (cached && !directId && cached.type && cached.type !== type && !metadataMatchesNames(cached, titleNameCandidates(title, query))) {
     console.warn(`[tmdb] Descartada identificación en caché sin relación: "${title.nombre}" → "${cached.name || cached.title}" (${cached.type} ${cached.id})`);
     kv.del?.(cacheKey)?.catch?.(() => {});
@@ -1257,6 +1288,11 @@ export async function enrichTitle(title, { signal } = {}) {
     ageRating,
     tmdbEnriched: true,
   };
+  if (!directId && isImplausibleForTitle(metadata, title, query)) {
+    console.warn(`[tmdb] Identificación rechazada (no corresponde al archivo): "${title.nombre}" → "${metadata.name}" (${type} ${metadata.id})`);
+    if (originalTipo && title.tipo !== originalTipo) title.tipo = originalTipo;
+    return null;
+  }
   await kv.set(cacheKey, metadata).catch(error => console.warn("[tmdb] Caché no disponible", error));
   title.metadata = metadata;
   if (metadata.id) title.tmdbId = metadata.id;
