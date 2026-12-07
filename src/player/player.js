@@ -13,6 +13,7 @@ import { getDeviceSettings, getDeviceId } from '../ui/settings.js';
 import { playExoPlayer } from './exoplayer.js';
 import { badgeText, badgeTitle, nextPlayerId, playerLabel, setDevicePlayer } from './playerPrefs.js';
 import { isAndroidApp as isAndroidPlatform } from '../core/platform.js';
+import { reportMissingFile } from '../sync/channelRecheck.js';
 import { ensureConnected } from '../core/telegram.js';
 import { bindWakeLock } from './wakeLock.js';
 import { bindLoadingGate } from './loadingGate.js';
@@ -569,7 +570,7 @@ export async function playNative({
     }
     const [msg] = await client.getMessages(peer, { ids: [file.messageId] });
     if (cancelled) return;
-    if (!msg?.media?.document) throw new Error('Vídeo no encontrado en el canal.');
+    if (!msg?.media?.document) { reportMissingFile(realChannelId, file); throw new Error('Vídeo no encontrado en el canal. Revisando el canal para actualizar la biblioteca…'); }
     if (status) status.textContent = 'Abriendo túnel de streaming…';
     const doc = msg.media.document;
     const isMulti = Boolean(file?.isMultiPart || file?.partIds?.length);
@@ -1208,7 +1209,7 @@ export async function playArtplayer({
     }
     const [msg] = await client.getMessages(peer, { ids: [file.messageId] });
     if (cancelled) return;
-    if (!msg?.media?.document) throw new Error('Vídeo no encontrado en el canal.');
+    if (!msg?.media?.document) { reportMissingFile(realChannelId, file); throw new Error('Vídeo no encontrado en el canal. Revisando el canal para actualizar la biblioteca…'); }
     if (status) status.textContent = 'Abriendo túnel de streaming…';
 
     const doc = msg.media.document;
