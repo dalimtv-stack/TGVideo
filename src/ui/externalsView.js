@@ -2,10 +2,13 @@
 // Pestaña de Canales Externos: navegación por banners categorizados (Películas, Series, Deportes, Documentales, Música, Otros).
 import { createKV } from '../core/kv.js';
 import { prewarmPosterCache } from '../metadata/posterCache.js';
-import { loadOverrides } from '../metadata/overrides.js';
 import { focusFirst } from './dpad.js';
-import { buildTitlesForExternalChannel, scanSingleExternalChannel, identifyTitlesInBulk } from './adminChannels.js';
-import { EXT_CHANNEL_TITLES_CACHE, clearExternalChannelCache, loadSeriesMovesAsync } from './externalTitlesCache.js';
+import { scanSingleExternalChannel, identifyTitlesInBulk } from './adminChannels.js';
+import { EXT_CHANNEL_TITLES_CACHE, clearExternalChannelCache } from './externalTitlesCache.js';
+import { loadExternalChannelTitles, refreshExternalChannel, getCachedExternalTitles } from './externalChannelStore.js';
+import { publishExternalNow } from '../sync/externalIndex.js';
+import { buildTitlesForExternalChannel } from './externalTitlesBuilder.js';
+import { normalizeExternalFiles } from '../library/externalFileRecord.js';
 export { EXT_CHANNEL_TITLES_CACHE, clearExternalChannelCache } from './externalTitlesCache.js';
 import {
   getExternalsState, clearExternalsState, forgetExternalChannel, externalRowKey,
@@ -161,19 +164,11 @@ export function renderExternalsView({
     return;
   }
 
-  // Asociar a cada canal externo sus títulos calculados o su contador
+  // Asociar a cada canal externo sus títulos (solo los de su propia fuente, externalChannelStore).
+  // IMPORTANTE: ya NO se rellenan con `externalTitles` de la biblioteca principal. Esa copia es
+  // antigua (de antes del último escaneo/corrección) y era la que reaparecía al volver al canal.
   const channelDataList = validSources.map(src => {
-    const srcIdStr = String(src.id ?? src.channelId);
-    let relatedTitles = EXT_CHANNEL_TITLES_CACHE.get(srcIdStr);
-    if (!relatedTitles || relatedTitles.length === 0) {
-      relatedTitles = (externalTitles || []).filter(t => {
-        const chId = String(t.channel?.id || t.origen?.channelId || '');
-        return chId === srcIdStr || String(t.id).startsWith(srcIdStr);
-      });
-      if (relatedTitles.length > 0) {
-        EXT_CHANNEL_TITLES_CACHE.set(srcIdStr, relatedTitles);
-      }
-    }
+    const relatedTitles = getCachedExternalTitles(src) || [];
 
     const totalFiles = Number(src.filesCount) || relatedTitles.reduce((acc, t) => acc + (t.archivos?.length || 1), 0);
 
@@ -306,35 +301,8 @@ export function renderExternalsView({
     const channelName = ch.groupName || ch.title || ch.name || 'Canal externo';
 
     const loadChannelTitles = async () => {
-      // Siempre cargar los últimos overrides sincronizados/locales y reubicaciones
-      await Promise.all([
-        loadOverrides(sync).catch(() => {}),
-        loadSeriesMovesAsync().catch(() => {}),
-      ]);
-
-      const rawExtId = String(extId).replace(/^ext-/, "");
-      let titles = EXT_CHANNEL_TITLES_CACHE.get(extId) || EXT_CHANNEL_TITLES_CACHE.get(rawExtId) || EXT_CHANNEL_TITLES_CACHE.get(`ext-${rawExtId}`) || chItem.titles;
-      if (!titles || titles.length === 0) {
-        const [f1, f2, f3, lib] = await Promise.all([
-          kv.get(`ext_files_${extId}`).catch(() => null),
-          kv.get(`ext_files_${rawExtId}`).catch(() => null),
-          kv.get(`ext_files_ext-${rawExtId}`).catch(() => null),
-          kv.get(LIB_KEY).catch(() => null),
-        ]);
-        let files = (Array.isArray(f1) && f1.length > 0) ? f1 : ((Array.isArray(f2) && f2.length > 0) ? f2 : f3);
-        if (!Array.isArray(files) || files.length === 0) {
-          files = lib?.cache?.[extId] || lib?.cache?.[rawExtId] || lib?.cache?.[`ext-${rawExtId}`] || [];
-        }
-        if (Array.isArray(files) && files.length > 0) {
-          const metadataMap = lib?.metadataMap || {};
-          titles = buildTitlesForExternalChannel(ch, files, metadataMap);
-          EXT_CHANNEL_TITLES_CACHE.set(extId, titles);
-          EXT_CHANNEL_TITLES_CACHE.set(rawExtId, titles);
-          chItem.titles = titles;
-        } else {
-          titles = [];
-        }
-      }
+      const titles = await loadExternalChannelTitles(ch, { sync });
+      chItem.titles = titles;
       if (Array.isArray(titles) && titles.length > 0) {
         prewarmPosterCache(titles).catch(() => {});
       }
@@ -396,13 +364,7 @@ export function renderExternalsView({
           isExternal: true,
           channel: ch,
           onRefreshRequested: async (isFull) => {
-            await scanSingleExternalChannel({ tg, sync, channelRecord: ch, isFull, kv });
-            clearExternalChannelCache(extId);
-            const updatedFiles = (await kv.get(`ext_files_${extId}`).catch(() => [])) || [];
-            const lib = await kv.get(LIB_KEY).catch(() => null);
-            const metadataMap = lib?.metadataMap || {};
-            const newTitles = buildTitlesForExternalChannel(ch, updatedFiles, metadataMap);
-            EXT_CHANNEL_TITLES_CACHE.set(extId, newTitles);
+            const newTitles = await refreshExternalChannel(ch, { tg, sync, isFull, scan: scanSingleExternalChannel });
             chItem.titles = newTitles;
             prewarmPosterCache(newTitles).catch(() => {});
             return newTitles;
@@ -465,6 +427,9 @@ export function renderExternalsView({
           </div>
           <div class="banner-menu-item" id="banner-action-full-update" style="display: flex; align-items: center; gap: 0.55rem; padding: 0.5rem 0.95rem; cursor: pointer; color: #cbd5e1;">
             <span>🔄</span><span>Actualización completa</span>
+          </div>
+          <div class="banner-menu-item" id="banner-action-save-videoteca" style="display: flex; align-items: center; gap: 0.55rem; padding: 0.5rem 0.95rem; cursor: pointer; color: #4ade80;">
+            <span>☁️</span><span>Guardar en la videoteca ahora</span>
           </div>
           <div class="banner-menu-item" id="banner-action-diagnostics" style="display: flex; align-items: center; gap: 0.55rem; padding: 0.5rem 0.95rem; cursor: pointer; color: #fbbf24;">
             <span>🩺</span><span>Exportar diagnóstico de identificación</span>
@@ -554,17 +519,30 @@ export function renderExternalsView({
       menu.querySelector('#banner-action-quick-update')?.addEventListener('click', async (ev) => {
         ev.stopPropagation();
         removeBannerMenu();
-        await scanSingleExternalChannel({ tg, sync, channelRecord: ch, isFull: false, kv });
-        clearExternalChannelCache(extId);
+        await refreshExternalChannel(ch, { tg, sync, isFull: false, scan: scanSingleExternalChannel });
         showHome?.(tg, sync, profile, { fast: true, selectedSection: 'externos' });
       });
 
       menu.querySelector('#banner-action-full-update')?.addEventListener('click', async (ev) => {
         ev.stopPropagation();
         removeBannerMenu();
-        await scanSingleExternalChannel({ tg, sync, channelRecord: ch, isFull: true, kv });
-        clearExternalChannelCache(extId);
+        await refreshExternalChannel(ch, { tg, sync, isFull: true, scan: scanSingleExternalChannel });
         showHome?.(tg, sync, profile, { fast: true, selectedSection: 'externos' });
+      });
+
+      menu.querySelector('#banner-action-save-videoteca')?.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        removeBannerMenu();
+        const res = await publishExternalNow(extId, {
+          onStatus: (msg) => console.info('[ext-index]', channelName + ':', msg),
+        }).catch(err => ({ ok: false, reason: err?.message || String(err) }));
+        if (res?.ok) {
+          alert(res.skipped
+            ? `«${channelName}» ya estaba guardado en la videoteca (${res.files} vídeos).`
+            : `«${channelName}» se ha guardado en la videoteca (${res.files} vídeos). Al añadirlo en otro dispositivo se usará esta copia.`);
+        } else {
+          alert(`No se pudo guardar «${channelName}» en la videoteca: ${res?.reason || 'error desconocido'}`);
+        }
       });
 
       menu.querySelector('#banner-action-diagnostics')?.addEventListener('click', async (ev) => {
@@ -583,8 +561,9 @@ export function renderExternalsView({
             || lib?.cache?.[extId] || lib?.cache?.[rawExtId] || lib?.cache?.[`ext-${rawExtId}`] || [];
           if ((!files || files.length === 0) && Array.isArray(shownTitles)) files = shownTitles.flatMap(t => t.archivos || []);
           const metadataMap = lib?.metadataMap || {};
-          // Copia profunda: reconstruir sin tocar los objetos que la app está mostrando
-          const filesCopy = JSON.parse(JSON.stringify(files || []));
+          // Fichas rehechas desde los datos en bruto (igual que hace la app al abrir el canal),
+          // sin tocar los objetos que se están mostrando
+          const filesCopy = normalizeExternalFiles(ch, rawExtId, files || []);
           let builtTitles = [];
           try { builtTitles = buildTitlesForExternalChannel(ch, filesCopy, metadataMap); }
           catch (buildErr) { console.warn('[externos] Diagnóstico: error reconstruyendo títulos', buildErr); }
