@@ -15,6 +15,10 @@
  *     · cambiaron los dos      → se unen (archivos por id de mensaje, gana la edición más
  *                                reciente; metadatos: gana lo remoto y se añaden los locales)
  * - Va en un canal propio y no en «Perfiles» para no desplazar los JSON de perfiles del listado.
+ * - Los vídeos borrados se recuerdan por id de mensaje («gone»). Así, al unir con un equipo que
+ *   aún tenía el vídeo, no reaparece. Telegram no reutiliza ids de mensaje, así que es seguro.
+ * - No hay comprobaciones en segundo plano: los borrados se detectan con «Actualizar biblioteca»
+ *   completo o al fallar la reproducción de un vídeo (se revisa solo su canal, channelRecheck.js).
  */
 import { Api } from 'telegram';
 import { compactFile, expandFile, applyNumberedSeries } from '../library/fileRecord.js';
@@ -22,7 +26,8 @@ import { compactFile, expandFile, applyNumberedSeries } from '../library/fileRec
 export const INDEX_CHANNEL_TITLE = 'Videoteca::TGVideo::tgstorage';
 const CH_KEY = 'tgvideo_index_channel_v1';
 const STATE_KEY = 'tgvideo_index_state_v1';
-const VERIFY_KEY = 'tgvideo_index_verify_v1';
+const LEGACY_VERIFY_KEY = 'tgvideo_index_verify_v1';
+const GONE_MAX = 2000;
 const FILE_RE = /^idx_(-?\d+)_(\d+)_([0-9a-f]{8})\.json(\.gz)?$/;
 const UPLOAD_PAUSE_MS = 1500;
 
@@ -91,7 +96,53 @@ export function channelPayload(chId, entry, metadataMap = {}) {
   for (const [k, v] of Object.entries(metadataMap || {})) {
     if (v && (k === id || k.startsWith(id + ':') || k.startsWith(id + '#'))) meta[k] = v;
   }
-  return { v: 1, id, title: entry?.title || '', top: Number(entry?.top) || 0, files, meta };
+  const p = { v: 1, id, title: entry?.title || '', top: Number(entry?.top) || 0, files, meta };
+  if (Array.isArray(entry?.gone) && entry.gone.length) p.g = entry.gone.slice();
+  return p;
+}
+
+// ───────────────────────── vídeos borrados («gone») ─────────────────────────
+function goneSet(...lists) {
+  const set = new Set();
+  for (const l of lists) for (const id of (Array.isArray(l) ? l : [])) { const n = Number(id); if (n > 0) set.add(n); }
+  return set;
+}
+function goneList(set) {
+  return [...set].sort((a, b) => b - a).slice(0, GONE_MAX);
+}
+function fileIds(f) {
+  const ids = [Number(f?.messageId)];
+  if (Array.isArray(f?.partIds)) for (const id of f.partIds) ids.push(Number(id));
+  return ids.filter(n => n > 0);
+}
+
+/**
+ * Anota en `next` los vídeos que estaban en `prev` y ya no están (además de los ya anotados).
+ * Llamar SOLO tras un escaneo completo del canal: un escaneo incremental no ve borrados.
+ */
+export function markRemoved(prev, next) {
+  if (!next) return [];
+  const now = new Set();
+  for (const f of (next.files || [])) for (const id of fileIds(f)) now.add(id);
+  const removed = [];
+  for (const f of (prev?.files || [])) {
+    const id = Number(f?.messageId);
+    if (id > 0 && !now.has(id)) removed.push(id);
+  }
+  const set = goneSet(prev?.gone, next.gone, removed);
+  for (const id of now) set.delete(id);
+  if (set.size) next.gone = goneList(set); else delete next.gone;
+  return removed;
+}
+
+/** Igual que markRemoved para toda la caché tras «Actualizar biblioteca» completo. */
+export function markRemovedAll(prevCache, nextCache) {
+  if (!prevCache || !nextCache) return;
+  for (const [chId, next] of Object.entries(nextCache)) {
+    const prev = prevCache[chId];
+    // Canal vacío tras un escaneo completo = casi siempre un escaneo fallido: no se anota nada.
+    if (prev && next && Array.isArray(next.files) && next.files.length) markRemoved(prev, next);
+  }
 }
 
 /** Hash del contenido. La fecha de edición no cuenta (solo sirve para decidir quién gana al unir). */
@@ -118,15 +169,22 @@ export function mergeShard(obj, ch, p, localChanged) {
     files = [...byId.values()];
     top = Math.max(top, Number(entry.top) || 0);
   }
+  // Lo borrado en cualquiera de los dos equipos no vuelve a aparecer al unir.
+  const gone = goneSet(entry?.gone, p.g);
+  if (gone.size) files = files.filter(f => !gone.has(Number(f.messageId)));
   files.sort((a, b) => Number(b.messageId) - Number(a.messageId));
   applyNumberedSeries(ch, files);
   obj.cache[chId] = { top, title: entry?.title || p.title || ch.title, files };
+  if (gone.size) obj.cache[chId].gone = goneList(gone);
   obj.metadataMap = obj.metadataMap || {};
   for (const [k, v] of Object.entries(p.meta || {})) obj.metadataMap[k] = v;
 }
 
 // ───────────────────────── canal del índice ─────────────────────────
-export function initLibraryIndex(d) { deps = d; }
+export function initLibraryIndex(d) {
+  deps = d;
+  try { localStorage.removeItem(LEGACY_VERIFY_KEY); } catch (_) {}
+}
 
 /** loadLibrary() avisa de cada diálogo: así el canal del índice se encuentra sin pedir nada más. */
 export function noteDialogEntity(entity) {
@@ -379,52 +437,4 @@ async function flushEdits() {
   if (!changed) return;
   await deps.kv.set(deps.libKey, obj).catch(() => {});
   schedulePublish(15000);
-}
-
-// ───────────────────────── comprobación por turnos ─────────────────────────
-/**
- * Borrados o ediciones hechos fuera de la app no cambian el último mensaje del canal.
- * En cada arranque se re-escanean por completo unos pocos canales, por turnos, y si difieren
- * se corrige la caché y se publica su índice.
- */
-let verifyScheduled = false;
-export function verifyInBackground({ scanFiles, channels, count = 2, delayMs = 90000 } = {}) {
-  if (verifyScheduled || !deps || typeof scanFiles !== 'function' || !channels?.length) return;
-  verifyScheduled = true;
-  setTimeout(async () => {
-    try {
-      const client = await deps.getClient();
-      if (!client) return;
-      const obj = await deps.kv.get(deps.libKey).catch(() => null);
-      if (!obj?.cache) return;
-      const list = channels.filter(c => isIndexableEntry(c.id, obj.cache[String(c.id)])).sort((a, b) => String(a.id).localeCompare(String(b.id)));
-      if (!list.length) return;
-      let ptr = Number(readJSON(VERIFY_KEY, 0)) || 0;
-      const fixed = {};
-      for (let i = 0; i < Math.min(count, list.length); i++) {
-        const ch = list[ptr % list.length];
-        ptr++;
-        const entry = obj.cache[String(ch.id)];
-        let files;
-        try { files = await scanFiles(client, deps.peerOf(ch), ch, 0); } catch (_) { continue; }
-        const norm = (arr) => stableStringify(arr.map(compactFile).map(({ e, ...r }) => r).sort((a, b) => b.m - a.m));
-        if (norm(files) !== norm(entry.files)) {
-          const top = Math.max(Number(entry.top) || 0, ...files.map(f => Number(f.messageId) || 0));
-          fixed[String(ch.id)] = { top, title: entry.title, files };
-        }
-        await sleep(3000);
-      }
-      writeJSON(VERIFY_KEY, ptr % list.length);
-      if (Object.keys(fixed).length) {
-        const fresh = await deps.kv.get(deps.libKey).catch(() => null);
-        if (!fresh?.cache) return;
-        Object.assign(fresh.cache, fixed);
-        await deps.kv.set(deps.libKey, fresh).catch(() => {});
-        console.info(`[index] Comprobación: corregidos ${Object.keys(fixed).length} canales.`);
-        schedulePublish(5000);
-      }
-    } catch (err) {
-      console.warn('[index] Comprobación por turnos falló', err?.message || err);
-    }
-  }, delayMs);
 }
