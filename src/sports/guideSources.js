@@ -145,15 +145,24 @@ function rangeBoundsMs(range) {
   return { startMs, endMs: end.getTime() - 1 };
 }
 
+// Partidos de la tarde/noche anterior que los canales siguen anunciando hoy (NFL, NBA, Argentina…):
+// se aceptan desde las 12:00 del día anterior y se muestran como "Ayer HH:MM" (minutos negativos,
+// así se ordenan primero y salen como finalizados).
+const PREV_DAY_FROM_HOUR = 12;
+
 function toLocalEvent(item, guide, bounds) {
   const ms = item.startMs + (guide.offset || 0) * 3600000;
-  if (ms < bounds.startMs || ms > bounds.endMs) return null;
+  const prevFrom = bounds.startMs - (24 - PREV_DAY_FROM_HOUR) * 3600000;
+  if (ms < prevFrom || ms > bounds.endMs) return null;
+  const prevDay = ms < bounds.startMs;
   const d = new Date(ms);
+  const hhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
   return {
     title: item.title,
-    time: `${pad2(d.getHours())}:${pad2(d.getMinutes())}`,
-    minutes: d.getHours() * 60 + d.getMinutes(),
+    time: prevDay ? `Ayer ${hhmm}` : hhmm,
+    minutes: d.getHours() * 60 + d.getMinutes() - (prevDay ? 1440 : 0),
     startMs: ms,
+    prevDay,
     competition: item.competition || '',
     sport: item.sport || '',
     links: [],
@@ -292,7 +301,7 @@ export async function fetchGuideEvents(guides, range) {
       return;
     }
     for (const ev of r.value.events) {
-      const prev = events.find(p => sameGuideEvent(p, ev));
+      const prev = events.find(p => Boolean(p.prevDay) === Boolean(ev.prevDay) && sameGuideEvent(p, ev));
       if (!prev) { events.push(ev); continue; }
       if (ev.links?.length) prev.links = [...new Set([...(prev.links || []), ...ev.links])];
       if (!prev.competition && ev.competition) prev.competition = ev.competition;
