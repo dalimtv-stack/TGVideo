@@ -7,10 +7,14 @@
  * Antes el alta y la actualización completa calculaban temporada/episodio de forma distinta
  * (una miraba el caption y la otra no), así que un escaneo completo podía agrupar distinto.
  *
- * La ficha se deriva solo de datos en bruto del mensaje; nada de lo que calcula el agrupador
- * se guarda aquí, de modo que reconstruir siempre da el mismo resultado.
+ * La ficha se deriva de los datos en bruto del mensaje; lo que calcula el agrupador
+ * (temporada/episodio por defecto, reubicaciones…) no se arrastra, de modo que reconstruir da
+ * siempre la misma agrupación. Lo que SÍ se conserva es la identificación TMDB ya hecha de cada
+ * archivo (metadata, TMDB de saga…): perderla dejaba películas sin identificar y la
+ * identificación automática las volvía a buscar como series (regresión de 0.9.62).
  */
 import { getFileName, parseCaption, parseEpisode, prettyName } from './parse.js';
+import { isGenreOnlyLine } from '../metadata/tmdb.js';
 
 /** Datos en bruto de un mensaje de Telegram con vídeo. */
 export function rawFromExternalMessage(msg) {
@@ -40,8 +44,36 @@ export function compactExternalFile(f) {
   };
   if (f.mimeType && f.mimeType !== 'video/mp4') out.t = f.mimeType;
   if (f.editDate) out.e = Number(f.editDate) || 0;
+  // TMDB ID que NO viene del caption sino de una identificación ya hecha (p. ej. cada película
+  // de una saga). Se conserva para que reconstruir no deshaga identificaciones correctas.
+  const ti = identifiedFileTmdb(f, out.c);
+  if (ti) out.ti = ti;
   return out;
 }
+
+function identifiedFileTmdb(f, caption) {
+  const id = f?.tmdbId != null ? String(f.tmdbId).trim() : '';
+  if (!/^\d+$/.test(id)) return null;
+  const capId = parseCaption(caption || '').tmdbId;
+  if (capId && String(capId).trim() === id) return null; // ya viene en el caption
+  const metaId = f?.metadata?.id != null ? String(f.metadata.id) : '';
+  if (isGenreOnlyLine(f.metadata?.name || f.metadata?.title || '')) return null;
+  return metaId === id ? id : null;
+}
+
+// Datos de identificación (no de agrupación) que se conservan al rehacer la ficha.
+const KEEP_IDENTIFICATION = ['metadata', 'sagaName', 'episodeTitle', 'hasTmdb', 'tmdbTitle'];
+
+function keepIdentification(rec, prev) {
+  if (!prev || typeof prev !== 'object') return rec;
+  for (const k of KEEP_IDENTIFICATION) {
+    if (prev[k] == null) continue;
+    if (k === 'metadata' && (typeof prev.metadata !== 'object' || isGenreOnlyLine(prev.metadata.name || prev.metadata.title))) continue;
+    rec[k] = prev[k];
+  }
+  return rec;
+}
+
 
 /**
  * Ficha completa a partir de los datos en bruto.
@@ -86,7 +118,7 @@ export function buildExternalFileRecord(channel, virtualId, raw) {
     section: cap.section || null,
     synopsis: cap.synopsis || null,
     mediaType: cap.mediaType || null,
-    tmdbId: cap.tmdbId ? String(cap.tmdbId).trim() : null,
+    tmdbId: cap.tmdbId ? String(cap.tmdbId).trim() : (raw.ti ? String(raw.ti) : null),
     imdbId: cap.imdbId ? String(cap.imdbId).trim() : null,
     rating: cap.rating ? Number(cap.rating) : null,
     ageRating: cap.ageRating || null,
@@ -106,16 +138,28 @@ export function externalRecordFromMessage(channel, virtualId, msg) {
   return buildExternalFileRecord(channel, virtualId, rawFromExternalMessage(msg));
 }
 
-/** Rehace las fichas de una lista existente desde sus datos en bruto (sin restos de agrupaciones previas). */
-export function normalizeExternalFiles(channel, virtualId, files) {
+/**
+ * Rehace las fichas de una lista existente desde sus datos en bruto (sin restos de agrupaciones
+ * previas), conservando la identificación TMDB que ya tuviera cada archivo.
+ * @param {Array} previous fichas anteriores del mismo canal (p. ej. antes de una actualización
+ *   completa): si un mensaje ya estaba identificado, su identificación se mantiene.
+ */
+export function normalizeExternalFiles(channel, virtualId, files, { previous = null } = {}) {
   if (!Array.isArray(files)) return [];
+  const prevById = new Map();
+  if (Array.isArray(previous)) for (const p of previous) if (p?.messageId) prevById.set(Number(p.messageId), p);
   const out = [];
   const seen = new Set();
   for (const f of files) {
     const id = Number(f?.messageId);
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    out.push(buildExternalFileRecord(channel, virtualId, compactExternalFile(f)));
+    const prev = prevById.get(id);
+    const src = (prev && !f.metadata && !f.tmdbId) ? { ...f, metadata: prev.metadata, tmdbId: prev.tmdbId } : f;
+    const rec = buildExternalFileRecord(channel, virtualId, compactExternalFile(src));
+    keepIdentification(rec, prev);
+    keepIdentification(rec, f);
+    out.push(rec);
   }
   out.sort((a, b) => b.messageId - a.messageId);
   return out;
