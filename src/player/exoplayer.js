@@ -2,6 +2,7 @@
 // Integración de ExoPlayer nativo para Android TV / APK con túnel de streaming bajo demanda de Telegram,
 // soporte de Scrubbing Mode interactivo, SeekParameters optimizados y decodificación por hardware acelerada.
 import { getStream, readRange, openStream } from './stream.js';
+import { reportMissingFile } from '../sync/channelRecheck.js';
 import { ensureConnected, resetExportedSenders } from '../core/telegram.js';
 import { formatTime, showToast, bindNextUp } from './ui-helpers.js';
 import { saveProgress } from './progress.js';
@@ -520,7 +521,7 @@ export async function playExoPlayer(opts) {
     }
     const [msg] = await client.getMessages(peer, { ids: [file.messageId] });
     if (destroyed) return;
-    if (!msg?.media?.document) throw new Error('Vídeo no encontrado en el canal.');
+    if (!msg?.media?.document) { reportMissingFile(realChannelId, file); throw new Error('Vídeo no encontrado en el canal. Revisando el canal para actualizar la biblioteca…'); }
     if (statusEl) statusEl.textContent = 'Iniciando ExoPlayer…';
 
     const doc = msg.media.document;
