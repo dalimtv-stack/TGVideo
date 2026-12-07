@@ -6,11 +6,11 @@
 //
 // Cada fuente: { id, title, url, enabled, offset }.
 //  · offset: ajuste horario en horas (−12…+12) que se suma a la hora leída. 0 = automático: las
-//    webs con hora UTC (wheresthematch, futbolenlatv) se pasan solas a la hora del dispositivo.
+//    webs con hora UTC (wheresthematch, futbolenlatv, ESPN) se pasan solas a la hora del dispositivo.
 import { CapacitorHttp } from '@capacitor/core';
 import { fetchPageHtml } from './webExtractor.js';
 import { fetchDailyTelegraphAgenda, matchEventTeams } from './telegraphAgenda.js';
-import { detectGuideType, parseGuideHtml } from './guideParsers.js';
+import { detectGuideType, parseGuideHtml, parseEspnScoreboard } from './guideParsers.js';
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 10000;
@@ -20,6 +20,7 @@ export const DEFAULT_GUIDES = [
   { id: 'gd_futbolenlatv', title: 'Fútbol en la TV · todos los deportes', url: 'https://www.futbolenlatv.es/deporte', enabled: true, offset: 0 },
   { id: 'gd_marca', title: 'Marca · Guía TV', url: 'https://www.marca.com/programacion-tv.html', enabled: true, offset: 0 },
   { id: 'gd_telegraph', title: 'Agenda La Flotilla (Telegra.ph)', url: 'https://telegra.ph/Agenda-deportiva-la-flotilla', enabled: true, offset: 0 },
+  { id: 'gd_espn', title: 'ESPN · ligas internacionales', url: 'https://site.api.espn.com/apis/site/v2/sports', enabled: true, offset: 0 },
   { id: 'gd_wheresthematch', title: "Where's the Match (Reino Unido)", url: 'https://www.wheresthematch.com/', enabled: false, offset: 0 },
 ];
 
@@ -160,8 +161,77 @@ function toLocalEvent(item, guide, bounds) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// ESPN (JSON público con CORS abierto). Con la dirección base
+// https://site.api.espn.com/apis/site/v2/sports se leen varios deportes; con una dirección
+// concreta (…/sports/basketball/nba o …/scoreboard) solo esa liga.
+// ---------------------------------------------------------------------------
+const ESPN_BUNDLE = ['soccer/all', 'basketball/nba', 'football/nfl', 'hockey/nhl', 'baseball/mlb', 'basketball/wnba'];
+
+function espnPaths(url) {
+  let path = '';
+  try { path = new URL(url).pathname; } catch (_) {}
+  const m = path.match(/\/sports\/([a-z0-9-]+)\/([a-z0-9.-]+)/i);
+  return m ? [`${m[1]}/${m[2]}`] : ESPN_BUNDLE;
+}
+
+function espnDay(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`;
+}
+
+async function fetchJsonText(url, ms) {
+  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const t = setTimeout(() => ctl?.abort(), ms);
+  try {
+    const res = await fetch(url, { signal: ctl?.signal, credentials: 'omit' });
+    return res.ok ? await res.text() : '';
+  } catch (_) {
+    return '';
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function readEspnItems(guide, range) {
+  const { startMs } = rangeBoundsMs(range);
+  // ESPN agrupa por día de EE. UU.: los partidos de madrugada en Europa están en el día anterior
+  const days = [...new Set([espnDay(startMs - 86400000), espnDay(startMs)])];
+  const jobs = [];
+  for (const p of espnPaths(guide.url)) {
+    for (const day of days) {
+      const url = `https://site.api.espn.com/apis/site/v2/sports/${p}/scoreboard?dates=${day}&limit=500`;
+      const cached = pageCache.get(url);
+      if (cached && Date.now() - cached.at < CACHE_TTL_MS) { jobs.push(Promise.resolve(cached.items)); continue; }
+      jobs.push((async () => {
+        let text = await fetchJsonText(url, FETCH_TIMEOUT_MS);
+        if (!text) text = await fetchGuideHtml(url);
+        if (!text) throw new Error('sin respuesta');
+        const items = parseEspnScoreboard(text, p.split('/')[0]);
+        pageCache.set(url, { at: Date.now(), items });
+        return items;
+      })());
+    }
+  }
+  const results = await Promise.allSettled(jobs);
+  const ok = results.filter(r => r.status === 'fulfilled');
+  if (!ok.length) throw new Error('No se pudo leer ESPN');
+  const seen = new Set();
+  const items = [];
+  for (const r of ok) {
+    for (const it of r.value) {
+      const key = `${it.startMs}|${it.title}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push(it);
+    }
+  }
+  return items;
+}
+
 async function readGuideItems(guide, range) {
   const type = detectGuideType(guide.url);
+  if (type === 'espn') return { type, items: await readEspnItems(guide, range) };
   if (type === 'telegraph') {
     const date = range?.startSec ? new Date(range.startSec * 1000) : new Date();
     // Base de la dirección configurada (sin la fecha): https://telegra.ph/Agenda-deportiva-la-flotilla[-12-03]
