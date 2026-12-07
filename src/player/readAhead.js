@@ -67,9 +67,7 @@ export const getStreamStats = () => stats;
 const win = { bytes: 0, n: 0, latSum: 0, since: now(), sec: [], starved: 0, starvedMs: 0 };
 let lagSum = 0, lagN = 0, lagMax = 0, lastTick = 0, ticker = null, tickCount = 0;
 const stores = new Set();
-let lastFetcher = null;
 let benchActive = false;      // durante la prueba de velocidad no se precarga (la medida sería falsa)
-let lastSize = 0;
 
 function recordChunk(bytes, ms) {
   stats.bytesTotal += bytes;
@@ -289,11 +287,13 @@ export function createChunkStore(fetchChunk, totalSize) {
       stopTicker();
     },
     isClosed() { return closed; },
+    /** Para la prueba de velocidad: descarga directa con el mismo camino que la reproducción. */
+    fetchChunk,
+    totalSize: Number(totalSize) || 0,
+    wasDemanded() { return demanded; },
   };
 
   stores.add(api);
-  lastFetcher = fetchChunk;
-  lastSize = Number(totalSize) || 0;
   startTicker();
   return api;
 }
@@ -319,8 +319,18 @@ export function sliceChunks(chunks, firstIdx, start, end) {
 //  - MB/s plano y lag JS bajo → límite por conexión/servidor: varias conexiones.
 if (typeof window !== 'undefined') {
   window.__tgBench = async (levels = [1, 2, 4, 8, 12], seconds = 8) => {
-    if (!lastFetcher) { console.warn('[bench] abre un vídeo y ponlo en pausa antes de medir.'); return null; }
-    const total = Math.max(1, Math.ceil(lastSize / CHUNK));
+    // Antes se usaba el ÚLTIMO almacén creado. Con vídeos por partes ese era la precarga de la parte
+    // siguiente, que se libera a los 20 s: su descarga devolvía 0 bytes al instante y el bucle giraba
+    // sin pausa 40 s seguidos (todo a 0 y la app congelada, log del 07/12). Ahora se usa el almacén
+    // abierto que el reproductor ha leído más recientemente.
+    let target = null;
+    for (const s of stores) {
+      if (s.isClosed() || !s.wasDemanded()) continue;
+      if (!target || s.info().touch > target.info().touch) target = s;
+    }
+    if (!target) { console.warn('[bench] abre un vídeo y ponlo en pausa antes de medir.'); return null; }
+    const fetcher = target.fetchChunk;
+    const total = Math.max(1, Math.ceil(target.totalSize / CHUNK));
     const rows = [];
     // Antes se medía con la precarga del vídeo en marcha (12 bloques en vuelo): la prueba competía con
     // la reproducción y daba 0,01 MB/s. Ahora se detiene la precarga y se espera a que se vacíe.
@@ -344,7 +354,12 @@ if (typeof window !== 'undefined') {
         while (now() < endAt) {
           const i = (next++) % total;
           const s = now();
-          try { const d = await lastFetcher(i, 0); bytes += d?.length || 0; n++; latSum += now() - s; } catch (_) { errs++; }
+          if (target.isClosed()) return;
+          try {
+            const d = await fetcher(i, 0);
+            if (!d?.length) { errs++; await new Promise(r => setTimeout(r, 100)); continue; }
+            bytes += d.length; n++; latSum += now() - s;
+          } catch (_) { errs++; await new Promise(r => setTimeout(r, 100)); }
         }
       }));
       clearInterval(lt);
