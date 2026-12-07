@@ -76,14 +76,83 @@ export function parseAgendaDate(line) {
   return { day: Number(m[1]), month: MONTHS[m[2]], year: m[3] ? Number(m[3]) : null };
 }
 
+// Nombres de países en inglés → español (las guías británicas y algunas españolas los traen en inglés)
+const COUNTRY_EN_ES = {
+  'south africa': 'sudafrica', 'saudi arabia': 'arabia saudi', 'south korea': 'corea sur', 'korea republic': 'corea sur',
+  'north korea': 'corea norte', 'new zealand': 'nueva zelanda', 'ivory coast': 'costa marfil', "cote d'ivoire": 'costa marfil',
+  'united states': 'estados unidos', 'czech republic': 'chequia', 'northern ireland': 'irlanda norte',
+  'faroe islands': 'islas feroe', 'north macedonia': 'macedonia norte', 'cape verde': 'cabo verde',
+  japan: 'japon', france: 'francia', italy: 'italia', brazil: 'brasil', spain: 'espana', germany: 'alemania',
+  england: 'inglaterra', netherlands: 'holanda', holland: 'holanda', morocco: 'marruecos', croatia: 'croacia',
+  belgium: 'belgica', switzerland: 'suiza', sweden: 'suecia', norway: 'noruega', denmark: 'dinamarca',
+  poland: 'polonia', turkey: 'turquia', turkiye: 'turquia', greece: 'grecia', egypt: 'egipto', scotland: 'escocia',
+  wales: 'gales', ireland: 'irlanda', czechia: 'chequia', hungary: 'hungria', romania: 'rumania', ukraine: 'ucrania',
+  russia: 'rusia', peru: 'peru', canada: 'canada', qatar: 'catar', tunisia: 'tunez', algeria: 'argelia',
+  cameroon: 'camerun', usa: 'estados unidos', iran: 'iran', iraq: 'irak', jordan: 'jordania', mexico: 'mexico',
+  slovakia: 'eslovaquia', slovenia: 'eslovenia', serbia: 'serbia', finland: 'finlandia', iceland: 'islandia',
+  lithuania: 'lituania', latvia: 'letonia', estonia: 'estonia', china: 'china', india: 'india',
+  'nueva zelandia': 'nueva zelanda', eeuu: 'estados unidos', 'ee uu': 'estados unidos',
+};
+// Filiales y equipos con dos nombres habituales (ya sin tildes ni signos)
+const TEAM_ALIASES = [
+  [/\batletico madrileno\b/g, 'atletico madrid b'],
+  [/\breal madrid castilla\b/g, 'real madrid b'],
+  [/\bbarcelona atletic\b|\bbarca atletic\b/g, 'barcelona b'],
+  [/\bbilbao athletic\b/g, 'athletic b'],
+  [/\bsevilla atletico\b/g, 'sevilla b'],
+  [/\bchivas guadalajara\b|\bchivas\b/g, 'guadalajara'],
+];
+const STOP_TOKENS = new Set(['de', 'la', 'del', 'los', 'las', 'el', 'y', 'en', 'the', 'of', 'al']);
+// Siglas de club que no distinguen a nadie (FS, BC, CB, FK…)
+const ABBREV_RE = /\b(cf|fc|sc|cd|rcd|ud|ad|sd|vfl|rb|ac|afc|at|atl|atletico|ind|fs|fsf|bc|cb|cp|ch|cff|fk|sk|bk|sv|us|ss|cs|club)\b/g;
+// Rivales de la misma ciudad: «United» y «City» no son intercambiables
+const CITY_SIDE = ['united', 'city'];
+// Palabras que comparten muchos equipos: solo cuentan si el nombre no tiene otra cosa
+const GENERIC_TOKENS = new Set(['united', 'city', 'calcio', 'town', 'real', 'deportivo', 'sporting', 'athletic', 'women', 'femenino', 'feminas', 'fem', 'basket', 'baloncesto']);
+// Categorías juveniles: si un nombre las lleva, el otro también (Academy/Juvenil ≠ primer equipo)
+const YOUTH_RE = /\b(academy|juvenil|youth|u19|sub 19|primavera)\b/;
+const COUNTRY_RE = new RegExp(`\\b(${Object.keys(COUNTRY_EN_ES).sort((x, y) => y.length - x.length).map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`, 'g');
+
 function normalizeTeam(name) {
   let s = String(name || '').toLowerCase();
-  s = s.replace(/\b(cf|fc|sc|cd|rcd|ud|ad|vfl|rb|ac|at\.?|atletico|atlético)\b/gi, '');
   s = s.replace(EMOJI_CLEAN_RE, ' ');
-  s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  s = s.replace(/[^a-z0-9]+/g, ' ');
-  const tokens = s.split(/\s+/).filter(w => w.length > 1 && !['de', 'la', 'del', 'los', 'las', 'el', 'y', 'en'].includes(w));
-  return new Set(tokens);
+  s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ı/g, 'i').replace(/ş/g, 's').replace(/ğ/g, 'g');
+  // Categorías de edad: "Sub-17", "U17s", "U-21" → fuera (el país o el club es lo que distingue)
+  s = s.replace(/\b(?:sub|u)[\s-]?\d{2}s?\b/g, ' ');
+  s = s.replace(/[^a-z0-9']+/g, ' ').replace(/'/g, '');
+  s = s.replace(COUNTRY_RE, (m) => COUNTRY_EN_ES[m] || m);
+  for (const [re, to] of TEAM_ALIASES) s = s.replace(re, to);
+  s = s.replace(/\butd\b/g, 'united');
+  const youth = YOUTH_RE.test(s);
+  s = s.replace(/\b(?:academy|juvenil|youth|u19|primavera)\b/g, ' ');
+  s = s.replace(ABBREV_RE, ' ');
+  const citySide = CITY_SIDE.find(w => new RegExp(`\\b${w}\\b`).test(s)) || '';
+  let tokens = s.split(/\s+/).filter(w => w.length > 1 && !STOP_TOKENS.has(w));
+  const specific = tokens.filter(w => !GENERIC_TOKENS.has(w));
+  if (specific.length) tokens = specific;
+  // La "b" del filial se conserva aparte: un filial no debe casar con el primer equipo
+  const out = new Set(tokens);
+  if (/\bb\b/.test(s)) out.reserve = true;
+  if (youth) out.youth = true;
+  out.citySide = citySide;
+  return out;
+}
+
+// Dos palabras equivalen si son iguales, si una empieza por la otra (≥5 letras: "madrid"/"madrileno")
+// o si solo difieren en una letra (≥6 letras: "clipers"/"clippers").
+function sameToken(a, b) {
+  if (a === b) return true;
+  const short = a.length <= b.length ? a : b;
+  const long = short === a ? b : a;
+  if (short.length >= 5 && long.startsWith(short)) return true;
+  if (short.length < 6 || long.length - short.length > 1) return false;
+  let i = 0, j = 0, diff = 0;
+  while (i < short.length && j < long.length) {
+    if (short[i] === long[j]) { i++; j++; continue; }
+    if (++diff > 1) return false;
+    if (short.length === long.length) { i++; j++; } else { j++; }
+  }
+  return diff + (long.length - j) + (short.length - i) <= 1;
 }
 
 // Separa "A vs B", "A 🆚 B", "A v B" o, si no hay ninguno, "A - B" (formato de las guías de TV).
@@ -110,8 +179,10 @@ export function matchEventTeams(titleA, titleB) {
   const t2B = normalizeTeam(partsB[1]);
 
   const hasIntersection = (set1, set2) => {
+    if (Boolean(set1.reserve) !== Boolean(set2.reserve) || Boolean(set1.youth) !== Boolean(set2.youth)) return false;
+    if (set1.citySide && set2.citySide && set1.citySide !== set2.citySide) return false;
     for (const item of set1) {
-      if (set2.has(item)) return true;
+      for (const other of set2) if (sameToken(item, other)) return true;
     }
     return false;
   };
