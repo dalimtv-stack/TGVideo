@@ -40,7 +40,8 @@ export function cardSubtitle(t) {
 export function tvCardHtml(t, { rowId = '', wide = false, progress = null } = {}) {
   const url = wide ? (t?.metadata?.backdrop || t?.metadata?.poster) : t?.metadata?.poster;
   const name = titleName(t);
-  const src = url ? (memoryCache.get(url) || url) : '';
+  // Solo se pone la imagen ya si está en memoria; el resto la pide hydrateCards cuando la tarjeta se acerca a la pantalla
+  const src = url ? (memoryCache.get(url) || '') : '';
   let sub = cardSubtitle(t);
   let progressPct = 0;
 
@@ -76,7 +77,7 @@ export function tvCardHtml(t, { rowId = '', wide = false, progress = null } = {}
   return `
     <button type="button" class="tv-card ${wide ? 'tv-card--wide' : ''}" data-focusable data-title="${esc(t.id)}" data-row="${esc(rowId)}" data-tv-key="card-${esc(rowId)}-${esc(t.id)}">
       <span class="tv-card-poster" style="--pc:${seedColor((t.grupo || '') + (t.nombre || ''))}">
-        ${url ? `<img class="tv-card-img" src="${esc(src)}" data-poster-url="${esc(url)}" alt="" loading="lazy" decoding="async">` : ''}
+        ${url ? `<img class="tv-card-img" ${src ? `src="${esc(src)}" ` : ''}data-poster-url="${esc(url)}" alt="" decoding="async">` : ''}
         <span class="tv-card-fallback">${esc(name)}</span>
         ${progressPct > 0 ? `<span class="tv-card-progress" aria-hidden="true"><span class="tv-card-progress-fill" style="width:${progressPct}%"></span></span>` : ''}
       </span>
@@ -85,12 +86,124 @@ export function tvCardHtml(t, { rowId = '', wide = false, progress = null } = {}
     </button>`;
 }
 
-/** Carga con caché las carátulas de las tarjetas ya pintadas. */
+function loadCardImage(img) {
+  if (!img || img.dataset.tvLoaded) return;
+  img.dataset.tvLoaded = '1';
+  img.onerror = () => img.remove();
+  const url = img.getAttribute('data-poster-url');
+  if (url) loadPoster(img, url);
+}
+
+// Un único observador para todas las tarjetas de la skin: carga la carátula solo cuando la tarjeta
+// está en pantalla o a punto de entrar (media pantalla de margen en horizontal, una fila en vertical).
+let cardObserver = null;
+function getCardObserver() {
+  if (cardObserver || typeof IntersectionObserver === 'undefined') return cardObserver;
+  cardObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      cardObserver.unobserve(entry.target);
+      loadCardImage(entry.target);
+    }
+  }, { root: null, rootMargin: '40% 60% 40% 60%' });
+  return cardObserver;
+}
+
+const AHEAD = 4; // carátulas que se adelantan a cada lado de la tarjeta enfocada
+
+// Las filas horizontales recortan lo que queda fuera, y ahí el margen del observador no llega:
+// se adelantan a mano las portadas vecinas de la tarjeta que recibe el foco.
+function preloadAround(card) {
+  const track = card?.parentElement;
+  if (!track) return;
+  const list = [...track.children];
+  const idx = list.indexOf(card);
+  for (let i = Math.max(0, idx - AHEAD); i <= Math.min(list.length - 1, idx + AHEAD); i++) {
+    loadCardImage(list[i].querySelector('img.tv-card-img'));
+  }
+}
+
+/** Carga con caché las carátulas de las tarjetas pintadas, solo las visibles o casi visibles. */
 export function hydrateCards(root) {
+  const obs = getCardObserver();
   root.querySelectorAll('img.tv-card-img').forEach(img => {
-    img.onerror = () => img.remove();
-    const url = img.getAttribute('data-poster-url');
-    if (url) loadPoster(img, url);
+    if (img.dataset.tvLoaded) return;
+    if (!obs) { loadCardImage(img); return; }
+    obs.observe(img);
+  });
+  if (!root._tvPreloadBound) {
+    root._tvPreloadBound = true;
+    root.addEventListener('focusin', (e) => {
+      const card = e.target?.closest?.('.tv-card');
+      if (card) preloadAround(card);
+    });
+  }
+}
+
+/**
+ * Pinta una lista larga de tarjetas por tandas: las primeras al momento y el resto a medida que
+ * el usuario baja (un centinela al final pide la siguiente tanda). Devuelve una función para parar.
+ */
+export function renderCardsProgressive(gridEl, list, { rowId = '', batch = 48, onBatch = null } = {}) {
+  let shown = 0;
+  let sentinelObs = null;
+  const sentinel = document.createElement('div');
+  sentinel.className = 'tv-grid-sentinel';
+  sentinel.setAttribute('aria-hidden', 'true');
+  sentinel.style.cssText = 'width:100%;height:1px;grid-column:1/-1';
+  const more = () => {
+    if (shown >= list.length || !gridEl.isConnected) { sentinelObs?.disconnect(); sentinel.remove(); return; }
+    const next = list.slice(shown, shown + batch);
+    shown += next.length;
+    const tmp = document.createElement('div');
+    tmp.innerHTML = next.map(t => tvCardHtml(t, { rowId })).join('');
+    const frag = document.createDocumentFragment();
+    while (tmp.firstChild) frag.append(tmp.firstChild);
+    gridEl.insertBefore(frag, sentinel.isConnected ? sentinel : null);
+    hydrateCards(gridEl);
+    onBatch?.(gridEl);
+    if (shown >= list.length) { sentinelObs?.disconnect(); sentinel.remove(); }
+  };
+  gridEl.innerHTML = '';
+  gridEl.append(sentinel);
+  more();
+  if (shown < list.length) {
+    if (typeof IntersectionObserver !== 'undefined') {
+      sentinelObs = new IntersectionObserver((entries) => { if (entries.some(e => e.isIntersecting)) more(); }, { root: null, rootMargin: '0px 0px 60% 0px' });
+      sentinelObs.observe(sentinel);
+    } else {
+      while (shown < list.length) more();
+    }
+  }
+  return () => { sentinelObs?.disconnect(); sentinelObs = null; };
+}
+
+/** Cambia la carátula de las tarjetas de un título cuando llega su identificación (TMDB) en segundo plano. */
+export function updateTvCardPoster(title) {
+  if (!title?.id || typeof document === 'undefined') return;
+  const url = title.metadata?.poster;
+  const name = titleName(title);
+  document.querySelectorAll(`.tv-card[data-title="${CSS.escape(String(title.id))}"]`).forEach(card => {
+    card._titleData = title;
+    const titleEl = card.querySelector('.tv-card-title');
+    if (titleEl && name) titleEl.textContent = name;
+    const fallback = card.querySelector('.tv-card-fallback');
+    if (fallback && name) fallback.textContent = name;
+    if (!url || card.classList.contains('tv-card--wide')) return;
+    const poster = card.querySelector('.tv-card-poster');
+    if (!poster) return;
+    let img = poster.querySelector('img.tv-card-img');
+    if (img && img.getAttribute('data-poster-url') === url) return;
+    if (!img) {
+      img = document.createElement('img');
+      img.className = 'tv-card-img';
+      img.alt = '';
+      img.decoding = 'async';
+      poster.prepend(img);
+    }
+    img.setAttribute('data-poster-url', url);
+    delete img.dataset.tvLoaded;
+    loadCardImage(img);
   });
 }
 

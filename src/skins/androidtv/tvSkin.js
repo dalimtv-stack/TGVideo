@@ -11,6 +11,7 @@ import { loadProgress } from '../../player/progress.js';
 import { applyDevicePixelZoom } from '../../core/platform.js';
 import { countNews, markSectionSeen, badgeText, uploadMs } from './tvSkinPrefs.js';
 import { esc, wavesHtml, tvCardHtml, hydrateCards, bindCards, titleName } from './tvShared.js';
+export { updateTvCardPoster } from './tvShared.js';
 import { attachTvNav, focusTv } from './tvNav.js';
 import { renderTvSports } from './tvSports.js';
 import { renderTvSearch } from './tvSearch.js';

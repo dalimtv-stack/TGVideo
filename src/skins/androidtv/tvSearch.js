@@ -1,12 +1,14 @@
 // src/skins/androidtv/tvSearch.js
 // Pantalla de búsqueda dedicada para la skin Android TV.
 import { filterTitles } from '../../ui/searchView.js';
-import { esc, wavesHtml, tvCardHtml, hydrateCards, bindCards } from './tvShared.js';
+import { wavesHtml, renderCardsProgressive, bindCards } from './tvShared.js';
 import { attachTvNav } from './tvNav.js';
 
 export function renderTvSearch(app, ctx) {
   const { tg, sync, profile, titles, libraryViews } = ctx;
   let currentQuery = '';
+  let stopProgressive = null;
+  let searchTimer = null;
 
   app.innerHTML = `
     <div class="screen home-screen tv-skin tv-search" data-tv-screen="search">
@@ -44,6 +46,8 @@ export function renderTvSearch(app, ctx) {
   const gridEl = root.querySelector('#tv-search-grid');
 
   function doSearch(q) {
+    stopProgressive?.();
+    stopProgressive = null;
     currentQuery = q.trim();
     clearBtn.hidden = !currentQuery;
     if (!currentQuery) {
@@ -58,17 +62,24 @@ export function renderTvSearch(app, ctx) {
       return;
     }
     statusEl.textContent = `${results.length} ${results.length === 1 ? 'resultado encontrado' : 'resultados encontrados'}:`;
-    gridEl.innerHTML = results.map(t => tvCardHtml(t, { rowId: 'search' })).join('');
-    hydrateCards(gridEl);
-    bindCards(gridEl, titles, (t, card) => libraryViews.showDetail(tg, sync, profile, t, {
-      fromRowId: 'search',
-      fromCardIndex: [...card.parentElement.children].indexOf(card) + 1,
-    }));
+    // Por tandas: con 600 o 20.000 títulos, una búsqueda de una letra no pinta miles de tarjetas de golpe
+    stopProgressive = renderCardsProgressive(gridEl, results, {
+      rowId: 'search',
+      onBatch: (el) => bindCards(el, titles, (t, card) => libraryViews.showDetail(tg, sync, profile, t, {
+        fromRowId: 'search',
+        fromCardIndex: [...card.parentElement.children].indexOf(card) + 1,
+      })),
+    });
   }
 
-  input.addEventListener('input', () => doSearch(input.value));
+  // Se busca cuando el usuario deja de teclear un instante (no en cada letra)
+  input.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => doSearch(input.value), 180);
+  });
   clearBtn.onclick = () => {
     input.value = '';
+    clearTimeout(searchTimer);
     doSearch('');
     input.focus();
   };
