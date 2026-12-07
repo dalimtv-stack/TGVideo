@@ -77,7 +77,7 @@ async function runBench() {
     return;
   }
   setBenchPending(false);
-  benchHtml = 'Prueba de velocidad en curso (~40 s)…\nPausa el vídeo para que la medida sea limpia.';
+  benchHtml = 'Prueba de velocidad en curso (~40 s)…\nLa precarga se detiene mientras mide; pausa el vídeo.';
   render();
   try {
     const rows = await window.__tgBench();

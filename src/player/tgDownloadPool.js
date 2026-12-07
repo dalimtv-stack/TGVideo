@@ -15,7 +15,7 @@ import { ensureConnected, resetExportedSenders } from '../core/telegram.js';
 import { fileInfoOf, downloadChunkPooled, resetSenderPools } from './tgSenderPool.js';
 
 export const TG_CHUNK = 512 * 1024;
-const REQUEST_TIMEOUT_MS = 30000;     // con varias descargas en la misma conexión, 15 s se quedaba corto
+const REQUEST_TIMEOUT_MS = 30000;     // plazo MÁXIMO; con conexiones paralelas el real se adapta (8-30 s)
 const RETRIES = 4;
 const FAILS_BEFORE_RESET = 4;         // fallos seguidos (de cualquier bloque) antes de rehacer la conexión
 const MIN_RESET_INTERVAL_MS = 20000;
@@ -103,8 +103,12 @@ export async function fetchTelegramChunk({ client, media, idx, fileSize, isClose
       if (attempt === RETRIES) throw err;
       await maybeResetConnection(client, label);
       // -500 «No workers running» / -503: el servidor de Telegram está saturado; esperar un poco más.
-      const serverBusy = /No workers running|Timeout|-50[03]/i.test(String(err?.message || err));
-      await new Promise(resolve => setTimeout(resolve, (serverBusy ? 1500 : 400) * attempt));
+      // Un timeout NO es saturación: la conexión que se atascó queda apartada (tgSenderPool.js) y el
+      // reintento sale enseguida por otra, sin hacer esperar más al reproductor.
+      const text = String(err?.message || err);
+      const serverBusy = /No workers running|-50[03]/i.test(text);
+      const delay = serverBusy ? 1500 * attempt : (/Timeout/i.test(text) ? 150 : 400 * attempt);
+      await new Promise(resolve => setTimeout(resolve, delay));
     }
   }
   return new Uint8Array(0);

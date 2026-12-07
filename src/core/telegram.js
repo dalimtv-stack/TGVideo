@@ -14,6 +14,7 @@ if (typeof window !== 'undefined') {
 import { TelegramClient, Api } from 'telegram';
 import { StringSession } from 'telegram/sessions';
 import bigInt from 'big-integer';
+import { fastTransportOptions } from './tgFastTransport.js';
 
 export function safeBigInt(val, fallback = '0') {
   if (val === null || val === undefined || val === '' || val === 'undefined' || val === 'null' || val === 'NaN') {
@@ -187,6 +188,9 @@ export function createTelegramClient({
     client = new TelegramClient(session, apiId, apiHash, {
       connectionRetries: 5,
       useWSS: true,
+      // Transporte rápido (descifrado nativo/optimizado y WebSocket sin copias cuadráticas). Lo heredan
+      // también las conexiones extra de tgSenderPool.js. Desactivable con tgvideo_fast_crypto = '0'.
+      ...fastTransportOptions(),
     });
 
     // Con sesión guardada, comprobar la autorización NOSOTROS antes de client.start().

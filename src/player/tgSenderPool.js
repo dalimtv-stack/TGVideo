@@ -144,33 +144,50 @@ export function resetSenderPools(client) {
   }
 }
 
-/**
- * Descarga un bloque por la conexión menos cargada del grupo.
- * Devuelve null si no hay grupo disponible (el llamador usa entonces la ruta de GramJS).
- */
-export async function downloadChunkPooled(client, info, offset, limit, timeoutMs) {
-  const pool = await getPool(client, info.dcId);
-  if (!pool) return null;
-  const live = pool.lanes.filter(l => !l.dead);
+// ---- Reparto, plazos adaptativos y petición de respaldo ----
+// Antes: plazo fijo de 30 s y siempre la conexión menos cargada. Si una conexión se atascaba, sus
+// bloques esperaban 30 s enteros y el reproductor se quedaba sin datos aunque las demás fueran bien.
+// Ahora: (1) el plazo se adapta a la latencia real (8-30 s); (2) una conexión que agota el plazo queda
+// «sospechosa» 20 s y no recibe bloques nuevos si hay otras; (3) si un bloque tarda mucho más de lo
+// normal se pide también por otra conexión y se usa la respuesta que llegue antes.
+const MIN_TIMEOUT_MS = 8000;
+const SUSPECT_MS = 20000;
+const MAX_HEDGES = 2;             // peticiones de respaldo simultáneas por DC
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+function pickLane(pool, exclude = null) {
+  const t = Date.now();
+  const live = pool.lanes.filter(l => !l.dead && l !== exclude);
   if (!live.length) return null;
-  const lane = live.reduce((a, b) => (b.busy < a.busy ? b : a));
+  const good = live.filter(l => (l.suspectUntil || 0) <= t);
+  const set = good.length ? good : live;
+  return set.reduce((a, b) => (b.busy < a.busy ? b : a));
+}
+
+async function requestOnLane(client, info, pool, lane, offset, limit, timeoutMs) {
   lane.busy++;
   clearTimeout(pool.idleTimer);
+  const t0 = Date.now();
   try {
     const res = await withTimeout(lane.sender.send(new Api.upload.GetFile({
       location: info.location, offset: bigInt(offset), limit,
     })), timeoutMs, `bloque en ${offset}`);
     lane.fails = 0;
+    lane.suspectUntil = 0;
+    const dt = Date.now() - t0;
+    pool.lat = pool.lat ? pool.lat * 0.8 + dt * 0.2 : dt;
     if (res instanceof Api.upload.FileCdnRedirect) return null;   // CDN: lo resuelve GramJS
     return res?.bytes ? new Uint8Array(res.bytes) : new Uint8Array(0);
   } catch (err) {
     lane.fails++;
+    const msg = String(err?.errorMessage || err?.message || '');
+    if (/^Timeout/i.test(msg)) lane.suspectUntil = Date.now() + SUSPECT_MS;
     // Una conexión extra que falla 3 veces seguidas se retira; la compartida nunca.
     if (!lane.shared && lane.fails >= 3) {
       lane.dead = true;
       lane.sender.disconnect().catch(() => {});
     }
-    const msg = String(err?.errorMessage || err?.message || '');
     if (/FILE_MIGRATE|FILE_REFERENCE|CDN/i.test(msg)) return null;  // casos especiales: ruta GramJS
     throw err;
   } finally {
@@ -178,3 +195,44 @@ export async function downloadChunkPooled(client, info, offset, limit, timeoutMs
     scheduleClose(client, info.dcId, pool);
   }
 }
+
+/**
+ * Descarga un bloque por la conexión más adecuada del grupo.
+ * Devuelve null si no hay grupo disponible (el llamador usa entonces la ruta de GramJS).
+ * @param {number} maxTimeoutMs plazo máximo; el real se adapta a la latencia observada
+ */
+export async function downloadChunkPooled(client, info, offset, limit, maxTimeoutMs = 30000) {
+  const pool = await getPool(client, info.dcId);
+  if (!pool) return null;
+  const lane = pickLane(pool);
+  if (!lane) return null;
+  const lat = pool.lat || 3000;
+  const timeoutMs = clamp(lat * 4 + 2000, MIN_TIMEOUT_MS, maxTimeoutMs);
+  const hedgeAfter = clamp(lat * 2.5 + 1000, 2500, timeoutMs - 1000);
+  pool.hedges = pool.hedges || 0;
+
+  return new Promise((resolve, reject) => {
+    let done = false;
+    let pending = 0;
+    let hedgeTimer = null;
+    const finish = (fn, v) => { if (done) return; done = true; clearTimeout(hedgeTimer); fn(v); };
+    const run = (p) => {
+      pending++;
+      p.then((v) => finish(resolve, v), (err) => { pending--; if (pending === 0) finish(reject, err); });
+    };
+    run(requestOnLane(client, info, pool, lane, offset, limit, timeoutMs));
+    if (pool.lanes.length > 1) {
+      hedgeTimer = setTimeout(() => {
+        if (done || pool.hedges >= MAX_HEDGES) return;
+        const other = pickLane(pool, lane);
+        if (!other) return;
+        pool.hedges++;
+        pool.hedgeCount = (pool.hedgeCount || 0) + 1;
+        const p = requestOnLane(client, info, pool, other, offset, limit, timeoutMs);
+        p.finally(() => { pool.hedges--; }).catch(() => {});
+        run(p);
+      }, hedgeAfter);
+    }
+  });
+}
+

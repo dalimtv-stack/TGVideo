@@ -68,6 +68,7 @@ const win = { bytes: 0, n: 0, latSum: 0, since: now(), sec: [], starved: 0, star
 let lagSum = 0, lagN = 0, lagMax = 0, lastTick = 0, ticker = null, tickCount = 0;
 const stores = new Set();
 let lastFetcher = null;
+let benchActive = false;      // durante la prueba de velocidad no se precarga (la medida sería falsa)
 let lastSize = 0;
 
 function recordChunk(bytes, ms) {
@@ -233,7 +234,7 @@ export function createChunkStore(fetchChunk, totalSize) {
   }
 
   function pump() {
-    if (closed) return;
+    if (closed || benchActive) return;
     const limit = demanded ? T.concurrency : Math.min(BACKGROUND_CONCURRENCY, T.concurrency);
     while (inflight < limit) {
       const idx = nextToFetch();
@@ -321,6 +322,14 @@ if (typeof window !== 'undefined') {
     if (!lastFetcher) { console.warn('[bench] abre un vídeo y ponlo en pausa antes de medir.'); return null; }
     const total = Math.max(1, Math.ceil(lastSize / CHUNK));
     const rows = [];
+    // Antes se medía con la precarga del vídeo en marcha (12 bloques en vuelo): la prueba competía con
+    // la reproducción y daba 0,01 MB/s. Ahora se detiene la precarga y se espera a que se vacíe.
+    benchActive = true;
+    const waitUntil = now() + 20000;
+    while (now() < waitUntil && [...stores].some(s => s.info().inflight > 0)) {
+      await new Promise(r => setTimeout(r, 250));
+    }
+    try {
     let base = Math.floor(total * 0.6);
     for (const c of levels) {
       let next = base, bytes = 0, n = 0, errs = 0, latSum = 0, lagS = 0, lagC = 0, lagM = 0;
@@ -349,6 +358,10 @@ if (typeof window !== 'undefined') {
         errores: errs,
       });
       base = (next + 600) % total; // zona distinta para cada nivel, sin repetir lo ya descargado
+    }
+    } finally {
+      benchActive = false;
+      for (const s of stores) s.pump();
     }
     console.table(rows);
     window.__tgBenchResult = rows;
