@@ -1146,10 +1146,10 @@ export async function scanSingleExternalChannel({ tg, sync, channelRecord, isFul
     }
   }
 
-  let existingFiles = [];
+  let existingFiles = (await kv.get(`ext_files_${virtualId}`).catch(() => [])) || [];
+  if (!Array.isArray(existingFiles)) existingFiles = [];
   let minId = 0;
   if (!isFull) {
-    existingFiles = (await kv.get(`ext_files_${virtualId}`).catch(() => [])) || [];
     minId = existingFiles.reduce((m, f) => Math.max(m, Number(f.messageId || 0)), 0);
   }
 
@@ -1171,7 +1171,9 @@ export async function scanSingleExternalChannel({ tg, sync, channelRecord, isFul
   finalFiles.forEach(f => {
     if (!uniqueMap.has(f.messageId)) uniqueMap.set(f.messageId, f);
   });
-  const mergedFiles = normalizeExternalFiles(fileChannel, virtualId, Array.from(uniqueMap.values()));
+  // Actualización completa: se vuelven a leer todos los mensajes, pero la identificación TMDB que
+  // ya tenía cada vídeo se conserva (antes se perdía y las películas acababan buscadas como series).
+  const mergedFiles = normalizeExternalFiles(fileChannel, virtualId, Array.from(uniqueMap.values()), { previous: existingFiles });
 
   // Guardar en kv
   await kv.set(`ext_files_${virtualId}`, mergedFiles).catch(() => {});
