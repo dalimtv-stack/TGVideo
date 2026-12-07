@@ -387,7 +387,9 @@ export function enrichEventsWithGuide(events, guideEvents, usedGuides = null) {
     // Si el evento ya tiene hora, solo vale una entrada de la guía a menos de 1 h (mismo partido)
     const candidates = guideEvents.filter(g => matchEventTeams(ev.title, g.title)
       && (ev.minutes == null || g.minutes == null || Math.abs(ev.minutes - g.minutes) <= 60));
-    const matched = candidates.sort((a, b) => Math.abs((a.minutes ?? 0) - (ev.minutes ?? 0)) - Math.abs((b.minutes ?? 0) - (ev.minutes ?? 0)))[0];
+    // Sin hora: primero los partidos de hoy y, si no hay, los de la tarde/noche anterior ("Ayer HH:MM")
+    const matched = candidates.sort((a, b) => (ev.minutes == null ? (Boolean(a.prevDay) - Boolean(b.prevDay)) : 0)
+      || Math.abs((a.minutes ?? 0) - (ev.minutes ?? 0)) - Math.abs((b.minutes ?? 0) - (ev.minutes ?? 0)))[0];
     if (matched) {
       usedGuides?.add(matched);
       if (!ev.time || ev.time === '--:--') {
