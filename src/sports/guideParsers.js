@@ -8,6 +8,8 @@
 //  · futbolenlatv.es  → filas <tr> con hora (España) y ficha schema.org/Event (startDate en UTC sin "Z").
 //  · marca.com        → lista "dailyevent" con hora de España; la página va en ISO-8859-15.
 //  · wheresthematch   → filas con <time datetime="...Z"> (UTC exacto); nombres en inglés.
+//  · ESPN (site.api.espn.com) → JSON público de calendarios (UTC exacto, CORS abierto): fútbol de
+//    todo el mundo (MLS, Saudí, Turquía, Grecia, Argentina, Colombia, Honduras…), NBA, NFL, NHL, MLB.
 // Cualquier otra web: fichas schema.org Event (JSON-LD o microdatos) si las tiene.
 
 const MONTHS_ES = {
@@ -27,6 +29,7 @@ export const GUIDE_TYPE_LABELS = {
   marca: 'Marca',
   wheresthematch: "Where's the Match",
   telegraph: 'Telegra.ph (La Flotilla)',
+  espn: 'ESPN (internacional)',
   auto: 'Genérica (schema.org)',
 };
 
@@ -38,6 +41,7 @@ export function detectGuideType(url) {
   if (host.endsWith('marca.com')) return 'marca';
   if (host.includes('wheresthematch')) return 'wheresthematch';
   if (host.endsWith('telegra.ph')) return 'telegraph';
+  if (host === 'site.api.espn.com' || host === 'site.web.api.espn.com') return 'espn';
   return 'auto';
 }
 
@@ -267,6 +271,47 @@ function parseSchemaOrg(html) {
     const iso = attr(piece, /itemprop="startDate"[^>]*content="([^"]+)"/i) || attr(piece, /itemprop="startDate"[^>]*datetime="([^"]+)"/i);
     const startMs = parseIsoDate(iso, 'local');
     if (name && !isNaN(startMs)) out.push({ title: dashToVs(name), startMs, competition: '', sport: '' });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// ESPN: JSON de /apis/site/v2/sports/{deporte}/{liga}/scoreboard
+// ---------------------------------------------------------------------------
+const ESPN_SPORTS_ES = {
+  soccer: 'Fútbol', basketball: 'Baloncesto', football: 'Fútbol americano',
+  hockey: 'Hockey hielo', baseball: 'Béisbol',
+};
+
+/** Eventos de una respuesta "scoreboard" de ESPN. sportKey: primer tramo de la ruta (soccer, basketball…). */
+export function parseEspnScoreboard(json, sportKey = '') {
+  const out = [];
+  const data = typeof json === 'string' ? JSON.parse(json) : json;
+  if (!data || !Array.isArray(data.events)) return out;
+  const leagueName = (Array.isArray(data.leagues) && data.leagues.length === 1)
+    ? (data.leagues[0].abbreviation && data.leagues[0].abbreviation.length <= 5 ? data.leagues[0].abbreviation : data.leagues[0].name) || ''
+    : '';
+  for (const ev of data.events) {
+    const comp = Array.isArray(ev?.competitions) ? ev.competitions[0] : null;
+    const iso = comp?.startDate || comp?.date || ev?.date;
+    const startMs = parseIsoDate(String(iso || ''), 'utc');
+    if (!Number.isFinite(startMs)) continue;
+    const state = ev?.status?.type?.name || comp?.status?.type?.name || '';
+    if (/POSTPONED|CANCELED|CANCELLED/i.test(state)) continue;
+    const teams = Array.isArray(comp?.competitors) ? comp.competitors : [];
+    const home = teams.find(t => t.homeAway === 'home') || teams[0];
+    const away = teams.find(t => t.homeAway === 'away') || teams[1];
+    const name = t => t?.team?.displayName || t?.team?.name || t?.athlete?.displayName || '';
+    const title = home && away && name(home) && name(away)
+      ? versusTitle(name(home), name(away))
+      : String(ev?.name || '').replace(/\s+at\s+/i, ' vs ').trim();
+    if (!title) continue;
+    out.push({
+      title,
+      startMs,
+      competition: String(comp?.altGameNote || leagueName || '').trim(),
+      sport: ESPN_SPORTS_ES[sportKey] || '',
+    });
   }
   return out;
 }
