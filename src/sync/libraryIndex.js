@@ -222,6 +222,20 @@ async function ensureIndexChannel(client) {
   return indexChannel;
 }
 
+/**
+ * Canal de la videoteca listo para leer/escribir (lo usa también sync/externalIndex.js para
+ * guardar ahí la copia de los canales externos). Devuelve null si aún no está disponible.
+ */
+export async function getIndexTarget() {
+  if (!deps) return null;
+  const client = await deps.getClient();
+  if (!client) return null;
+  const ch = await ensureIndexChannel(client);
+  if (!ch) return null;
+  return { client, peer: deps.peerOf(ch), kv: deps.kv, libKey: deps.libKey };
+}
+export { gzip as gzipText, gunzip as gunzipBytes, floodSeconds, stableStringify, fnv8 };
+
 function forgetIndexChannelIfInvalid(err) {
   if (/CHANNEL_INVALID|CHANNEL_PRIVATE|CHAT_ID_INVALID|PEER_ID_INVALID/i.test(String(err?.errorMessage || err?.message || ''))) {
     indexChannel = null;
