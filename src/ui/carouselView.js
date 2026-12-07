@@ -10,7 +10,9 @@ import { renderAgeBadgeHtml } from './ageRating.js';
 import { isAndroidTV } from '../core/platform.js';
 
 let active = null;
-const LOAD_WINDOW = 10;
+// Portadas que existen en el DOM a cada lado de la activa. El resto de la lista no se pinta:
+// así 600 o 20.000 títulos cuestan lo mismo que 30 (memoria, imágenes y trabajo del navegador).
+const RENDER_WINDOW = 12;
 const TRAILER_DELAY_MS = 900;
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -312,8 +314,8 @@ export function mountCarousel(host, { items: rawItems, mode = 'posters', initial
   if (!host || !rawItems?.length) return null;
 
   // Sin límite de títulos: antes se recortaba a 150 y el resto de la sección no aparecía.
-  // Cada elemento es un <div> vacío hasta que entra en la ventana de carga (LOAD_WINDOW) o en
-  // pantalla (IntersectionObserver), así que miles de títulos no cargan imágenes de golpe.
+  // Solo existen en el DOM las portadas de la ventana visible (RENDER_WINDOW a cada lado de la
+  // activa); un separador ocupa el hueco de las anteriores para que el centrado no cambie.
   const items = rawItems;
 
   const logos = mode === 'logos';
@@ -327,10 +329,7 @@ export function mountCarousel(host, { items: rawItems, mode = 'posters', initial
   host.innerHTML = `
     <div class="carousel-view carousel-mode-${logos ? 'logos' : 'posters'}">
       <div class="carousel-stage" tabindex="0" data-focusable role="listbox" aria-label="Carrusel de títulos">
-        <div class="carousel-track">
-          ${items.map((t, i) => `
-            <div class="carousel-item" role="option" data-i="${i}" data-title="${esc(t.id)}" style="--pc:${posterColor((t.grupo || '') + (t.nombre || ''))}"></div>`).join('')}
-        </div>
+        <div class="carousel-track"><div class="carousel-spacer" aria-hidden="true" style="flex:0 0 auto;height:1px;display:none"></div></div>
         <button type="button" class="carousel-nav prev" tabindex="-1" aria-label="Anterior">‹</button>
         <button type="button" class="carousel-nav next" tabindex="-1" aria-label="Siguiente">›</button>
       </div>
@@ -352,7 +351,11 @@ export function mountCarousel(host, { items: rawItems, mode = 'posters', initial
 
   const stage = host.querySelector('.carousel-stage');
   const track = host.querySelector('.carousel-track');
-  const els = [...host.querySelectorAll('.carousel-item')];
+  const spacer = host.querySelector('.carousel-spacer');
+  const nodes = new Map(); // índice → elemento pintado (solo los de la ventana)
+  let winStart = 0;
+  let winEnd = -1;
+  let pitch = null; // ancho de una portada no activa + separación, en px CSS
   const titleEl = host.querySelector('.carousel-title');
   const metaEl = host.querySelector('.carousel-meta');
   const synEl = host.querySelector('.carousel-syn');
@@ -378,7 +381,7 @@ export function mountCarousel(host, { items: rawItems, mode = 'posters', initial
 
   function loadItem(i) {
     if (i < 0 || i >= items.length) return;
-    const el = els[i];
+    const el = nodes.get(i);
     if (!el || el.dataset.loaded) return;
     el.dataset.loaded = '1';
     const t = items[i];
@@ -394,22 +397,63 @@ export function mountCarousel(host, { items: rawItems, mode = 'posters', initial
     getAutoLogo(t).then((url) => { if (url && alive()) fillImage(el, t, url); }).catch(() => {});
   }
 
-  function loadWindow() {
-    for (let d = -LOAD_WINDOW; d <= LOAD_WINDOW; d++) loadItem(cur + d);
+  function makeItem(i) {
+    const t = items[i];
+    const el = document.createElement('div');
+    el.className = 'carousel-item';
+    el.setAttribute('role', 'option');
+    el.dataset.i = String(i);
+    el.dataset.title = String(t?.id ?? '');
+    el.style.setProperty('--pc', posterColor((t?.grupo || '') + (t?.nombre || '')));
+    el._titleData = t;
+    return el;
   }
 
-  // Observer automático para cargar en 0 ms cualquier carátula que esté en pantalla o a menos de 350px
-  let observer = null;
-  if (typeof IntersectionObserver !== 'undefined') {
-    observer = new IntersectionObserver((entries) => {
-      entries.forEach((entry) => {
-        if (entry.isIntersecting) {
-          const idx = Number(entry.target.dataset.i);
-          if (!isNaN(idx)) loadItem(idx);
-        }
-      });
-    }, { root: stage, rootMargin: '350px' });
-    els.forEach((el) => observer.observe(el));
+  // Distancia exacta entre dos portadas no activas (ancho sin escalar + hueco de la pista)
+  function measurePitch() {
+    let sample = null;
+    for (const [i, el] of nodes) { if (i !== cur && el.isConnected) { sample = el; break; } }
+    const gap = parseFloat(getComputedStyle(track).columnGap || getComputedStyle(track).gap) || 0;
+    const w = sample ? parseFloat(getComputedStyle(sample).width) : 0;
+    if (w > 0) return w + gap;
+    const m = getItemMetrics();
+    return m.itemW + m.gap;
+  }
+
+  function updateSpacer() {
+    if (!spacer) return;
+    if (winStart <= 0) { spacer.style.display = 'none'; spacer.style.width = '0px'; return; }
+    if (!pitch) pitch = measurePitch();
+    const gap = parseFloat(getComputedStyle(track).columnGap || getComputedStyle(track).gap) || 0;
+    spacer.style.display = '';
+    spacer.style.width = `${Math.max(0, winStart * pitch - gap)}px`;
+  }
+
+  // Pinta solo las portadas cercanas a la activa y retira las que se han quedado lejos
+  function renderWindow() {
+    const start = Math.max(0, cur - RENDER_WINDOW);
+    const end = Math.min(items.length - 1, cur + RENDER_WINDOW);
+    if (start === winStart && end === winEnd) return;
+    for (const [i, el] of nodes) {
+      if (i < start || i > end) { el.remove(); nodes.delete(i); }
+    }
+    let firstExisting = null;
+    for (let i = start; i <= end; i++) { if (nodes.has(i)) { firstExisting = nodes.get(i); break; } }
+    const before = document.createDocumentFragment();
+    const after = document.createDocumentFragment();
+    for (let i = start; i <= end; i++) {
+      if (nodes.has(i)) continue;
+      const el = makeItem(i);
+      nodes.set(i, el);
+      if (firstExisting && i < Number(firstExisting.dataset.i)) before.append(el); else after.append(el);
+    }
+    if (firstExisting) track.insertBefore(before, firstExisting);
+    track.append(after);
+    winStart = start;
+    winEnd = end;
+    if (!pitch && nodes.size > 1) pitch = measurePitch();
+    updateSpacer();
+    for (let i = start; i <= end; i++) loadItem(i);
   }
 
   // ---------------------------------------------------------------- tráiler (modo logos)
@@ -527,14 +571,14 @@ export function mountCarousel(host, { items: rawItems, mode = 'posters', initial
   };
 
   function center(smooth = true) {
-    if (!stage || !track || !els.length) return;
+    if (!stage || !track || !items.length) return;
     const stageWidth = stage.clientWidth;
     if (!stageWidth) return;
 
     if (stage.scrollLeft !== 0) stage.scrollLeft = 0;
     if (stage.scrollTop !== 0) stage.scrollTop = 0;
 
-    const activeEl = els[cur];
+    const activeEl = nodes.get(cur);
     let targetX = 0;
     if (activeEl && activeEl.offsetWidth > 0) {
       targetX = activeEl.offsetLeft + (activeEl.offsetWidth / 2) - (stageWidth / 2);
@@ -564,18 +608,20 @@ export function mountCarousel(host, { items: rawItems, mode = 'posters', initial
   let prevCur = -1;
   function setActive(i, { smooth = true } = {}) {
     const nextCur = Math.max(0, Math.min(items.length - 1, i));
-    if (prevCur >= 0 && prevCur !== nextCur && els[prevCur]) {
-      els[prevCur].classList.remove('is-active');
-      els[prevCur].setAttribute('aria-selected', 'false');
+    const prevEl = prevCur >= 0 ? nodes.get(prevCur) : null;
+    if (prevEl && prevCur !== nextCur) {
+      prevEl.classList.remove('is-active');
+      prevEl.setAttribute('aria-selected', 'false');
     }
     cur = nextCur;
-    if (els[cur]) {
-      els[cur].classList.add('is-active');
-      els[cur].setAttribute('aria-selected', 'true');
+    renderWindow();
+    const curEl = nodes.get(cur);
+    if (curEl) {
+      curEl.classList.add('is-active');
+      curEl.setAttribute('aria-selected', 'true');
     }
     prevCur = cur;
     const t = items[cur];
-    loadWindow();
     center(smooth);
     titleEl.textContent = displayName(t);
     metaEl.innerHTML = metaHtml(t);
@@ -709,12 +755,10 @@ export function mountCarousel(host, { items: rawItems, mode = 'posters', initial
     if (Math.abs(dx) > 40) step(dx < 0 ? 1 : -1);
   }, { passive: true });
 
-  const onResize = () => { if (!alive()) { destroy(); return; } updateAvailableHeight(); center(false); };
+  const onResize = () => { if (!alive()) { destroy(); return; } updateAvailableHeight(); pitch = null; updateSpacer(); center(false); };
   window.addEventListener('resize', onResize);
 
   function destroy() {
-    observer?.disconnect();
-    observer = null;
     clearTrailer();
     window.removeEventListener('message', onWindowMessage);
     document.querySelector('.carousel-trailer-modal')?.remove();

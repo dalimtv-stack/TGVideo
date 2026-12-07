@@ -6,6 +6,7 @@ import { modal } from "./settings.js";
 import { buildStandardCaption, formatEpisodeFileName, parseCaption, isSeriesSynopsis, isGenericEpisodeTitle } from "../library/parse.js";
 import { attachSpatialNav } from "./spatialNav.js";
 import { saveEpisodeOverride } from "./externalTitlesCache.js";
+import { noteCaptionEdit } from '../sync/libraryIndex.js';
 
 /**
  * Muestra el modal para corregir la temporada y el episodio de un archivo de serie.
@@ -130,6 +131,7 @@ export function showEpisodeIdentificationModal({
             id: Number(file.messageId),
             message: updatedCaption,
           }));
+          noteCaptionEdit(file.channelId || channel?.id, file.messageId, updatedCaption);
         } catch (telegramError) {
           const code = String(telegramError?.errorMessage || telegramError?.message || '');
           if (!/MESSAGE_NOT_MODIFIED/i.test(code)) throw telegramError;

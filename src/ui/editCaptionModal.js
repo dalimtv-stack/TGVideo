@@ -10,6 +10,7 @@ import {
   searchTmdbManual,
   parseTmdbId,
 } from '../metadata/tmdb.js';
+import { noteCaptionEdit } from '../sync/libraryIndex.js';
 
 
 function getFloodWaitSeconds(err) {
@@ -769,6 +770,7 @@ export function showEditCaptionModal({
 
             file.caption = finalCaption;
             file.rawCaption = finalCaption;
+            noteCaptionEdit(file.channelId || file.channel?.id, file.messageId, finalCaption);
             const parsed = parseCaption(finalCaption);
             if (parsed.fileName) file.captionFileName = parsed.fileName;
             if (parsed.section) file.section = parsed.section;
