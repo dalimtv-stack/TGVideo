@@ -629,6 +629,7 @@ export async function buildTitles(client, channels, peerOf, onProgress, cache = 
     }
     const maxTop = Math.max(Number(ch.top) || 0, Number(prev?.top) || 0);
     newCache[String(ch.id)] = { top: maxTop, title: ch.title, files: files.map(f => ({ ...f })) };
+    if (Array.isArray(prev?.gone) && prev.gone.length) newCache[String(ch.id)].gone = prev.gone.slice();
 
     // Filtro: NO mostrar canales vacíos en TGVideo
     if (!files || files.length === 0) {
