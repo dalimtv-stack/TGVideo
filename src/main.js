@@ -52,7 +52,6 @@ import { promptUI, promptPhoneUI, promptCodeUI, promptApiCredentialsUI } from '.
 import { isTvSkinActive, mergeRemoteSeen } from './skins/androidtv/tvSkinPrefs.js';
 import { renderTvSkin, clearTvSkinMarker, updateTvCardPoster } from './skins/androidtv/tvSkin.js';
 import { showLibraryLoadScreen, updateLibraryLoadScreen } from './ui/libraryLoadScreen.js';
-import { startUploadTask, updateUploadTask, finishUploadTask, removeUploadTask } from './ui/uploadTasks.js';
 setupTvPlatform();
 const kv = createKV();
 const LIB_KEY = 'library_v2';
@@ -551,7 +550,6 @@ function startBackgroundLibraryCheck(tg, { force = false } = {}) {
   let scanReady;
   BG_SCAN_PROMISE = new Promise(r => { scanReady = r; });
   BG_LIBRARY_PROMISE = (async () => {
-    let enrichTask = null;
     try {
       const onProgress = (d, n) => updateBackgroundProgress(`Leyendo canales… ${d} de ${n}`, d, n);
       const refreshed = await refreshLibrary(tg, { force, onProgress });
@@ -562,8 +560,10 @@ function startBackgroundLibraryCheck(tg, { force = false } = {}) {
       const pendingTitles = titles.filter(t => !isExternalTitle(t) && needsTmdbEnrichment(t));
       if (pendingTitles.length > 0) {
         updateBackgroundProgress(`Identificando vídeos con TMDB (0/${pendingTitles.length})…`);
-        // Con muchos títulos pendientes (instalación nueva) se enseña el avance en la barra inferior
-        if (pendingTitles.length >= 10) enrichTask = startUploadTask('Completando fichas y portadas', `0 de ${pendingTitles.length}`, 0, () => metadataController?.abort());
+        // Trabajo invisible para el usuario: no aparece en la barra inferior, solo queda en el log
+        const enrichStart = Date.now();
+        let enrichLogged = 0;
+        console.info(`[bgLibrary] Completando fichas y portadas en segundo plano: ${pendingTitles.length} pendientes.`);
         metadataController?.abort();
         metadataController = new AbortController();
         const profileId = localStorage.getItem('tgvideo_last_profile_id');
@@ -576,7 +576,7 @@ function startBackgroundLibraryCheck(tg, { force = false } = {}) {
           signal: metadataController.signal,
           onProgress: (d, total) => {
             updateBackgroundProgress(`Identificando vídeos con TMDB (${d}/${total})…`);
-            if (enrichTask) updateUploadTask(enrichTask, { status: `${d} de ${total}`, percent: total ? (d / total) * 100 : 0 });
+            if (d - enrichLogged >= 50 || d === total) { enrichLogged = d; console.info(`[bgLibrary] Fichas y portadas: ${d} de ${total}.`); }
           },
           onUpdate: (title) => {
             if (title?.metadata?.poster) TMDB_ATTEMPTED.add(title.id);
@@ -584,12 +584,9 @@ function startBackgroundLibraryCheck(tg, { force = false } = {}) {
           },
         }).finally(() => { if (BG_ENRICH === bgRun) BG_ENRICH = null; });
         pendingTitles.forEach(t => { if (t.metadata?.poster) TMDB_ATTEMPTED.add(t.id); });
-        if (enrichTask) {
-          const id = enrichTask;
-          finishUploadTask(id, metadataController.signal.aborted ? 'Detenido; se completará en el próximo arranque' : 'Fichas y portadas al día');
-          setTimeout(() => removeUploadTask(id), 6000);
-          enrichTask = null;
-        }
+        console.info(metadataController.signal.aborted
+          ? '[bgLibrary] Fichas y portadas: detenido; se completará en el próximo arranque.'
+          : `[bgLibrary] Fichas y portadas al día (${Math.round((Date.now() - enrichStart) / 1000)} s).`);
         persistTitlesMetadata();
         titles = attachAutoCollections(mergeMoviesByTmdb(titles));
         TITLES_CACHE = titles;
@@ -655,7 +652,6 @@ function startBackgroundLibraryCheck(tg, { force = false } = {}) {
       return TITLES_CACHE;
     } finally {
       scanReady();
-      if (enrichTask) finishUploadTask(enrichTask, 'Detenido; se completará en el próximo arranque');
     }
   })();
   return BG_LIBRARY_PROMISE;
