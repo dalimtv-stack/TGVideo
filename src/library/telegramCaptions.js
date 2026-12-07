@@ -11,6 +11,7 @@ import {
   failUploadTask,
   isTaskCancelled,
 } from '../ui/uploadTasks.js';
+import { noteCaptionEdit } from '../sync/libraryIndex.js';
 
 export function getFloodWaitSeconds(err) {
   if (typeof err?.seconds === 'number' && err.seconds > 0) {
@@ -143,6 +144,7 @@ export async function bulkEditMessageCaptions({
 
           file.caption = desiredCap;
           file.rawCaption = desiredCap;
+          noteCaptionEdit(file.channelId || file.channel?.id || title?.channel?.id, file.messageId, desiredCap);
           const parsed = parseCaption(desiredCap);
           if (parsed.fileName) file.captionFileName = parsed.fileName;
           if (parsed.section) file.section = parsed.section;

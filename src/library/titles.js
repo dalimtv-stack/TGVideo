@@ -24,13 +24,14 @@ export function needsTmdbEnrichment(t) {
  * Capa de datos: convierte canales (dedicados, contenedores de año y macro) en "Títulos" unificados.
  * No toca el DOM.
  */
-import { isVideoMessage, getFileName, parseCaption, parseEpisode, prettyName, prettyEpisodeName, detectTrailingSeriesMap, getTrailingSeriesForFile, detectNumberedSeriesMap, getNumberedSeriesForFile, isSeriesSynopsis, isGenericEpisodeTitle, isMultiPartMasterFileName, cleanMultiPartBaseName } from './parse.js';
+import { isVideoMessage, parseEpisode, prettyEpisodeName, detectTrailingSeriesMap, getTrailingSeriesForFile, detectNumberedSeriesMap, getNumberedSeriesForFile, isSeriesSynopsis, cleanMultiPartBaseName } from './parse.js';
+import { buildFileRecord, rawFromMessage, applyNumberedSeries } from './fileRecord.js';
 import { applySeriesMoves } from '../ui/externalTitlesCache.js';
 import { splitBySection } from './macro.js';
 import { parseChannelTitle } from './channels.js';
 import { extractTitleAndYear, extractTitlesFromCaption } from '../metadata/tmdb.js';
 
-async function scanFiles(client, peer, ch, prevTop = 0) {
+export async function scanFiles(client, peer, ch, prevTop = 0) {
   if (!client) return [];
   const files = [];
   try {
@@ -40,82 +41,14 @@ async function scanFiles(client, peer, ch, prevTop = 0) {
         break;
       }
       if (!isVideoMessage(msg)) continue;
-      const rawCaption = msg.message || "";
-      const cap = parseCaption(rawCaption);
-      const rawFileName = getFileName(msg) || "";
-      const isMasterJson = isMultiPartMasterFileName(rawFileName) || Boolean(cap.partIds?.length);
-      let captionFileName = cap.fileName ? cap.fileName.trim() : null;
-      if (captionFileName && isMultiPartMasterFileName(captionFileName)) {
-        captionFileName = cleanMultiPartBaseName(captionFileName);
-      }
-      let fileName = captionFileName || cleanMultiPartBaseName(rawFileName) || `video_${msg.id}`;
-      const parsedFromName = parseEpisode(fileName);
-      const parsedFromCaption = parseEpisode(rawCaption);
-      // Si el caption dice explícitamente que es una película, nunca se trata como episodio
-      const isMovieByCaption = cap.mediaType === 'movie';
-      const captionHasEpisode = !isMovieByCaption && Number.isInteger(cap.season) && Number.isInteger(cap.episode);
-      const ep = isMovieByCaption
-        ? { season: null, episode: null }
-        : captionHasEpisode
-          ? { season: cap.season, episode: cap.episode }
-          : ((parsedFromName?.season || parsedFromName?.episode) ? parsedFromName : parsedFromCaption);
-      const doc = msg.document || msg.media?.document;
-      const durAttr = doc?.attributes?.find(a => a.className === "DocumentAttributeVideo");
-      const finalSize = isMasterJson && cap.totalSize ? cap.totalSize : Number(doc?.size?.toString?.() || doc?.size || 0);
-      const finalDuration = isMasterJson && cap.duration ? cap.duration : (durAttr?.duration || 0);
-      const finalMime = isMasterJson ? (fileName.endsWith(".mp4") ? "video/mp4" : "video/x-matroska") : (doc?.mimeType || "video/mp4");
-      files.push({
-        key: `${ch.id}:${msg.id}`, channelId: String(ch.id), messageId: msg.id,
-        channel: ch,
-        fileName,
-        captionFileName,
-        rawFileName,
-        rawCaption,
-        caption: rawCaption,
-        label: prettyName(fileName), section: cap.section || null,
-        synopsis: cap.synopsis || null,
-        episodeTitle: (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : null),
-        mediaType: cap.mediaType || null,
-        tmdbId: cap.tmdbId ? String(cap.tmdbId).trim() : null, imdbId: cap.imdbId ? String(cap.imdbId).trim() : null, rating: cap.rating ? Number(cap.rating) : null,
-        director: cap.director || null,
-        writer: cap.writer || null,
-        cast: cap.cast || null,
-        ageRating: cap.ageRating || null,
-        captionSynopsis: cap.synopsis || null,
-        captionTitle: cap.title || null,
-        season: ep?.season, episode: ep?.episode, captionEpisodeOverride: captionHasEpisode,
-        size: finalSize,
-        duration: finalDuration, mimeType: finalMime, date: msg.date,
-        isMultiPart: Boolean(isMasterJson),
-        partIds: cap.partIds || [],
-        metadata: {
-          name: (!isGenericEpisodeTitle(cap.episodeTitle) ? cap.episodeTitle : undefined) || cap.title || undefined,
-          overview: cap.synopsis || undefined,
-          director: cap.director || undefined,
-          writer: cap.writer || undefined,
-          cast: cap.cast || undefined,
-          rating: cap.rating ? Number(cap.rating) : undefined,
-          ageRating: cap.ageRating || undefined,
-          fromCaption: true,
-        },
-      });
+      files.push(buildFileRecord(ch, rawFromMessage(msg)));
     }
   } catch (err) {
     console.warn("[titles] Error escaneando canal", ch.title, err?.message || err);
+    // Un escaneo completo cortado a medias no debe sustituir a la caché: se avisa al llamador.
+    if (!prevTop) throw err;
   }
-  if (ch.category === "Series") {
-    const numberedMap = detectNumberedSeriesMap(files);
-    for (const f of files) {
-      if (!f.season && !f.episode) {
-        const numInfo = getNumberedSeriesForFile(f.captionFileName || f.fileName, numberedMap);
-        if (numInfo) {
-          f.season = numInfo.season;
-          f.episode = numInfo.episode;
-        }
-      }
-    }
-  }
-  return files;
+  return applyNumberedSeries(ch, files);
 }
 
 function sortFiles(files, tipo) {

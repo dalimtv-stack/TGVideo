@@ -5,6 +5,7 @@
  */
 
 import { Api } from 'telegram';
+import { noteDialogEntity, setDialogsComplete } from '../sync/libraryIndex.js';
 
 const SEP_RE = /\s*::\s*/;
 const TSEP = ':';
@@ -108,6 +109,7 @@ export async function loadLibrary(client) {
 
   const add = (entity, top = 0) => {
     if (!entity) return;
+    noteDialogEntity(entity);
     if (entity.className !== 'Channel' && entity.className !== 'Chat') return;
     if (entity.left === true) return;
     const info = parseChannelTitle(entity.title || '');
@@ -157,6 +159,7 @@ export async function loadLibrary(client) {
   };
   if (!(await scanDialogs({}, 'active'))) incomplete = true;
   if (!(await scanDialogs({ folder: 1 }, 'archived'))) incomplete = true;
+  setDialogsComplete(!incomplete);
 
   // 3. Búsqueda rápida tgstorage como respaldo para canales no abiertos recientemente
   try {
