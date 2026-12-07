@@ -20,7 +20,8 @@ import { createTelegramClient } from './core/telegram.js';
 import { createTelegramSync, getCachedProfiles } from './sync/telegramSync.js';
 import { loadLibrary, restoreLocalLibraryCache, keepKnownChannels } from './library/channels.js';
 import { buildTitles, scanFiles, mergeMoviesByTmdb, attachAutoCollections, needsTmdbEnrichment } from './library/titles.js';
-import { initLibraryIndex, syncIndexBefore, schedulePublish, verifyInBackground } from './sync/libraryIndex.js';
+import { initLibraryIndex, syncIndexBefore, schedulePublish, markRemovedAll } from './sync/libraryIndex.js';
+import { initChannelRecheck, pruneTitles } from './sync/channelRecheck.js';
 import { buildHomeRows, posterColor, hasLibraryChanges, smoothUpdateHomeRows, updateHomeContinueWatching } from './ui/home.js';
 import { getNewsPrefs } from './library/newsPrefs.js';
 import { initDpad, setBackHandler, focusFirst, focusInRow } from './ui/dpad.js';
@@ -246,6 +247,7 @@ async function refreshLibrary(tg, { force = false, onProgress } = {}) {
   // (los títulos de canales externos se cargan bajo demanda en su pestaña dedicada sin ralentizar el inicio)
   const extSources = (await kv.get('external_sources_v1').catch(() => [])) || [];
   const combinedCache = { ...(force ? (previousObj?.cache || {}) : saved), ...cache };
+  if (force) markRemovedAll(previousObj?.cache, cache); // recordar borrados para que otro equipo no los resucite
   if (savedMeta) {
     for (const t of titles) {
       if (savedMeta[t.id]) t.metadata = savedMeta[t.id]; else if (t.tmdbId && savedMeta['tmdb:' + t.tmdbId]) t.metadata = savedMeta['tmdb:' + t.tmdbId];
@@ -314,7 +316,6 @@ async function refreshLibrary(tg, { force = false, onProgress } = {}) {
   const titlesForCache = titles.map(t => ({ ...t, channel: t.channel ? { id: t.channel.id, name: t.channel.name, title: t.channel.title, category: t.channel.category, group: t.channel.group } : null }));
   await kv.set(LIB_KEY, { titles: titlesForCache, cache: cleanedCache, channels: allChannels, sig, metadataMap, episodeOverrides, savedAt: Date.now() }).catch(e => console.warn('[kv]', e));
   schedulePublish();
-  verifyInBackground({ scanFiles, channels });
   return { titles, sig };
 }
 
@@ -1417,6 +1418,8 @@ async function start() {
     window.tg = tg;
     window.sync = sync;
     initLibraryIndex({ getClient: async () => { await tg.ready(); return tg.getClient(); }, peerOf: tg.peerOf, kv, libKey: LIB_KEY });
+    initChannelRecheck({ getClient: async () => { await tg.ready(); return tg.getClient(); }, peerOf: tg.peerOf, kv, libKey: LIB_KEY, scanFiles,
+      getChannels: () => CHANNELS_CACHE, onRemoved: (chId, ids) => { TITLES_CACHE = pruneTitles(TITLES_CACHE, chId, ids); persistTitlesMetadata(); } });
     initContextMenu({ tg, getTitles: () => TITLES_CACHE, getChannels: () => CHANNELS_CACHE });
 
     // Sincronizaciones en segundo plano
