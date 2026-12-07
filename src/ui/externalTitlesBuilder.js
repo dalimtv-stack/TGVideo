@@ -2,9 +2,39 @@
 // Construcción y agrupación de títulos para canales, grupos y temas externos.
 import { applyEpisodeOverrides, applySeriesMoves, getEpisodeSeriesMove } from './externalTitlesCache.js';
 import { isVideoMessage, getFileName, parseCaption, parseEpisode, identifiedMediaKind, detectTrailingSeriesMap, getTrailingSeriesForFile, detectNumberedSeriesMap, getNumberedSeriesForFile } from '../library/parse.js';
-import { extractTitleAndYear, extractTitlesFromCaption } from '../metadata/tmdb.js';
+import { extractTitleAndYear, extractTitlesFromCaption, metadataMatchesNames, isGenreOnlyLine } from '../metadata/tmdb.js';
 import { seriesNameFromFile, normalizeMovieKey, isGenericFileName } from '../library/titles.js';
 import { getOverride, getOverrideByTmdbId } from '../metadata/overrides.js';
+
+/** Nombres reales del archivo (nombre de fichero y títulos del caption) para validar identificaciones. */
+function fileNameCandidates(files = []) {
+  const names = [];
+  for (const f of files.slice(0, 5)) {
+    const fileTitle = extractTitleAndYear(f.captionFileName || f.fileName || f.label || '').title;
+    if (fileTitle && !isGenericFileName(fileTitle) && !/^(?:video|file|document|input|stream)?[_\s]?\d+$/i.test(fileTitle)) names.push(fileTitle);
+    for (const c of extractTitlesFromCaption(f.rawCaption || f.caption || '')) names.push(c.title);
+  }
+  return [...new Set(names.filter(Boolean))];
+}
+
+/**
+ * Identificación automática guardada que no tiene sentido para estos archivos:
+ * - el nombre TMDB es solo un género ("Accion"), o
+ * - es una SERIE, ningún archivo tiene número de episodio y el nombre no se parece en nada
+ *   (p. ej. "Jurassic World. El renacer (2025).mp4" → serie "Accion" (2024)).
+ * Esas identificaciones agrupaban muchas películas dentro de una serie falsa. Las manuales se respetan.
+ */
+function isImplausibleAutoMetadata(meta, files = []) {
+  if (!meta || typeof meta !== 'object') return false;
+  const metaName = meta.name || meta.title || '';
+  // Si el propio caption trae ese TMDB ID, la identificación es explícita
+  if (meta.id && files.some(f => f.tmdbId && String(f.tmdbId) === String(meta.id))) return false;
+  if (metaName && isGenreOnlyLine(metaName)) return true;
+  const isTv = identifiedMediaKind(meta) === 'tv' || meta.type === 'tv' || meta.type === 'serie';
+  if (!isTv) return false;
+  if (files.some(f => Number(f.episode) > 0 || f.captionEpisodeOverride || f.seriesMove)) return false;
+  return !metadataMatchesNames(meta, fileNameCandidates(files));
+}
 
 function resolveExternalMetadata(id, tmdbId, files, virtualId, metadataMap = {}) {
   const rawVirtualId = String(virtualId || "").replace(/^ext-/, "");
@@ -38,11 +68,12 @@ function resolveExternalMetadata(id, tmdbId, files, virtualId, metadataMap = {})
       (firstMsgId && rawVirtualId ? metadataMap[`${rawVirtualId}:${firstMsgId}`] : null) ||
       files.map(f => metadataMap[f.key] || (f.messageId && virtualId ? metadataMap[`${virtualId}:${f.messageId}`] : null) || (f.messageId && rawVirtualId ? metadataMap[`${rawVirtualId}:${f.messageId}`] : null)).find(Boolean);
 
-    if (saved) {
+    if (saved && !isImplausibleAutoMetadata(saved, files)) {
       finalMeta = { ...saved };
     } else {
+      if (saved) console.warn(`[externos] Identificación descartada por no corresponder al archivo: "${files[0]?.captionFileName || files[0]?.fileName || id}" → "${saved.name || saved.title}" (TMDB ${saved.id})`);
       // 3. Fallback: Metadatos previos del propio archivo (si vinieron de escaneo válido)
-      const fileWithMeta = files.find(f => f.metadata) || files[0];
+      const fileWithMeta = files.find(f => f.metadata && !isImplausibleAutoMetadata(f.metadata, [f]));
       if (fileWithMeta?.metadata) finalMeta = { ...fileWithMeta.metadata };
     }
   }
