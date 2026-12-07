@@ -21,6 +21,7 @@ import { createTelegramSync, getCachedProfiles } from './sync/telegramSync.js';
 import { loadLibrary, restoreLocalLibraryCache, keepKnownChannels } from './library/channels.js';
 import { buildTitles, scanFiles, mergeMoviesByTmdb, attachAutoCollections, needsTmdbEnrichment } from './library/titles.js';
 import { initLibraryIndex, syncIndexBefore, schedulePublish, markRemovedAll } from './sync/libraryIndex.js';
+import { initExternalIndex } from './sync/externalIndex.js';
 import { initChannelRecheck, pruneTitles } from './sync/channelRecheck.js';
 import { buildHomeRows, posterColor, hasLibraryChanges, smoothUpdateHomeRows, updateHomeContinueWatching } from './ui/home.js';
 import { getNewsPrefs } from './library/newsPrefs.js';
@@ -159,6 +160,9 @@ async function persistTitlesMetadata() {
     saved.metadataMap = saved.metadataMap || {};
     saved.episodeOverrides = saved.episodeOverrides || {};
     for (const t of (TITLES_CACHE || [])) {
+      // Los canales externos NO se guardan desde aquí: su copia en TITLES_CACHE puede ser antigua
+      // y volvía a escribir identificaciones y episodios ya corregidos (externalChannelStore.js).
+      if (isExternalTitle(t)) continue;
       if (t.tipo === 'serie' && Array.isArray(t.archivos)) {
         for (const f of t.archivos) {
           if (!f.episodeOverride) continue;
@@ -181,7 +185,7 @@ async function persistTitlesMetadata() {
       }
     }
     if (Array.isArray(TITLES_CACHE) && TITLES_CACHE.length > 0) {
-      saved.titles = TITLES_CACHE.map(t => ({
+      saved.titles = TITLES_CACHE.filter(t => !isExternalTitle(t)).map(t => ({
         ...t,
         channel: t.channel ? { id: t.channel.id, name: t.channel.name, title: t.channel.title, category: t.channel.category, group: t.channel.group } : null,
       }));
@@ -313,7 +317,7 @@ async function refreshLibrary(tg, { force = false, onProgress } = {}) {
   for (const [chId, data] of Object.entries(combinedCache)) {
     if (validChannelIds.has(String(chId))) cleanedCache[chId] = data;
   }
-  const titlesForCache = titles.map(t => ({ ...t, channel: t.channel ? { id: t.channel.id, name: t.channel.name, title: t.channel.title, category: t.channel.category, group: t.channel.group } : null }));
+  const titlesForCache = titles.filter(t => !isExternalTitle(t)).map(t => ({ ...t, channel: t.channel ? { id: t.channel.id, name: t.channel.name, title: t.channel.title, category: t.channel.category, group: t.channel.group } : null }));
   await kv.set(LIB_KEY, { titles: titlesForCache, cache: cleanedCache, channels: allChannels, sig, metadataMap, episodeOverrides, savedAt: Date.now() }).catch(e => console.warn('[kv]', e));
   schedulePublish();
   return { titles, sig };
@@ -1418,6 +1422,7 @@ async function start() {
     window.tg = tg;
     window.sync = sync;
     initLibraryIndex({ getClient: async () => { await tg.ready(); return tg.getClient(); }, peerOf: tg.peerOf, kv, libKey: LIB_KEY });
+    initExternalIndex();
     initChannelRecheck({ getClient: async () => { await tg.ready(); return tg.getClient(); }, peerOf: tg.peerOf, kv, libKey: LIB_KEY, scanFiles,
       getChannels: () => CHANNELS_CACHE, onRemoved: (chId, ids) => { TITLES_CACHE = pruneTitles(TITLES_CACHE, chId, ids); persistTitlesMetadata(); } });
     initContextMenu({ tg, getTitles: () => TITLES_CACHE, getChannels: () => CHANNELS_CACHE });
