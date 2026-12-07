@@ -2,7 +2,7 @@
 // Construcción y agrupación de títulos para canales, grupos y temas externos.
 import { applyEpisodeOverrides, applySeriesMoves, getEpisodeSeriesMove } from './externalTitlesCache.js';
 import { isVideoMessage, getFileName, parseCaption, parseEpisode, identifiedMediaKind, detectTrailingSeriesMap, getTrailingSeriesForFile, detectNumberedSeriesMap, getNumberedSeriesForFile } from '../library/parse.js';
-import { extractTitleAndYear, extractTitlesFromCaption, metadataMatchesNames, isGenreOnlyLine } from '../metadata/tmdb.js';
+import { extractTitleAndYear, extractTitlesFromCaption, metadataMatchesNames, isGenreOnlyLine, parseTmdbId } from '../metadata/tmdb.js';
 import { seriesNameFromFile, normalizeMovieKey, isGenericFileName } from '../library/titles.js';
 import { getOverride, getOverrideByTmdbId } from '../metadata/overrides.js';
 
@@ -127,6 +127,14 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
   const groupName = channelRecord.group || channelRecord.name || channelRecord.title || 'Externo';
 
   applyEpisodeOverrides(detectedFiles);
+
+  // Archivos guardados en caché con un "TMDB ID" que en realidad era la nota del caption
+  // ("TMDB: 7,0/10"): se limpian para que no agrupen películas distintas con la misma nota.
+  for (const f of detectedFiles) {
+    if (!f) continue;
+    if (f.tmdbId != null && f.tmdbId !== '' && !parseTmdbId(f.tmdbId)) f.tmdbId = null;
+    if (f.imdbId && !/^tt\d{5,}$/i.test(String(f.imdbId).trim())) f.imdbId = null;
+  }
 
   // Normalizar y asegurar temporada/episodio en todos los archivos detectados
   for (const f of detectedFiles) {
