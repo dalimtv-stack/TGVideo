@@ -1,0 +1,596 @@
+/* src/styles/settingsPanel.css
+   Panel "Perfil y ajustes" y formularios que se abren desde él (clase .tv-sheet).
+   1) Estructura y colores comunes de los formularios, para todas las skins.
+   2) Panel en la skin predeterminada: diálogo de dos columnas en PC y pantalla completa
+      (lista de secciones → detalle) en móvil.
+   La skin Android TV redefine tamaños y disposición en src/skins/androidtv/androidtv.css. */
+
+/* ===================== 1) Formularios con el estilo del panel ===================== */
+.tv-sheet .settings-dialog {
+  color: #fff;
+  font-family: Inter, 'SF Pro Display', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.tv-sheet .settings-dialog > header {
+  align-items: center !important;
+  margin-bottom: 1.1rem;
+}
+.tv-sheet .settings-dialog > header h2 {
+  font-size: 1.55rem !important;
+  font-weight: 750;
+  letter-spacing: -0.015em;
+  word-break: normal !important;
+  line-height: 1.2 !important;
+}
+.tv-sheet .settings-dialog > header .modal-subtitle {
+  color: rgba(255, 255, 255, 0.55) !important;
+  font-size: 0.9rem !important;
+  line-height: 1.4;
+}
+.tv-sheet .settings-dialog > header .btn-icon {
+  flex: none;
+  width: 2.4rem;
+  height: 2.4rem;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 1.4rem;
+  line-height: 1;
+}
+.tv-sheet .settings-dialog > header .btn-icon:focus-visible,
+.tv-sheet .settings-dialog > header .btn-icon:focus { background: #fff; color: #0b0b10; outline: none; }
+
+.tv-sheet .settings-dialog { --sp-sheet-bg: #18181f; }
+.tv-sheet .settings-dialog form { gap: 1.4rem !important; font-size: 1rem !important; }
+
+/* Grupos: tarjeta redondeada con el título dentro, como las filas del panel */
+.tv-sheet .settings-section,
+.tv-sheet .news-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0 !important;
+  padding: 0.35rem !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 18px !important;
+  background: rgba(255, 255, 255, 0.05) !important;
+  min-width: 0;
+}
+.tv-sheet .settings-legend,
+.tv-sheet .news-section > legend {
+  float: left; /* saca la leyenda del borde: queda como título dentro de la tarjeta */
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.7rem 0.9rem 0.45rem !important;
+  color: rgba(255, 255, 255, 0.5) !important;
+  font-size: 0.74rem !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.tv-sheet .settings-hint {
+  margin: 0 !important;
+  padding: 0.15rem 0.9rem 0.6rem;
+  color: rgba(255, 255, 255, 0.5) !important;
+  font-size: 0.82rem !important;
+  line-height: 1.4 !important;
+}
+.tv-sheet .settings-radios { gap: 0; }
+
+/* Filas: opciones de radio, casillas, botones dentro de un grupo */
+.tv-sheet .settings-radio-label,
+.tv-sheet .settings-checkbox-label,
+.tv-sheet .settings-section .btn-ghost,
+.tv-sheet .news-section .btn-ghost,
+.tv-sheet .news-option {
+  position: relative;
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 1rem !important;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 !important;
+  padding: 0.95rem 1rem !important;
+  border: none !important;
+  border-radius: 14px !important;
+  background: transparent !important;
+  color: #fff !important;
+  font: inherit;
+  font-weight: 600 !important;
+  text-align: left !important;
+  cursor: pointer;
+  outline: none !important;
+  transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+}
+.tv-sheet .settings-radio-label + .settings-radio-label,
+.tv-sheet .settings-checkbox-label + .settings-checkbox-label,
+.tv-sheet .news-option + .news-option { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07); }
+.tv-sheet .settings-radio-label strong,
+.tv-sheet .settings-checkbox-label strong { color: #fff !important; font-size: 1rem !important; font-weight: 650; }
+.tv-sheet .settings-radio-label small,
+.tv-sheet .settings-checkbox-label small {
+  display: block;
+  margin-top: 0.15rem;
+  color: rgba(255, 255, 255, 0.5) !important;
+  font-size: 0.82rem !important;
+  line-height: 1.35 !important;
+}
+.tv-sheet .settings-radio-info,
+.tv-sheet .settings-checkbox-label > div {
+  flex: 1;
+  min-width: 0;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: flex-start !important;
+  gap: 0.15rem !important;
+}
+
+/* Radio: se oculta el círculo nativo y se marca con ✓ a la derecha */
+.tv-sheet .settings-radio-label input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+  width: 1px;
+  height: 1px;
+}
+.tv-sheet .settings-radio-label::after {
+  content: '';
+  flex: none;
+  width: 1.4rem;
+  text-align: center;
+  color: #a78bfa;
+  font-size: 1.15rem;
+  font-weight: 800;
+}
+.tv-sheet .settings-radio-label.is-checked::after,
+.tv-sheet .settings-radio-label[aria-checked="true"]::after { content: '✓'; }
+
+/* Casilla: interruptor a la derecha */
+.tv-sheet .settings-checkbox-label input[type="checkbox"] {
+  order: 2;
+  flex: none;
+  -webkit-appearance: none;
+  appearance: none;
+  width: 3rem !important;
+  height: 1.75rem !important;
+  margin: 0 !important;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  position: relative;
+  cursor: pointer;
+  transition: background 0.18s ease;
+}
+.tv-sheet .settings-checkbox-label input[type="checkbox"]::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: calc(1.75rem - 6px);
+  height: calc(1.75rem - 6px);
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  transition: transform 0.18s ease;
+}
+.tv-sheet .settings-checkbox-label input[type="checkbox"]:checked { background: #8b5cf6; }
+.tv-sheet .settings-checkbox-label input[type="checkbox"]:checked::after { transform: translateX(1.25rem); }
+
+/* Selectores en línea: etiqueta a la izquierda, valor a la derecha */
+.tv-sheet .settings-field-row { margin: 0 !important; }
+.tv-sheet .settings-field-row + .settings-field-row { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07); }
+.tv-sheet .settings-label-inline {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: space-between;
+  gap: 1rem !important;
+  padding: 0.55rem 0.6rem 0.55rem 1rem;
+  font-size: 1rem !important;
+  font-weight: 600;
+}
+.tv-sheet .settings-label-inline > span { flex: 1; min-width: 0; color: #fff; }
+.tv-sheet .settings-select {
+  height: auto !important;
+  min-height: 2.6rem;
+  line-height: 1.3 !important;
+  font-size: 0.92rem !important;
+  width: auto !important;
+  max-width: 60%;
+  padding: 0.6rem 2.2rem 0.6rem 1rem !important;
+  border: none !important;
+  border-radius: 12px !important;
+  background: rgba(255, 255, 255, 0.08) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23aaa' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") no-repeat right 0.7rem center / 1rem !important;
+  -webkit-appearance: none;
+  appearance: none;
+  color: rgba(255, 255, 255, 0.85) !important;
+  text-align: right;
+  font-weight: 600;
+}
+
+/* Campos de texto */
+.tv-sheet .settings-fields > label,
+.tv-sheet .settings-section > label:not(.settings-radio-label):not(.settings-checkbox-label):not(.ui-scale-setting) {
+  padding: 0.55rem 0.9rem 0.8rem;
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+.tv-sheet .settings-dialog input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="hidden"]) {
+  padding: 0.85rem 1rem !important;
+  border: 2px solid transparent !important;
+  border-radius: 12px !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #fff !important;
+}
+.tv-sheet .settings-dialog input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):focus,
+.tv-sheet .settings-select:focus { outline: none !important; border-color: #fff !important; background-color: rgba(255, 255, 255, 0.14) !important; }
+
+/* Deslizadores */
+.tv-sheet .ui-scale-setting {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 0.6rem !important;
+  padding: 0.85rem 1rem !important;
+  border-radius: 14px;
+  transition: background 0.18s ease;
+}
+.tv-sheet .ui-scale-setting + .ui-scale-setting { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07); }
+.tv-sheet .ui-scale-setting:focus-within { background: rgba(255, 255, 255, 0.07); }
+.tv-sheet .ui-scale-header { display: flex; justify-content: space-between; gap: 1rem; color: #fff; font-weight: 600; }
+.tv-sheet .ui-scale-value { color: #c4b5fd; white-space: nowrap; }
+.tv-sheet .ui-scale-ticks { display: flex; justify-content: space-between; color: rgba(255, 255, 255, 0.4) !important; font-size: 0.72rem !important; }
+.tv-sheet .ui-scale-value { color: #c4b5fd !important; font-size: inherit !important; }
+.tv-sheet .ui-scale-header { font-size: 1rem !important; margin: 0 !important; }
+.tv-sheet input[type="range"].settings-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  padding: 0 !important;
+  border: none !important;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18) !important;
+  outline: none !important;
+}
+.tv-sheet input[type="range"].settings-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.tv-sheet input[type="range"].settings-slider::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 50%;
+  background: #fff;
+}
+.tv-sheet input[type="range"].settings-slider:focus::-webkit-slider-thumb {
+  transform: scale(1.25);
+  box-shadow: 0 0 0 6px rgba(167, 139, 250, 0.45), 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+/* Selector de skin como control segmentado */
+.tv-sheet .skin-choice {
+  gap: 0.3rem !important;
+  margin: 0 0.35rem 0.35rem;
+  padding: 0.3rem;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.25);
+}
+.tv-sheet .settings-section .skin-choice-btn {
+  justify-content: center;
+  text-align: center !important;
+  padding: 0.75rem 1rem !important;
+  border-radius: 11px !important;
+  border: none !important;
+  color: rgba(255, 255, 255, 0.7) !important;
+}
+.tv-sheet .settings-section .skin-choice-btn.is-checked,
+.tv-sheet .settings-section .skin-choice-btn[aria-checked="true"] {
+  background: rgba(255, 255, 255, 0.16) !important;
+  color: #fff !important;
+}
+.tv-sheet .settings-section .btn-ghost::after { content: '›'; margin-left: auto; color: rgba(255, 255, 255, 0.35); font-size: 1.4em; line-height: 1; }
+.tv-sheet .settings-section .skin-choice-btn::after,
+.tv-sheet .settings-actions-inline .btn-ghost::after { content: none; }
+.tv-sheet .settings-actions-inline { display: flex; gap: 0.3rem; padding: 0 0.35rem 0.35rem; }
+.tv-sheet .settings-actions-inline .btn-ghost {
+  flex: 1;
+  justify-content: center;
+  text-align: center !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+}
+.tv-sheet .cache-stats-box {
+  margin: 0 0.6rem 0.6rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.25);
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 0.85rem;
+}
+.tv-sheet .settings-avatar-row { display: flex; align-items: center; gap: 1rem; padding: 0.35rem 0.55rem; }
+.tv-sheet .settings-avatar-row .btn-ghost {
+  width: auto;
+  padding: 0.75rem 1.2rem !important;
+  border-radius: 12px !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+.tv-sheet .settings-avatar-row .btn-ghost::after { content: none; }
+.settings-overlay.tv-sheet .skin-settings-grid { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)) !important; gap: 1.4rem !important; align-items: start !important; }
+.tv-sheet .skin-settings-col { display: flex; flex-direction: column; gap: 1.4rem; }
+.tv-sheet .news-settings { display: flex; flex-direction: column; gap: 1.4rem; }
+
+/* Foco y ratón (skin predeterminada): fila blanca como en el panel */
+.tv-sheet .settings-radio-label:hover,
+.tv-sheet .settings-checkbox-label:hover,
+.tv-sheet .settings-section .btn-ghost:hover,
+.tv-sheet .news-section .btn-ghost:hover { background: rgba(255, 255, 255, 0.07) !important; }
+.tv-sheet .settings-radio-label:focus-visible,
+.tv-sheet .settings-checkbox-label:focus-visible,
+.tv-sheet .settings-radio-label.dpad-focused,
+.tv-sheet .settings-checkbox-label.dpad-focused,
+.tv-sheet .settings-section .btn-ghost:focus-visible,
+.tv-sheet .news-section .btn-ghost:focus-visible,
+.tv-sheet .settings-section .btn-ghost.dpad-focused {
+  background: rgba(255, 255, 255, 0.94) !important;
+  color: #0b0b10 !important;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4) !important;
+}
+.tv-sheet .settings-radio-label:focus-visible strong,
+.tv-sheet .settings-checkbox-label:focus-visible strong { color: #0b0b10 !important; }
+.tv-sheet .settings-radio-label:focus-visible small,
+.tv-sheet .settings-checkbox-label:focus-visible small { color: rgba(11, 11, 16, 0.62) !important; }
+.tv-sheet .settings-radio-label:focus-visible::after,
+.tv-sheet .settings-radio-label:focus::after { color: #6d28d9; }
+
+/* Estado y botones finales: siempre visibles abajo */
+.tv-sheet .settings-status { margin: 0 !important; padding: 0 0.4rem; color: rgba(255, 255, 255, 0.75); font-size: 0.88rem; }
+.tv-sheet .settings-status:empty { display: none; }
+.tv-sheet .settings-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  justify-content: flex-end;
+  gap: 0.75rem !important;
+  margin: 0 !important;
+  padding: 1.2rem 0 1.4rem;
+  background: linear-gradient(to bottom, transparent, var(--sp-sheet-bg) 40%);
+}
+.tv-sheet .settings-actions .btn,
+.tv-sheet .settings-actions .btn-ghost {
+  width: auto !important;
+  padding: 0.8rem 1.6rem !important;
+  font-size: 0.95rem !important;
+  border: none !important;
+  border-radius: 999px !important;
+  font-weight: 700 !important;
+  transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+}
+.tv-sheet .settings-actions .btn { background: #7c3aed !important; color: #fff !important; }
+.tv-sheet .settings-actions .btn-ghost { background: rgba(255, 255, 255, 0.1) !important; color: #fff !important; }
+.tv-sheet .settings-actions .btn:focus-visible,
+.tv-sheet .settings-actions .btn-ghost:focus-visible { background: #fff !important; color: #0b0b10 !important; outline: none; }
+
+/* ============ 2) Panel en la skin predeterminada (PC: diálogo · móvil: pantalla completa) ============ */
+html:not(.skin-androidtv) .settings-overlay.tvp {
+  background: rgba(0, 0, 0, 0.6);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  color: #fff;
+  font-family: Inter, 'SF Pro Display', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  animation: sp-fade 0.2s ease-out;
+}
+@keyframes sp-fade { from { opacity: 0; } to { opacity: 1; } }
+html:not(.skin-androidtv) .tvp-shell {
+  position: relative;
+  display: grid;
+  grid-template-columns: 290px 1fr;
+  width: min(1060px, 96vw);
+  height: min(700px, 92dvh);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 22px;
+  background: #15151b;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+}
+html:not(.skin-androidtv) .tvp-close {
+  position: absolute;
+  top: 0.9rem;
+  right: 0.9rem;
+  z-index: 3;
+  width: 2.3rem;
+  height: 2.3rem;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 1.35rem;
+  line-height: 1;
+  cursor: pointer;
+}
+html:not(.skin-androidtv) .tvp-close:hover { background: rgba(255, 255, 255, 0.16); }
+html:not(.skin-androidtv) .tvp-side {
+  display: flex;
+  flex-direction: column;
+  gap: 1.4rem;
+  min-height: 0;
+  padding: 1.6rem 1rem 1.1rem;
+  border-right: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.025);
+}
+html:not(.skin-androidtv) .tvp-who { display: flex; align-items: center; gap: 0.85rem; padding: 0 0.5rem; }
+html:not(.skin-androidtv) .tvp-avatar.avatar { width: 52px; height: 52px; font-size: 1.4rem; flex: none; overflow: hidden; }
+html:not(.skin-androidtv) .tvp-who-text { display: flex; flex-direction: column; min-width: 0; }
+html:not(.skin-androidtv) .tvp-who-text strong { font-size: 1.1rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html:not(.skin-androidtv) .tvp-who-text small { color: rgba(255, 255, 255, 0.5); font-size: 0.8rem; }
+html:not(.skin-androidtv) .tvp-sections { display: flex; flex-direction: column; gap: 0.2rem; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+html:not(.skin-androidtv) .tvp-sec {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  width: 100%;
+  padding: 0.7rem 0.8rem;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.72);
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+html:not(.skin-androidtv) .tvp-sec-icon { display: flex; font-size: 1.25em; opacity: 0.85; }
+html:not(.skin-androidtv) .tvp-sec-label { flex: 1; }
+html:not(.skin-androidtv) .tvp-sec-chev { opacity: 0; font-size: 1.3em; line-height: 1; }
+html:not(.skin-androidtv) .tvp-sec:hover { background: rgba(255, 255, 255, 0.06); color: #fff; }
+html:not(.skin-androidtv) .tvp-sec.is-active { background: rgba(255, 255, 255, 0.1); color: #fff; }
+html:not(.skin-androidtv) .tvp-sec.is-active .tvp-sec-chev { opacity: 0.5; }
+html:not(.skin-androidtv) .tvp-sec:focus-visible,
+html:not(.skin-androidtv) .tvp-sec.dpad-focused { background: rgba(255, 255, 255, 0.94); color: #0b0b10; }
+html:not(.skin-androidtv) .tvp-sec.has-dot::after {
+  content: '';
+  position: absolute;
+  top: 0.55rem;
+  left: 1.9rem;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ff3b30;
+  box-shadow: 0 0 0 2px #15151b;
+}
+html:not(.skin-androidtv) .tvp-version { margin-top: auto; padding: 0 0.5rem; color: rgba(255, 255, 255, 0.32); font-size: 0.75rem; letter-spacing: 0.04em; }
+html:not(.skin-androidtv) .tvp-detail {
+  min-height: 0;
+  padding: 2.4rem 2.6rem 2rem;
+  overflow-y: auto;
+  animation: sp-detail-in 0.2s ease-out;
+}
+@keyframes sp-detail-in { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: none; } }
+html:not(.skin-androidtv) .tvp-detail-head { display: flex; align-items: center; gap: 0.8rem; flex-wrap: wrap; padding-right: 2.5rem; }
+html:not(.skin-androidtv) .tvp-back {
+  display: none;
+  width: 2.3rem;
+  height: 2.3rem;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font-size: 1.6rem;
+  line-height: 1;
+  cursor: pointer;
+}
+html:not(.skin-androidtv) .tvp-detail-icon { display: flex; font-size: 1.9rem; color: rgba(255, 255, 255, 0.85); }
+html:not(.skin-androidtv) .tvp-detail-head h2 { margin: 0; font-size: 1.75rem; font-weight: 750; letter-spacing: -0.015em; }
+html:not(.skin-androidtv) .tvp-scope {
+  padding: 0.25rem 0.75rem;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+html:not(.skin-androidtv) .tvp-desc { margin: 0.6rem 0 1.6rem; max-width: 52ch; color: rgba(255, 255, 255, 0.55); font-size: 0.92rem; line-height: 1.45; }
+html:not(.skin-androidtv) .tvp-rows {
+  display: flex;
+  flex-direction: column;
+  padding: 0.3rem;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.05);
+}
+html:not(.skin-androidtv) .tvp-row {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  width: 100%;
+  padding: 0.95rem 1.1rem;
+  border: none;
+  border-radius: 14px;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+html:not(.skin-androidtv) .tvp-row + .tvp-row { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07); }
+html:not(.skin-androidtv) .tvp-row-main { flex: 1; display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
+html:not(.skin-androidtv) .tvp-row-main strong { font-size: 1rem; font-weight: 650; }
+html:not(.skin-androidtv) .tvp-row-main small { color: rgba(255, 255, 255, 0.5); font-size: 0.8rem; }
+html:not(.skin-androidtv) .tvp-row-value { color: rgba(255, 255, 255, 0.55); font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+html:not(.skin-androidtv) .tvp-chev { color: rgba(255, 255, 255, 0.35); font-size: 1.5em; line-height: 1; }
+html:not(.skin-androidtv) .tvp-row.is-accent .tvp-row-main strong { color: #c4b5fd; }
+html:not(.skin-androidtv) .tvp-row:hover { background: rgba(255, 255, 255, 0.06); }
+html:not(.skin-androidtv) .tvp-row:focus-visible,
+html:not(.skin-androidtv) .tvp-row.dpad-focused { background: rgba(255, 255, 255, 0.94); color: #0b0b10; }
+html:not(.skin-androidtv) .tvp-row:focus-visible .tvp-row-main small,
+html:not(.skin-androidtv) .tvp-row:focus-visible .tvp-row-value,
+html:not(.skin-androidtv) .tvp-row:focus-visible .tvp-chev { color: rgba(11, 11, 16, 0.6); }
+/* Mando en la skin predeterminada (Android TV / APK): el foco se marca siempre */
+html.is-tv:not(.skin-androidtv) .tvp-sec:focus,
+html.is-tv:not(.skin-androidtv) .tvp-row:focus { background: rgba(255, 255, 255, 0.94); color: #0b0b10; }
+
+/* Formularios abiertos desde el panel en la skin predeterminada: diálogo con el mismo aspecto */
+html:not(.skin-androidtv) .settings-overlay.tv-sheet { background: rgba(0, 0, 0, 0.5); }
+html:not(.skin-androidtv) .settings-overlay.tv-sheet > .settings-dialog:not(.imgpick-dialog-grid):not(.imgpick-dialog-menu) {
+  width: min(640px, 94vw);
+  max-height: min(88dvh, 860px);
+  padding: 1.6rem 1.6rem 0;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 22px;
+  background: #18181f;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+  animation: sp-fade 0.18s ease-out;
+}
+html:not(.skin-androidtv) .settings-overlay.tv-sheet > .settings-dialog.settings-dialog--fullscreen { width: min(980px, 96vw); }
+
+/* Móvil: lista de secciones a pantalla completa → detalle con botón volver */
+@media (max-width: 760px) {
+  html:not(.skin-androidtv) .settings-overlay.tvp { padding: 0 !important; }
+  html:not(.skin-androidtv) .tvp-shell {
+    grid-template-columns: 1fr;
+    width: 100vw;
+    height: 100dvh;
+    border: none;
+    border-radius: 0;
+  }
+  html:not(.skin-androidtv) .tvp-close { top: max(0.8rem, var(--sat, 0px)); right: max(0.8rem, var(--sar, 0px)); }
+  html:not(.skin-androidtv) .tvp-side {
+    padding: max(1.4rem, var(--sat, 0px)) max(1rem, var(--sar, 0px)) max(1rem, var(--sab, 0px)) max(1rem, var(--sal, 0px));
+    border-right: none;
+    background: transparent;
+  }
+  html:not(.skin-androidtv) .tvp-sec { padding: 0.95rem 0.9rem; font-size: 1.02rem; }
+  html:not(.skin-androidtv) .tvp-sec-chev { opacity: 0.45; }
+  html:not(.skin-androidtv) .tvp-sec.is-active { background: transparent; }
+  html:not(.skin-androidtv) .tvp-detail { display: none; padding: max(1.1rem, var(--sat, 0px)) max(1rem, var(--sar, 0px)) max(1.5rem, var(--sab, 0px)) max(1rem, var(--sal, 0px)); }
+  html:not(.skin-androidtv) .settings-overlay.tvp.is-detail .tvp-side { display: none; }
+  html:not(.skin-androidtv) .settings-overlay.tvp.is-detail .tvp-detail { display: block; }
+  html:not(.skin-androidtv) .tvp-back { display: inline-flex; align-items: center; justify-content: center; }
+  html:not(.skin-androidtv) .tvp-detail-head h2 { font-size: 1.45rem; }
+  html:not(.skin-androidtv) .tvp-row-value { max-width: 40%; }
+  html:not(.skin-androidtv) .settings-overlay.tv-sheet { padding: 0 !important; }
+  html:not(.skin-androidtv) .settings-overlay.tv-sheet > .settings-dialog:not(.imgpick-dialog-grid):not(.imgpick-dialog-menu) {
+    width: 100vw !important;
+    height: 100dvh;
+    max-height: 100dvh;
+    border: none;
+    border-radius: 0;
+    padding: max(1rem, var(--sat, 0px)) max(1rem, var(--sar, 0px)) 0 max(1rem, var(--sal, 0px));
+  }
+  .tv-sheet .settings-label-inline { flex-wrap: wrap; }
+  .tv-sheet .settings-select { max-width: 100%; }
+}
