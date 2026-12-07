@@ -145,10 +145,29 @@ export function markRemovedAll(prevCache, nextCache) {
   }
 }
 
-/** Hash del contenido. La fecha de edición no cuenta (solo sirve para decidir quién gana al unir). */
+// Campos de metadatos que cambian solos con el tiempo (puntuaciones de IMDb/TMDB, votos, popularidad).
+// Antes formaban parte del hash: cada equipo que volvía a consultar TMDB obtenía otra puntuación, su
+// índice «cambiaba», lo publicaba, y el otro equipo descargaba y unía de nuevo TODOS los canales en cada
+// arranque (log del 07/12: 47 canales descargados al abrir la app en el Fire TV sin ninguna novedad).
+// Siguen viajando en el índice; solo dejan de contar para decidir si algo ha cambiado.
+const VOLATILE_META = new Set(['rating', 'imdbRating', 'tmdbRating', 'hasImdbRating', 'vote', 'likes',
+  'popularity', 'vote_average', 'vote_count', 'voteAverage', 'voteCount']);
+
+function stableMeta(meta) {
+  const out = {};
+  for (const [k, v] of Object.entries(meta || {})) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) { out[k] = v; continue; }
+    const clean = {};
+    for (const [f, fv] of Object.entries(v)) if (!VOLATILE_META.has(f)) clean[f] = fv;
+    out[k] = clean;
+  }
+  return out;
+}
+
+/** Hash del contenido. La fecha de edición y las puntuaciones no cuentan. */
 export function payloadHash(p) {
   const files = p.files.map(({ e, ...rest }) => rest);
-  return fnv8(stableStringify({ title: p.title, top: p.top, files, meta: p.meta }));
+  return fnv8(stableStringify({ title: p.title, top: p.top, files, meta: stableMeta(p.meta) }));
 }
 
 /** Integra un índice remoto en el objeto de biblioteca local (library_v2). */

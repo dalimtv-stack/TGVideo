@@ -38,7 +38,8 @@ import { showImagePicker } from './ui/imagePickerModal.js';
 import { getAutoLogo } from './metadata/autoLogo.js';
 import { applyImagePrefs, restoreOriginalImage, syncImagePrefsWithRemote, metadataForPersist } from './metadata/imagePrefs.js';
 import { hookConsole, isDevLogEnabled, startDevLogging } from './utils/devLogger.js';
-import { loadGlobalConfig } from './settings/global.js';
+import { loadGlobalConfig, globalConfigLocalReady } from './settings/global.js';
+import { loadTmdbMisses, isRecentTmdbMiss, saveTmdbMisses } from './metadata/tmdbMisses.js';
 import { loadOverrides, getOverride, getOverrideByTmdbId } from './metadata/overrides.js';
 import { showProfileMenu, profileAvatar, applyProfileScale, modal } from './ui/settings.js';
 import { showAdminView } from './ui/adminView.js';
@@ -66,6 +67,7 @@ const TMDB_ATTEMPTED = new Set();
 let BG_ENRICH = null;
 const perfNow = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 const perfLog = (msg) => console.log(`[perf] ${msg}`);
+const sleepMs = (ms) => new Promise(r => setTimeout(r, ms));
 const app = document.getElementById('app');
 
 function isTitleAllowedByProfileAge(title, profile) {
@@ -562,7 +564,11 @@ function startBackgroundLibraryCheck(tg, { force = false } = {}) {
       TITLES_CACHE = titles;
       CHECKED = true;
       scanReady(); // quien espera en pantalla ya puede abrir la Home; lo demás sigue en segundo plano
-      const pendingTitles = titles.filter(t => !isExternalTitle(t) && needsTmdbEnrichment(t));
+      // Los títulos que TMDB no supo identificar no se reintentan en cada arranque (antes: 102 títulos y
+      // ~23 s de trabajo en segundo plano cada vez que se abría la app). Se reintentan pasadas 12 h o al
+      // identificar a mano.
+      const tmdbMisses = loadTmdbMisses();
+      const pendingTitles = titles.filter(t => !isExternalTitle(t) && needsTmdbEnrichment(t) && !isRecentTmdbMiss(tmdbMisses, t));
       if (pendingTitles.length > 0) {
         updateBackgroundProgress(`Identificando vídeos con TMDB (0/${pendingTitles.length})…`);
         // Trabajo invisible para el usuario: no aparece en la barra inferior, solo queda en el log
@@ -589,6 +595,7 @@ function startBackgroundLibraryCheck(tg, { force = false } = {}) {
           },
         }).finally(() => { if (BG_ENRICH === bgRun) BG_ENRICH = null; });
         pendingTitles.forEach(t => { if (t.metadata?.poster) TMDB_ATTEMPTED.add(t.id); });
+        if (!metadataController.signal.aborted) saveTmdbMisses(tmdbMisses, pendingTitles);
         console.info(metadataController.signal.aborted
           ? '[bgLibrary] Fichas y portadas: detenido; se completará en el próximo arranque.'
           : `[bgLibrary] Fichas y portadas al día (${Math.round((Date.now() - enrichStart) / 1000)} s).`);
@@ -620,6 +627,15 @@ function startBackgroundLibraryCheck(tg, { force = false } = {}) {
 
       if (!isViewingHome) {
         HOME_RENDERED_SNAPSHOT = null;
+        // Los títulos ya vienen procesados (overrides, uniones, colecciones e imágenes del perfil): solo
+        // falta el filtro de edad. Antes se descartaba este trabajo y la siguiente pestaña que se abría
+        // (p. ej. Deportes) lo repetía entero: ~2,8 s de pantalla congelada en el Fire TV.
+        const viewer = window.currentProfile;
+        if (viewer?.id) {
+          const visible = titles.filter(t => isTitleAllowedByProfileAge(t, viewer));
+          TITLES_CACHE = visible;
+          HOME_PROCESSED = { ref: visible, profileId: viewer.id };
+        }
         perfLog('[bgLibrary] El usuario está en otra vista; actualización preparada en segundo plano.');
         return TITLES_CACHE;
       }
@@ -1286,8 +1302,13 @@ async function showProfileSelector(tg, sync) {
           localStorage.setItem('tgvideo_last_profile_id', profile.id);
         }
         if (profile) {
-          if (window._configPromise) await window._configPromise.catch(() => {});
           showLoading('Sincronizando perfil…');
+          // Con la configuración ya guardada en el equipo no se espera a la copia de Telegram (en el Fire TV
+          // podía tardar varios segundos); si llega después, se aplica igualmente.
+          if (window._configPromise) {
+            const hasLocal = await Promise.race([globalConfigLocalReady, sleepMs(1500).then(() => false)]);
+            await Promise.race([window._configPromise.catch(() => {}), sleepMs(hasLocal ? 600 : 10000)]);
+          }
           await Promise.race([
             syncProfileOnly(sync, profile),
             new Promise(r => setTimeout(r, 1200))

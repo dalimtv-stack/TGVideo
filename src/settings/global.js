@@ -1,3 +1,4 @@
+// src/settings/global.js
 import { createKV } from '../core/kv.js';
 
 const kv = createKV();
@@ -58,8 +59,13 @@ export function isTvdbConfigured() {
 export function getCacheMaxMb() {
   return Number(config.cache?.maxMb) || 100;
 }
+let resolveLocalReady;
+/** Se resuelve (true/false) en cuanto se ha leído la configuración guardada en el equipo. */
+export const globalConfigLocalReady = new Promise((resolve) => { resolveLocalReady = resolve; });
+
 export async function loadGlobalConfig(sync) {
   const local = await kv.get(KEY).catch(() => null);
+  resolveLocalReady(!!local);
   if (local) {
     config = { ...config, ...local };
     if (config.telegram?.accountType && typeof localStorage !== 'undefined') {

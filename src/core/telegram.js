@@ -1,4 +1,3 @@
-// src/core/telegram.js
 // Suprimir alerts intrusivos de GramJS (ej. TypeNotFoundError / Missing MTProto Entity ID 0)
 if (typeof window !== 'undefined') {
   const origAlert = window.alert;
