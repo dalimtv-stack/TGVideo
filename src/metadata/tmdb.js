@@ -110,6 +110,64 @@ export function stripEmojiText(value = "") {
 }
 const countLetters = (value = "") => (String(value).match(/\p{L}/gu) || []).length;
 
+// Líneas de caption que solo contienen géneros ("💎 ACCIÓN", "Drama | Crimen", "Ciencia ficción, Aventura").
+// No son títulos: antes "ACCIÓN" se buscaba en TMDB y acababa identificado como la serie "Accion".
+const GENRE_WORDS = [
+  "accion", "action", "aventura", "aventuras", "adventure", "animacion", "animation", "anime", "comedia", "comedy",
+  "drama", "terror", "horror", "thriller", "suspense", "suspenso", "misterio", "mystery", "intriga", "romance",
+  "romantica", "romantico", "ciencia ficcion", "ciencia-ficcion", "sci-fi", "scifi", "science fiction", "fantasia",
+  "fantastico", "fantasy", "crimen", "crime", "policiaca", "policiaco", "policial", "belica", "belico", "guerra", "war",
+  "western", "oeste", "documental", "documentary", "musical", "musica", "music", "familia", "familiar", "family",
+  "infantil", "kids", "historia", "historica", "historico", "history", "biografia", "biografica", "biografico",
+  "biography", "biopic", "deporte", "deportes", "sport", "sports", "catastrofe", "cine negro", "noir", "artes marciales",
+  "erotica", "erotico", "adolescente", "juvenil", "superheroes", "zombies", "slasher", "gore", "sobrenatural",
+  "psicologico", "psicologica", "politico", "politica", "religioso", "cine", "pelicula", "peliculas", "serie", "series",
+];
+const GENRE_SET = new Set(GENRE_WORDS);
+const foldText = (value = "") => String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+export function isGenreOnlyLine(line = "") {
+  const parts = foldText(stripEmojiText(line))
+    .replace(/^(?:g[eé]neros?|genres?)\s*[:\-]\s*/i, "")
+    .split(/\s*(?:[|,/·•;+]|\s-\s|\sy\s|\s&\s|\sand\s)\s*/)
+    .map(x => x.replace(/[^a-z\- ]/g, "").replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  return parts.length > 0 && parts.every(x => GENRE_SET.has(x));
+}
+
+// Año suelto en una línea sin texto ("🍿 2.025 10⭐️", "📅 2025"): admite el punto de millares.
+function captionStandaloneYear(line = "") {
+  if (countLetters(stripEmojiText(line)) >= 2) return null;
+  const m = String(line).match(/(?:^|[^\d.,])((?:19|20)\d{2}|[12][.,]\d{3})(?![\d])/);
+  if (!m) return null;
+  const y = m[1].replace(/[.,]/g, "");
+  return /^(?:19\d{2}|20[0-3]\d)$/.test(y) ? y : null;
+}
+
+const MATCH_STOPWORDS = new Set(["the", "and", "los", "las", "del", "una", "uno", "con", "por", "para", "que", "of", "de", "la", "el", "en", "y", "a"]);
+const matchWords = (value = "") => foldText(value).replace(/½/g, " 1/2 ").split(/[^a-z0-9]+/).filter(w => w.length >= 3 && !MATCH_STOPWORDS.has(w));
+/**
+ * ¿Los metadatos (nombre/título TMDB) se parecen a alguno de los nombres que tiene el archivo?
+ * Sirve para descartar identificaciones absurdas (p. ej. "Jurassic World. El renacer" → serie "Accion").
+ */
+export function metadataMatchesNames(meta, names = []) {
+  if (!meta) return false;
+  const metaNames = [meta.name, meta.title, meta.original_name, meta.original_title, meta.originalTitle].filter(Boolean);
+  const cands = (names || []).filter(n => n && String(n).trim().length >= 2);
+  if (!metaNames.length || !cands.length) return true; // Sin datos para comparar: no se descarta
+  for (const mn of metaNames) {
+    const nm = normalize(mn);
+    const mw = new Set(matchWords(mn));
+    for (const c of cands) {
+      const nc = normalize(c);
+      if (!nm || !nc) continue;
+      if (nm === nc) return true;
+      if (nm.length >= 4 && nc.length >= 4 && (nm.includes(nc) || nc.includes(nm))) return true;
+      if (matchWords(c).some(w => mw.has(w))) return true;
+    }
+  }
+  return false;
+}
+
 export function extractTitlesFromCaption(caption = "") {
   const text = String(caption || "").replace(/\r/g, "");
   if (!text.trim()) return [];
@@ -120,11 +178,13 @@ export function extractTitlesFromCaption(caption = "") {
 
   const lines = cleanText.split("\n").map(l => stripEmojiText(l.replace(/[*_`~]+/g, "")).replace(/^[\s\p{Extended_Pictographic}🎬📽️🎞️▶️•·\-–—]+/u, "").trim()).filter(Boolean);
   const out = [];
+  const captionYear = lines.map(captionStandaloneYear).find(Boolean) || null;
   const push = (title, year) => {
     const t = String(title || "").replace(/[\s.:;,|\-–—]+$/, "").replace(/^[\s.:;,|\-–—]+/, "").replace(/\s+/g, " ").trim();
     if (t.length < 2 || t.length > 120) return;
     if (countLetters(t) < 2) return; // Sin letras reales (solo emojis/símbolos): no es un título
     if (promoPattern.test(t)) return; // Bloquear spam/promociones como nombres de películas
+    if (isGenreOnlyLine(t)) return; // "ACCIÓN", "Drama | Crimen": géneros, no títulos
     if (!out.some(o => o.title.toLowerCase() === t.toLowerCase() && o.year === (year || null))) out.push({ title: t, year: year || null });
   };
 
@@ -141,7 +201,7 @@ export function extractTitlesFromCaption(caption = "") {
   // 2. Líneas generales evitando publicidad
   for (const line of lines.slice(0, 4)) {
     if (/^(sinopsis|synopsis|argumento|resumen)\b/i.test(line)) break;
-    if (skipLine.test(line) || promoPattern.test(line)) continue;
+    if (skipLine.test(line) || promoPattern.test(line) || isGenreOnlyLine(line)) continue;
     // 1) "Título (1976) ..." o "Título [1976] ..."
     const m = line.match(/^(.+?)\s*[\(\[]\s*((?:19\d{2}|20[0-3]\d))\s*[\)\]]/);
     if (m) { push(m[1], m[2]); continue; }
@@ -155,6 +215,8 @@ export function extractTitlesFromCaption(caption = "") {
       push(parsed.title, parsed.year);
     }
   }
+  // Año en una línea aparte ("🍿 2.025 10⭐️"): se aplica a los títulos que no traían año
+  if (captionYear) for (const o of out) if (!o.year) o.year = captionYear;
   return out.slice(0, 4);
 }
 
@@ -548,34 +610,46 @@ export async function fetchTmdbFullDetails(type, id, signal) {
 }
 
 
-async function searchTmdbCandidates(type, query, year, signal) {
+// opts.strict: solo acepta coincidencias de nombre (sin "primer resultado con alguna palabra").
+// opts.diag: objeto donde se anota si TMDB falló (429, red…) para no confundir un error con "no existe".
+async function searchTmdbCandidates(type, query, year, signal, opts = {}) {
   if (!query || !query.trim()) return null;
   const q = query.trim();
   if (/^serie\s+desconocida/i.test(q) || /^(?:serie|desconocida|unknown|sin secci[oó]n|\(sin secci[oó]n\)|video|file|input|\d+)$/i.test(q)) {
     return null;
   }
+  if (isGenreOnlyLine(q)) return null; // Un género suelto ("Acción") nunca es un título válido
+  const strict = Boolean(opts.strict);
+  const diag = opts.diag || null;
+  const onError = (err) => {
+    if (err?.name === "AbortError") throw err;
+    if (diag && !diag.error) diag.error = err;
+    return null;
+  };
 
   const trySearch = async (searchQuery, searchYear) => {
     if (!searchQuery || !searchQuery.trim()) return null;
+    if (diag?.error) return null; // TMDB ya falló en esta búsqueda: no insistir con más variantes
     const cleanQ = searchQuery.trim();
     const params = { query: cleanQ };
     if (searchYear && type !== "collection") {
       params[type === "tv" ? "first_air_date_year" : "year"] = String(searchYear).trim();
     }
-    let res = await request(`/search/${type}`, params, signal).catch(() => null);
+    let res = await request(`/search/${type}`, params, signal).catch(onError);
+    if (diag?.error) return null;
     if ((!res?.results || res.results.length === 0) && cleanQ.includes('½')) {
-      res = await request(`/search/${type}`, { ...params, query: cleanQ.replace(/½/g, ' 1/2 ').replace(/\s+/g, ' ').trim() }, signal).catch(() => null);
+      res = await request(`/search/${type}`, { ...params, query: cleanQ.replace(/½/g, ' 1/2 ').replace(/\s+/g, ' ').trim() }, signal).catch(onError);
     }
     if ((!res?.results || res.results.length === 0) && cleanQ.includes('1/2')) {
-      res = await request(`/search/${type}`, { ...params, query: cleanQ.replace(/1\/2/g, '½').trim() }, signal).catch(() => null);
+      res = await request(`/search/${type}`, { ...params, query: cleanQ.replace(/1\/2/g, '½').trim() }, signal).catch(onError);
     }
     if ((!res?.results || res.results.length === 0) && searchYear && type !== "collection") {
-      res = await request(`/search/${type}`, { query: cleanQ }, signal).catch(() => null);
+      res = await request(`/search/${type}`, { query: cleanQ }, signal).catch(onError);
     }
     if (!res?.results || res.results.length === 0) {
       const unaccented = cleanQ.replace(/ñ/g, "n").replace(/Ñ/g, "N").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
       if (unaccented && unaccented.toLowerCase() !== cleanQ.toLowerCase()) {
-        res = await request(`/search/${type}`, { query: unaccented }, signal).catch(() => null);
+        res = await request(`/search/${type}`, { query: unaccented }, signal).catch(onError);
       }
     }
     if (!res?.results || res.results.length === 0) return null;
@@ -583,7 +657,7 @@ async function searchTmdbCandidates(type, query, year, signal) {
       || res.results.find(r => [r.name, r.title, r.original_name, r.original_title].some(n => n && (normalize(n).includes(normalize(cleanQ)) || normalize(cleanQ).includes(normalize(n)))));
     if (match) return match.id || null;
 
-    if (cleanQ.length >= 3 && !/^(?:serie|video|file|\d+)$/i.test(cleanQ)) {
+    if (!strict && cleanQ.length >= 3 && !/^(?:serie|video|file|\d+)$/i.test(cleanQ)) {
       const words = cleanQ.toLowerCase().split(/\s+/).filter(w => w.length >= 3);
       const first = res.results[0];
       const firstNames = [first.name, first.title, first.original_name, first.original_title].filter(Boolean).map(s => s.toLowerCase());
@@ -654,7 +728,7 @@ async function searchTmdbCandidates(type, query, year, signal) {
 // Búsquedas por caption fallidas en esta sesión (evita repetirlas en cada recarga de pestaña)
 const CAPTION_MISS = new Set();
 
-async function searchByCaptions(type, title, alreadyTried, signal) {
+async function searchByCaptions(type, title, alreadyTried, signal, opts = {}) {
   const captions = [...new Set((title.archivos || []).map(f => f.rawCaption || f.caption).filter(c => c && c.trim()))].slice(0, 5);
   if (!captions.length) return null;
   for (const caption of captions) {
@@ -664,7 +738,9 @@ async function searchByCaptions(type, title, alreadyTried, signal) {
       if (CAPTION_MISS.has(key)) continue;
       if (cand.title.toLowerCase() === String(alreadyTried || "").toLowerCase() && !cand.year) continue;
       console.log(`[tmdb] Probando identificación por caption para "${title.nombre}": "${cand.title}"${cand.year ? ` (${cand.year})` : ""}`);
-      const id = await searchTmdbCandidates(type, cand.title, cand.year, signal).catch(() => null);
+      const errBefore = opts.diag?.error;
+      const id = await searchTmdbCandidates(type, cand.title, cand.year, signal, opts).catch((err) => { if (err?.name === "AbortError") throw err; return null; });
+      if (opts.diag?.error && !errBefore) return null; // TMDB falló: no marcar como "sin resultado"
       if (id) {
         console.log(`[tmdb] ¡Identificado con éxito por caption!: "${title.nombre}" → "${cand.title}"${cand.year ? ` (${cand.year})` : ""} = ${id}`);
         return id;
@@ -843,6 +919,17 @@ async function enrichSaga(title, { signal } = {}) {
   return metadata;
 }
 
+// Nombres con los que se puede comparar una identificación: búsqueda, nombre de la ficha y títulos del caption.
+function titleNameCandidates(title, query) {
+  const names = [query, title?.nombre];
+  for (const f of (title?.archivos || []).slice(0, 5)) {
+    const fileTitle = extractTitleAndYear(f.captionFileName || f.fileName || f.label || "").title;
+    if (fileTitle && !/^(?:video|file|document|input|stream)?[_\s]?\d+$/i.test(fileTitle)) names.push(fileTitle);
+    for (const c of extractTitlesFromCaption(f.rawCaption || f.caption || "")) names.push(c.title);
+  }
+  return [...new Set(names.filter(Boolean))];
+}
+
 export async function enrichTitle(title, { signal } = {}) {
   if (!["pelicula", "serie"].includes(title?.tipo)) return null;
   if (title.isUnknownSeries || /^serie\s+desconocida/i.test(title.nombre || '') || /^(?:serie|desconocida|unknown|sin secci[oó]n|\(sin secci[oó]n\)|\d+)$/i.test((title.nombre || '').trim())) {
@@ -955,7 +1042,14 @@ export async function enrichTitle(title, { signal } = {}) {
   // Priorizar siempre el año explícito entre paréntesis extraído inicialmente en yearHint
   const year = title.yearHint || parsed.year;
   const cacheKey = `tmdb_v2:${type}:${directId || `${query.toLowerCase()}:${year || ""}`}`;
-  const cached = await kv.get(cacheKey).catch(() => null);
+  let cached = await kv.get(cacheKey).catch(() => null);
+  // Identificación cruzada absurda guardada en caché (película → serie sin parecido de nombre, p. ej.
+  // "Jurassic World. El renacer" → serie "Accion"): se descarta y se vuelve a buscar.
+  if (cached && !directId && cached.type && cached.type !== type && !metadataMatchesNames(cached, titleNameCandidates(title, query))) {
+    console.warn(`[tmdb] Descartada identificación en caché sin relación: "${title.nombre}" → "${cached.name || cached.title}" (${cached.type} ${cached.id})`);
+    kv.del?.(cacheKey)?.catch?.(() => {});
+    cached = null;
+  }
   if (cached && (cached.poster || cached.tmdbEnriched)) {
     if (cached.id && !cached.poster && getTmdbKey()) {
       try {
@@ -1021,18 +1115,29 @@ export async function enrichTitle(title, { signal } = {}) {
   }
   if (!getTmdbKey()) return null;
   let id = directId;
+  const diag = {};
+  const tmdbFailed = () => {
+    if (!diag.error) return false;
+    console.warn(`[tmdb] Búsqueda interrumpida para "${title.nombre}" (${diag.error?.message || diag.error}). Se reintentará más tarde sin usar respaldos.`);
+    return true;
+  };
   if (!id) {
-    id = await searchTmdbCandidates(type, query, year, signal);
+    id = await searchTmdbCandidates(type, query, year, signal, { diag });
+    if (!id && tmdbFailed()) return null;
   }
   if (!id) {
     // Respaldo: probar con el caption de los mensajes (p. ej. "Taxi Driver (1976) Drama | Crimen…")
-    id = await searchByCaptions(type, title, query, signal);
+    id = await searchByCaptions(type, title, query, signal, { diag });
+    if (!id && tmdbFailed()) return null;
   }
   if (!id) {
-    // Búsqueda cruzada (serie <-> película) por si el tipo fue categorizado al revés
+    // Búsqueda cruzada (serie <-> película) por si el tipo fue categorizado al revés.
+    // Solo se acepta si el nombre coincide de verdad (modo estricto): evita que una película acabe
+    // agrupada dentro de una serie cualquiera.
     const altType = type === "tv" ? "movie" : "tv";
-    id = await searchTmdbCandidates(altType, query, year, signal);
-    if (!id) id = await searchByCaptions(altType, title, query, signal);
+    id = await searchTmdbCandidates(altType, query, year, signal, { diag, strict: true });
+    if (!id && !tmdbFailed()) id = await searchByCaptions(altType, title, query, signal, { diag, strict: true });
+    if (!id && tmdbFailed()) return null;
     if (id) {
       type = altType;
       title.tipo = altType === "tv" ? "serie" : "pelicula";
