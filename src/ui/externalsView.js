@@ -11,6 +11,11 @@ import {
   getExternalsState, clearExternalsState, forgetExternalChannel, externalRowKey,
   trackExternalListScroll, restoreExternalListScroll, hasSavedListScroll,
 } from './externalsState.js';
+import { installIdentificationLogCapture, buildIdentificationDiagnostics, showIdentificationDiagnosticsModal } from './externalDiagnostics.js';
+import pkg from '../../package.json';
+
+// Guardar avisos [tmdb]/[externos] para poder exportarlos en el diagnóstico de identificación
+installIdentificationLogCapture();
 
 const kv = createKV();
 const EXT_KEY = 'external_sources_v1';
@@ -461,6 +466,9 @@ export function renderExternalsView({
           <div class="banner-menu-item" id="banner-action-full-update" style="display: flex; align-items: center; gap: 0.55rem; padding: 0.5rem 0.95rem; cursor: pointer; color: #cbd5e1;">
             <span>🔄</span><span>Actualización completa</span>
           </div>
+          <div class="banner-menu-item" id="banner-action-diagnostics" style="display: flex; align-items: center; gap: 0.55rem; padding: 0.5rem 0.95rem; cursor: pointer; color: #fbbf24;">
+            <span>🩺</span><span>Exportar diagnóstico de identificación</span>
+          </div>
           <div class="banner-menu-item" id="banner-action-remove-channel" style="display: flex; align-items: center; gap: 0.55rem; padding: 0.5rem 0.95rem; cursor: pointer; color: #ef4444; border-top: 1px solid rgba(255,255,255,0.08); margin-top: 0.25rem;">
             <span>🗑️</span><span>Quitar de la biblioteca</span>
           </div>
@@ -557,6 +565,42 @@ export function renderExternalsView({
         await scanSingleExternalChannel({ tg, sync, channelRecord: ch, isFull: true, kv });
         clearExternalChannelCache(extId);
         showHome?.(tg, sync, profile, { fast: true, selectedSection: 'externos' });
+      });
+
+      menu.querySelector('#banner-action-diagnostics')?.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        removeBannerMenu();
+        try {
+          const shownTitles = await loadChannelTitles();
+          const rawExtId = String(extId).replace(/^ext-/, '');
+          const [f1, f2, f3, lib] = await Promise.all([
+            kv.get(`ext_files_${extId}`).catch(() => null),
+            kv.get(`ext_files_${rawExtId}`).catch(() => null),
+            kv.get(`ext_files_ext-${rawExtId}`).catch(() => null),
+            kv.get(LIB_KEY).catch(() => null),
+          ]);
+          let files = [f1, f2, f3].find(x => Array.isArray(x) && x.length > 0)
+            || lib?.cache?.[extId] || lib?.cache?.[rawExtId] || lib?.cache?.[`ext-${rawExtId}`] || [];
+          if ((!files || files.length === 0) && Array.isArray(shownTitles)) files = shownTitles.flatMap(t => t.archivos || []);
+          const metadataMap = lib?.metadataMap || {};
+          // Copia profunda: reconstruir sin tocar los objetos que la app está mostrando
+          const filesCopy = JSON.parse(JSON.stringify(files || []));
+          let builtTitles = [];
+          try { builtTitles = buildTitlesForExternalChannel(ch, filesCopy, metadataMap); }
+          catch (buildErr) { console.warn('[externos] Diagnóstico: error reconstruyendo títulos', buildErr); }
+          const diag = buildIdentificationDiagnostics({
+            channel: ch,
+            files: filesCopy,
+            builtTitles,
+            shownTitles: Array.isArray(shownTitles) ? shownTitles : [],
+            metadataMap,
+            appVersion: pkg?.version || null,
+          });
+          showIdentificationDiagnosticsModal(diag);
+        } catch (diagErr) {
+          console.warn('[externos] Error generando diagnóstico', diagErr);
+          alert('No se pudo generar el diagnóstico: ' + (diagErr.message || String(diagErr)));
+        }
       });
 
       menu.querySelector('#banner-action-remove-channel')?.addEventListener('click', async (ev) => {
