@@ -326,28 +326,124 @@
 .tv-sheet .skin-settings-col { display: flex; flex-direction: column; gap: 1.4rem; }
 .tv-sheet .news-settings { display: flex; flex-direction: column; gap: 1.4rem; }
 
-/* Foco y ratón (skin predeterminada): fila blanca como en el panel */
-.tv-sheet .settings-radio-label:hover,
-.tv-sheet .settings-checkbox-label:hover,
-.tv-sheet .settings-section .btn-ghost:hover,
-.tv-sheet .news-section .btn-ghost:hover { background: rgba(255, 255, 255, 0.07) !important; }
-.tv-sheet .settings-radio-label:focus-visible,
-.tv-sheet .settings-checkbox-label:focus-visible,
-.tv-sheet .settings-radio-label.dpad-focused,
-.tv-sheet .settings-checkbox-label.dpad-focused,
-.tv-sheet .settings-section .btn-ghost:focus-visible,
-.tv-sheet .news-section .btn-ghost:focus-visible,
-.tv-sheet .settings-section .btn-ghost.dpad-focused {
+/* Foco (skin predeterminada): fila blanca con TODO su contenido en oscuro.
+   Antes solo se oscurecía el texto con :focus-visible; con .dpad-focused (mando) o :focus (APK)
+   el título, la descripción, el interruptor y la flecha seguían en blanco sobre fondo blanco. */
+html:not(.skin-androidtv) .tv-sheet .settings-radio-label:hover,
+html:not(.skin-androidtv) .tv-sheet .settings-checkbox-label:hover,
+html:not(.skin-androidtv) .tv-sheet .news-option:hover,
+html:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost:hover,
+html:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost:hover { background: rgba(255, 255, 255, 0.07) !important; }
+html:not(.skin-androidtv) .tv-sheet .settings-radio-label:focus-visible,
+html:not(.skin-androidtv) .tv-sheet .settings-radio-label.dpad-focused,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-radio-label:focus,
+html:not(.skin-androidtv) .tv-sheet .settings-checkbox-label:focus-visible,
+html:not(.skin-androidtv) .tv-sheet .settings-checkbox-label.dpad-focused,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-checkbox-label:focus,
+html:not(.skin-androidtv) .tv-sheet .news-option:focus-visible,
+html:not(.skin-androidtv) .tv-sheet .news-option.dpad-focused,
+html.is-tv:not(.skin-androidtv) .tv-sheet .news-option:focus,
+html:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost:focus-visible,
+html:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost.dpad-focused,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost:focus,
+html:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost:focus-visible,
+html:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost.dpad-focused,
+html.is-tv:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost:focus {
   background: rgba(255, 255, 255, 0.94) !important;
   color: #0b0b10 !important;
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4) !important;
 }
-.tv-sheet .settings-radio-label:focus-visible strong,
-.tv-sheet .settings-checkbox-label:focus-visible strong { color: #0b0b10 !important; }
-.tv-sheet .settings-radio-label:focus-visible small,
-.tv-sheet .settings-checkbox-label:focus-visible small { color: rgba(11, 11, 16, 0.62) !important; }
-.tv-sheet .settings-radio-label:focus-visible::after,
-.tv-sheet .settings-radio-label:focus::after { color: #6d28d9; }
+html:not(.skin-androidtv) .tv-sheet .settings-radio-label:focus-visible strong,
+html:not(.skin-androidtv) .tv-sheet .settings-radio-label.dpad-focused strong,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-radio-label:focus strong,
+html:not(.skin-androidtv) .tv-sheet .settings-checkbox-label:focus-visible strong,
+html:not(.skin-androidtv) .tv-sheet .settings-checkbox-label.dpad-focused strong,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-checkbox-label:focus strong,
+html:not(.skin-androidtv) .tv-sheet .news-option:focus-visible strong,
+html:not(.skin-androidtv) .tv-sheet .news-option.dpad-focused strong,
+html.is-tv:not(.skin-androidtv) .tv-sheet .news-option:focus strong,
+html:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost:focus-visible strong,
+html:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost.dpad-focused strong,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost:focus strong,
+html:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost:focus-visible strong,
+html:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost.dpad-focused strong,
+html.is-tv:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost:focus strong,
+html:not(.skin-androidtv) .tv-sheet .settings-radio-label:focus-visible span,
+html:not(.skin-androidtv) .tv-sheet .settings-radio-label.dpad-focused span,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-radio-label:focus span,
+html:not(.skin-androidtv) .tv-sheet .settings-checkbox-label:focus-visible span,
+html:not(.skin-androidtv) .tv-sheet .settings-checkbox-label.dpad-focused span,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-checkbox-label:focus span,
+html:not(.skin-androidtv) .tv-sheet .news-option:focus-visible span,
+html:not(.skin-androidtv) .tv-sheet .news-option.dpad-focused span,
+html.is-tv:not(.skin-androidtv) .tv-sheet .news-option:focus span,
+html:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost:focus-visible span,
+html:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost.dpad-focused span,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost:focus span,
+html:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost:focus-visible span,
+html:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost.dpad-focused span,
+html.is-tv:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost:focus span,
+html:not(.skin-androidtv) .tv-sheet .settings-radio-label:focus-visible > div,
+html:not(.skin-androidtv) .tv-sheet .settings-radio-label.dpad-focused > div,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-radio-label:focus > div,
+html:not(.skin-androidtv) .tv-sheet .settings-checkbox-label:focus-visible > div,
+html:not(.skin-androidtv) .tv-sheet .settings-checkbox-label.dpad-focused > div,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-checkbox-label:focus > div,
+html:not(.skin-androidtv) .tv-sheet .news-option:focus-visible > div,
+html:not(.skin-androidtv) .tv-sheet .news-option.dpad-focused > div,
+html.is-tv:not(.skin-androidtv) .tv-sheet .news-option:focus > div,
+html:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost:focus-visible > div,
+html:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost.dpad-focused > div,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost:focus > div,
+html:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost:focus-visible > div,
+html:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost.dpad-focused > div,
+html.is-tv:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost:focus > div {
+  color: #0b0b10 !important;
+}
+html:not(.skin-androidtv) .tv-sheet .settings-radio-label:focus-visible small,
+html:not(.skin-androidtv) .tv-sheet .settings-radio-label.dpad-focused small,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-radio-label:focus small,
+html:not(.skin-androidtv) .tv-sheet .settings-checkbox-label:focus-visible small,
+html:not(.skin-androidtv) .tv-sheet .settings-checkbox-label.dpad-focused small,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-checkbox-label:focus small,
+html:not(.skin-androidtv) .tv-sheet .news-option:focus-visible small,
+html:not(.skin-androidtv) .tv-sheet .news-option.dpad-focused small,
+html.is-tv:not(.skin-androidtv) .tv-sheet .news-option:focus small,
+html:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost:focus-visible small,
+html:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost.dpad-focused small,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost:focus small,
+html:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost:focus-visible small,
+html:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost.dpad-focused small,
+html.is-tv:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost:focus small {
+  color: rgba(11, 11, 16, 0.62) !important;
+}
+html:not(.skin-androidtv) .tv-sheet .settings-radio-label:focus-visible::after,
+html:not(.skin-androidtv) .tv-sheet .settings-radio-label.dpad-focused::after,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-radio-label:focus::after,
+html:not(.skin-androidtv) .tv-sheet .settings-checkbox-label:focus-visible::after,
+html:not(.skin-androidtv) .tv-sheet .settings-checkbox-label.dpad-focused::after,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-checkbox-label:focus::after,
+html:not(.skin-androidtv) .tv-sheet .news-option:focus-visible::after,
+html:not(.skin-androidtv) .tv-sheet .news-option.dpad-focused::after,
+html.is-tv:not(.skin-androidtv) .tv-sheet .news-option:focus::after,
+html:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost:focus-visible::after,
+html:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost.dpad-focused::after,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-section .btn-ghost:focus::after,
+html:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost:focus-visible::after,
+html:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost.dpad-focused::after,
+html.is-tv:not(.skin-androidtv) .tv-sheet .news-section .btn-ghost:focus::after {
+  color: rgba(11, 11, 16, 0.45) !important;
+}
+html:not(.skin-androidtv) .tv-sheet .settings-radio-label:focus-visible::after,
+html:not(.skin-androidtv) .tv-sheet .settings-radio-label.dpad-focused::after,
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-radio-label:focus::after {
+  color: #6d28d9 !important;
+}
+html:not(.skin-androidtv) .tv-sheet .settings-checkbox-label:focus-visible input[type="checkbox"]:not(:checked),
+html:not(.skin-androidtv) .tv-sheet .settings-checkbox-label.dpad-focused input[type="checkbox"]:not(:checked),
+html.is-tv:not(.skin-androidtv) .tv-sheet .settings-checkbox-label:focus input[type="checkbox"]:not(:checked) {
+  background: rgba(11, 11, 16, 0.22) !important;
+}
 
 /* Estado y botones finales: siempre visibles abajo */
 .tv-sheet .settings-status { margin: 0 !important; padding: 0 0.4rem; color: rgba(255, 255, 255, 0.75); font-size: 0.88rem; }
@@ -456,8 +552,11 @@ html:not(.skin-androidtv) .tvp-sec-chev { opacity: 0; font-size: 1.3em; line-hei
 html:not(.skin-androidtv) .tvp-sec:hover { background: rgba(255, 255, 255, 0.06); color: #fff; }
 html:not(.skin-androidtv) .tvp-sec.is-active { background: rgba(255, 255, 255, 0.1); color: #fff; }
 html:not(.skin-androidtv) .tvp-sec.is-active .tvp-sec-chev { opacity: 0.5; }
-html:not(.skin-androidtv) .tvp-sec:focus-visible,
-html:not(.skin-androidtv) .tvp-sec.dpad-focused { background: rgba(255, 255, 255, 0.94); color: #0b0b10; }
+/* Foco con .tvp-shell delante: así gana a «.is-active», también al de móvil (fondo transparente),
+   que antes dejaba la letra oscura sobre negro = hueco negro al volver de una sección. */
+html:not(.skin-androidtv) .tvp-shell .tvp-sec:focus-visible,
+html:not(.skin-androidtv) .tvp-shell .tvp-sec.dpad-focused,
+html.is-tv:not(.skin-androidtv) .tvp-shell .tvp-sec:focus { background: rgba(255, 255, 255, 0.94); color: #0b0b10; }
 html:not(.skin-androidtv) .tvp-sec.has-dot::after {
   content: '';
   position: absolute;
@@ -534,14 +633,46 @@ html:not(.skin-androidtv) .tvp-row-value { color: rgba(255, 255, 255, 0.55); fon
 html:not(.skin-androidtv) .tvp-chev { color: rgba(255, 255, 255, 0.35); font-size: 1.5em; line-height: 1; }
 html:not(.skin-androidtv) .tvp-row.is-accent .tvp-row-main strong { color: #c4b5fd; }
 html:not(.skin-androidtv) .tvp-row:hover { background: rgba(255, 255, 255, 0.06); }
-html:not(.skin-androidtv) .tvp-row:focus-visible,
-html:not(.skin-androidtv) .tvp-row.dpad-focused { background: rgba(255, 255, 255, 0.94); color: #0b0b10; }
-html:not(.skin-androidtv) .tvp-row:focus-visible .tvp-row-main small,
-html:not(.skin-androidtv) .tvp-row:focus-visible .tvp-row-value,
-html:not(.skin-androidtv) .tvp-row:focus-visible .tvp-chev { color: rgba(11, 11, 16, 0.6); }
-/* Mando en la skin predeterminada (Android TV / APK): el foco se marca siempre */
-html.is-tv:not(.skin-androidtv) .tvp-sec:focus,
-html.is-tv:not(.skin-androidtv) .tvp-row:focus { background: rgba(255, 255, 255, 0.94); color: #0b0b10; }
+/* Foco de las filas: fondo blanco y todo el contenido en oscuro (con mando y con teclado) */
+html:not(.skin-androidtv) .tvp-shell .tvp-row:focus-visible,
+html:not(.skin-androidtv) .tvp-shell .tvp-row.dpad-focused,
+html.is-tv:not(.skin-androidtv) .tvp-shell .tvp-row:focus {
+  background: rgba(255, 255, 255, 0.94);
+  color: #0b0b10;
+}
+html:not(.skin-androidtv) .tvp-shell .tvp-row:focus-visible .tvp-row-main strong,
+html:not(.skin-androidtv) .tvp-shell .tvp-row.dpad-focused .tvp-row-main strong,
+html.is-tv:not(.skin-androidtv) .tvp-shell .tvp-row:focus .tvp-row-main strong {
+  color: #0b0b10;
+}
+html:not(.skin-androidtv) .tvp-shell .tvp-row:focus-visible .tvp-row-main small,
+html:not(.skin-androidtv) .tvp-shell .tvp-row.dpad-focused .tvp-row-main small,
+html.is-tv:not(.skin-androidtv) .tvp-shell .tvp-row:focus .tvp-row-main small,
+html:not(.skin-androidtv) .tvp-shell .tvp-row:focus-visible .tvp-row-value,
+html:not(.skin-androidtv) .tvp-shell .tvp-row.dpad-focused .tvp-row-value,
+html.is-tv:not(.skin-androidtv) .tvp-shell .tvp-row:focus .tvp-row-value,
+html:not(.skin-androidtv) .tvp-shell .tvp-row:focus-visible .tvp-chev,
+html:not(.skin-androidtv) .tvp-shell .tvp-row.dpad-focused .tvp-chev,
+html.is-tv:not(.skin-androidtv) .tvp-shell .tvp-row:focus .tvp-chev {
+  color: rgba(11, 11, 16, 0.6);
+}
+html:not(.skin-androidtv) .tvp-shell .tvp-row:focus-visible.is-accent .tvp-row-main strong,
+html:not(.skin-androidtv) .tvp-shell .tvp-row.dpad-focused.is-accent .tvp-row-main strong,
+html.is-tv:not(.skin-androidtv) .tvp-shell .tvp-row:focus.is-accent .tvp-row-main strong {
+  color: #5b21b6;
+}
+
+/* Táctil (iPhone, iPad sin teclado): al volver de una sección el foco vuelve al botón por código y
+   Safari lo marca como :focus-visible. Ahí no hace falta la fila blanca: se ve como seleccionada. */
+@media (hover: none) and (pointer: coarse) {
+  html:not(.skin-androidtv):not(.is-tv) .tvp-shell .tvp-sec:focus-visible,
+  html:not(.skin-androidtv):not(.is-tv) .tvp-shell .tvp-row:focus-visible { background: rgba(255, 255, 255, 0.1); color: #fff; }
+  html:not(.skin-androidtv):not(.is-tv) .tvp-shell .tvp-row:focus-visible .tvp-row-main strong { color: #fff; }
+  html:not(.skin-androidtv):not(.is-tv) .tvp-shell .tvp-row:focus-visible .tvp-row-main small,
+  html:not(.skin-androidtv):not(.is-tv) .tvp-shell .tvp-row:focus-visible .tvp-row-value { color: rgba(255, 255, 255, 0.55); }
+  html:not(.skin-androidtv):not(.is-tv) .tvp-shell .tvp-row:focus-visible .tvp-chev { color: rgba(255, 255, 255, 0.35); }
+  html:not(.skin-androidtv):not(.is-tv) .tvp-shell .tvp-row.is-accent:focus-visible .tvp-row-main strong { color: #c4b5fd; }
+}
 
 /* Formularios abiertos desde el panel en la skin predeterminada: diálogo con el mismo aspecto */
 html:not(.skin-androidtv) .settings-overlay.tv-sheet { background: rgba(0, 0, 0, 0.5); }
