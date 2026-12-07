@@ -1,7 +1,5 @@
 // src/ui/settings.js
-import { isAndroidTV, isAndroidApp, applyDevicePixelZoom } from '../core/platform.js';
-import { startAppUpdate } from '../core/updater.js';
-import { checkForUpdate, CURRENT_VERSION } from '../core/updateCheck.js';
+import { isAndroidTV, applyDevicePixelZoom } from '../core/platform.js';
 import { isDevLogEnabled, setDevLogEnabled, startDevLogging, stopDevLogging, uploadDevLog } from '../utils/devLogger.js';
 import { getGlobalConfig, getTmdbKey, getFanartKey, getTvdbKey, getTvdbPin, getCacheMaxMb, saveGlobalConfig } from '../settings/global.js';
 import { validateTvdbKey, clearTvdbCache } from '../metadata/tvdb.js';
@@ -249,7 +247,8 @@ export function modal(title, body, subtitle = '', onClose = null) {
   const previousFocus = document.activeElement;
   const overlay = document.createElement('div');
   overlay.className = 'settings-overlay';
-  // Abierto desde el panel de perfil de la skin Android TV: se muestra como hoja lateral
+  // Abierto desde el panel "Perfil y ajustes": usa el estilo del panel
+  // (hoja lateral en la skin Android TV, diálogo con el mismo aspecto en la predeterminada)
   if (document.querySelector('.settings-overlay.tvp')) overlay.classList.add('tv-sheet');
   const subtitleHtml = subtitle ? `<div class="modal-subtitle" style="font-size:0.85rem;color:#aaa;margin-top:0.35rem;font-weight:normal;word-break:break-word;">${subtitle}</div>` : '';
   overlay.innerHTML = `<section class="settings-dialog" role="dialog" aria-modal="true" aria-label="${esc(title)}"><header style="align-items:flex-start;"><div><h2 style="font-size:1.15rem;word-break:break-all;line-height:1.35;">${esc(title)}</h2>${subtitleHtml}</div><button class="btn-icon" data-focusable aria-label="Cerrar">×</button></header>${body}</section>`;
@@ -414,8 +413,21 @@ export function modal(title, body, subtitle = '', onClose = null) {
     }
   });
 
-  const initialFocus = overlay.querySelector('input[data-focusable], button[data-focusable]') || overlay.querySelector('button');
+  // Desde el panel: el foco empieza en el contenido (opción marcada o primer control), no en la X
+  const sheetFocus = () => overlay.classList.contains('tv-sheet')
+    ? ([...overlay.querySelectorAll('.settings-radio-label.is-checked, .settings-radio-label[aria-checked="true"]')].find(isFocusableShown) ||
+       [...overlay.querySelectorAll('.settings-dialog > :not(header) [data-focusable]')].find(isFocusableShown))
+    : null;
+  const initialFocus = sheetFocus() || overlay.querySelector('input[data-focusable], button[data-focusable]') || overlay.querySelector('button');
   initialFocus?.focus({ preventScroll: true });
+  // Quien abre el modal puede ocultar bloques justo después (filterSections): se recoloca el foco
+  if (overlay.classList.contains('tv-sheet')) {
+    setTimeout(() => {
+      const cur = document.activeElement;
+      if (overlay.contains(cur) && isFocusableShown(cur)) return;
+      sheetFocus()?.focus({ preventScroll: true });
+    }, 0);
+  }
   return { overlay, close };
 }
 
@@ -429,142 +441,9 @@ function filterSections(overlay, only) {
 }
 
 export async function showProfileMenu({ profile, sync, onSwitch, onChanged, onGlobalChanged, onOpenAdmin, libraryTitles = [] }) {
-  // Skin Android TV: panel lateral a pantalla completa con la estructura reorganizada
-  if (typeof document !== 'undefined' && document.documentElement.classList.contains('skin-androidtv')) {
-    const { showTvProfilePanel } = await import('../skins/androidtv/tvProfilePanel.js');
-    return showTvProfilePanel({ profile, sync, onSwitch, onChanged, onGlobalChanged, onOpenAdmin, libraryTitles });
-  }
-  const isApk = isAndroidApp();
-  let updateInfo = null;
-
-  if (isApk) {
-    updateInfo = await checkForUpdate().catch(() => null);
-  }
-
-  // En la versión web no se muestra nada de actualización.
-  // Solo en la APK: si hay actualización detectada se muestra el botón de descargar,
-  // y si no hay ninguna detectada, el botón de "Buscar actualización, versión actual".
-  let updateBtnHtml = '';
-  if (isApk) {
-    if (updateInfo?.hasUpdate) {
-      updateBtnHtml = `
-        <button class="btn-ghost btn-update-release" data-focusable data-action="update" style="display:flex;align-items:center;gap:0.75rem;">
-          <span style="font-size:1.2rem;line-height:1;">⚡</span>
-          <span style="display:flex;flex-direction:column;align-items:flex-start;text-align:left;">
-            <strong style="color:#fff;font-size:0.92rem;">Descargar y actualizar (${esc(updateInfo.latestVersion)})</strong>
-            <small style="color:#fca5a5;font-size:0.75rem;">Nueva versión oficial en GitHub</small>
-          </span>
-        </button>
-      `;
-    } else {
-      updateBtnHtml = `
-        <button class="btn-ghost btn-check-update" data-focusable data-action="check-update" style="display:flex;align-items:center;gap:0.75rem;">
-          <span class="update-icon" style="font-size:1.2rem;line-height:1;">🔄</span>
-          <span class="update-text" style="display:flex;flex-direction:column;align-items:flex-start;text-align:left;">
-            <strong style="color:#fff;font-size:0.90rem;">Buscar actualización, versión actual ${esc(CURRENT_VERSION)}</strong>
-            <small style="color:rgba(255,255,255,0.7);font-size:0.75rem;">Comprobar nuevas versiones en GitHub</small>
-          </span>
-        </button>
-      `;
-    }
-  }
-
-  const { overlay, close } = modal(profile.name, `
-    <nav class="profile-menu">
-      <button class="btn-ghost" data-focusable data-action="switch">Cambiar de perfil</button>
-      <button class="btn-ghost" data-focusable data-action="profile">Ajustes de perfil</button>
-      <button class="btn-ghost" data-focusable data-action="account">Ajustes de cuenta</button>
-      <button class="btn-ghost" data-focusable data-action="device">Ajustes de dispositivo</button>
-      <button class="btn-ghost" data-focusable data-action="global">Ajustes globales</button>
-      <button class="btn-ghost" data-focusable data-action="admin">Administrador</button>
-      <button class="btn-ghost" data-focusable data-action="developer">Desarrollador</button>
-      ${updateBtnHtml}
-    </nav>
-  `);
-  overlay.querySelector('[data-action="switch"]').onclick = () => { close(); onSwitch(); };
-  overlay.querySelector('[data-action="profile"]').onclick = () => { close(); profileSettings(profile, sync, onChanged); };
-  overlay.querySelector('[data-action="account"]').onclick = () => { close(); accountSettings(sync, onGlobalChanged); };
-  overlay.querySelector('[data-action="device"]').onclick = () => { close(); deviceSettings(profile, sync, onChanged); };
-  overlay.querySelector('[data-action="global"]').onclick = () => { close(); globalSettings(sync, onGlobalChanged, libraryTitles); };
-  overlay.querySelector('[data-action="admin"]').onclick = () => { close(); onOpenAdmin?.(); };
-  overlay.querySelector('[data-action="developer"]').onclick = () => { close(); developerSettings(profile, sync); };
-
-  const updateBtn = overlay.querySelector('[data-action="update"]');
-  if (updateBtn && updateInfo) {
-    updateBtn.onclick = () => {
-      close();
-      startAppUpdate(updateInfo);
-    };
-  }
-
-  const checkUpdateBtn = overlay.querySelector('[data-action="check-update"]');
-  if (checkUpdateBtn) {
-    checkUpdateBtn.onclick = async () => {
-      const textContainer = checkUpdateBtn.querySelector('.update-text');
-      const iconEl = checkUpdateBtn.querySelector('.update-icon');
-      if (textContainer) {
-        textContainer.innerHTML = `
-          <strong style="color:#fff;font-size:0.90rem;">Buscando actualización…</strong>
-          <small style="color:rgba(255,255,255,0.7);font-size:0.75rem;">Consultando GitHub…</small>
-        `;
-      }
-      if (iconEl) iconEl.textContent = '⏳';
-      checkUpdateBtn.style.pointerEvents = 'none';
-
-      try {
-        const freshInfo = await checkForUpdate(true);
-        if (freshInfo?.hasUpdate) {
-          const dot = document.getElementById('profile-update-dot');
-          if (dot) dot.style.display = 'block';
-
-          checkUpdateBtn.className = 'btn-ghost btn-update-release';
-          checkUpdateBtn.setAttribute('data-action', 'update');
-          checkUpdateBtn.style.pointerEvents = 'auto';
-          checkUpdateBtn.innerHTML = `
-            <span style="font-size:1.2rem;line-height:1;">⚡</span>
-            <span style="display:flex;flex-direction:column;align-items:flex-start;text-align:left;">
-              <strong style="color:#fff;font-size:0.92rem;">Descargar y actualizar (${esc(freshInfo.latestVersion)})</strong>
-              <small style="color:#fca5a5;font-size:0.75rem;">Nueva versión oficial en GitHub</small>
-            </span>
-          `;
-          checkUpdateBtn.onclick = () => {
-            close();
-            startAppUpdate(freshInfo);
-          };
-          checkUpdateBtn.focus();
-        } else {
-          checkUpdateBtn.style.pointerEvents = 'auto';
-          if (iconEl) iconEl.textContent = '✓';
-          if (textContainer) {
-            textContainer.innerHTML = `
-              <strong style="color:#4ade80;font-size:0.90rem;">Versión actual ${esc(CURRENT_VERSION)} al día</strong>
-              <small style="color:rgba(255,255,255,0.7);font-size:0.75rem;">No hay nuevas actualizaciones</small>
-            `;
-          }
-          setTimeout(() => {
-            if (document.body.contains(checkUpdateBtn)) {
-              if (iconEl) iconEl.textContent = '🔄';
-              if (textContainer) {
-                textContainer.innerHTML = `
-                  <strong style="color:#fff;font-size:0.90rem;">Buscar actualización, versión actual ${esc(CURRENT_VERSION)}</strong>
-                  <small style="color:rgba(255,255,255,0.7);font-size:0.75rem;">Comprobar nuevas versiones en GitHub</small>
-                `;
-              }
-            }
-          }, 3500);
-        }
-      } catch (err) {
-        checkUpdateBtn.style.pointerEvents = 'auto';
-        if (iconEl) iconEl.textContent = '⚠️';
-        if (textContainer) {
-          textContainer.innerHTML = `
-            <strong style="color:#f87171;font-size:0.90rem;">Error al comprobar</strong>
-            <small style="color:rgba(255,255,255,0.7);font-size:0.75rem;">Pulsa para reintentar</small>
-          `;
-        }
-      }
-    };
-  }
+  // Mismo panel organizado por secciones en todas las skins (src/ui/settingsPanel.js)
+  const { showSettingsPanel } = await import('./settingsPanel.js');
+  return showSettingsPanel({ profile, sync, onSwitch, onChanged, onGlobalChanged, onOpenAdmin, libraryTitles });
 }
 
 // 4. Ajustes de desarrollador: Registro de log en Telegram (cada 60 segundos)
@@ -1071,7 +950,7 @@ export function showSkinSettings(profile, sync, onChanged, opts = {}) {
             <input type="hidden" name="skin" value="${getDeviceSkin()}">
             <input type="hidden" name="tvWaves" value="${getTvWaves() ? '1' : '0'}">
             <div class="skin-choice" role="radiogroup" aria-label="Skin" style="display:flex;gap:0.5rem;flex-wrap:wrap;">
-              ${SKIN_OPTIONS.map(o => `<button type="button" class="btn-ghost skin-choice-btn" data-focusable data-skin="${o.id}" role="radio" aria-checked="${getDeviceSkin() === o.id}" style="flex:1;font-weight:600;${getDeviceSkin() === o.id ? 'border-color:#fff;background:rgba(255,255,255,0.14);' : ''}">${o.label}</button>`).join('')}
+              ${SKIN_OPTIONS.map(o => `<button type="button" class="btn-ghost skin-choice-btn ${getDeviceSkin() === o.id ? 'is-checked' : ''}" data-focusable data-skin="${o.id}" role="radio" aria-checked="${getDeviceSkin() === o.id}" style="flex:1;font-weight:600;${getDeviceSkin() === o.id ? 'border-color:#fff;background:rgba(255,255,255,0.14);' : ''}">${o.label}</button>`).join('')}
             </div>
             <button type="button" class="btn-ghost" data-focusable id="btn-skin-waves" style="margin-top:0.5rem;width:100%;">Fondo animado (Android TV): ${getTvWaves() ? 'Sí' : 'No'}</button>
           </fieldset>
@@ -1125,6 +1004,7 @@ export function showSkinSettings(profile, sync, onChanged, opts = {}) {
       overlay.querySelectorAll('.skin-choice-btn').forEach(b => {
         const on = b === btn;
         b.setAttribute('aria-checked', String(on));
+        b.classList.toggle('is-checked', on);
         b.style.borderColor = on ? '#fff' : '';
         b.style.background = on ? 'rgba(255,255,255,0.14)' : '';
       });
