@@ -63,6 +63,16 @@ export function identifiedMediaKind(meta) {
   return mediaKindFromValue(meta.type) || mediaKindFromValue(meta.media_type) || mediaKindFromValue(meta.mediaType) || null;
 }
 
+/** ID TMDB válido de un caption ("1562", "movie:1562", "tv/1399" o enlace themoviedb.org); notas y basura → null. */
+export function captionTmdbIdValue(value) {
+  const str = String(value ?? '').trim();
+  if (!str) return null;
+  const url = str.match(/themoviedb\.org\/(?:[a-z]{2}(?:-[A-Z]{2})?\/)?(tv|movie|collection)\/(\d+)/i);
+  if (url) return str;
+  const plain = str.match(/^(?:(?:tv|movie|collection)\s*[:/]\s*)?(\d{1,9})$/i);
+  return plain && Number(plain[1]) > 0 ? str : null;
+}
+
 export function parseCaption(text = '') {
   const out = {};
   for (const line of String(text).split('\n')) {
@@ -86,12 +96,20 @@ export function parseCaption(text = '') {
       if (!out.episodeTitle) out.episodeTitle = v;
     }
     else if (k === 'nombre de archivo' || k === 'nombre del archivo' || k === 'nombre archivo' || k === 'filename') out.fileName = v;
-    else if (k === 'id tmdb' || k === 'tmdb id' || k === 'tmdb') out.tmdbId = v;
+    else if (k === 'id tmdb' || k === 'tmdb id' || k === 'tmdb') {
+      // "TMDB: 7,0/10" o "TMDB: -/10" es una NOTA, no un ID: antes agrupaba todas las
+      // películas con la misma nota bajo un único "tmdb_7,0/10".
+      const id = captionTmdbIdValue(v);
+      if (id) out.tmdbId = id;
+    }
     else if (k === 'tipo' || k === 'tipo tmdb' || k === 'type' || k === 'media type') {
       const kind = mediaKindFromValue(v);
       if (kind) out.mediaType = kind;
     }
-    else if (k === 'id imdb' || k === 'imdb id' || k === 'imdb') out.imdbId = v;
+    else if (k === 'id imdb' || k === 'imdb id' || k === 'imdb') {
+      const im = String(v).match(/\btt\d{5,}\b/i); // "IMDB: 6,5/10" es una nota
+      if (im) out.imdbId = im[0].toLowerCase();
+    }
     else if (k === 'director') out.director = v;
     else if (k === 'guionista' || k === 'guion') out.writer = v;
     else if (k === 'casting' || k === 'reparto') out.cast = v;
