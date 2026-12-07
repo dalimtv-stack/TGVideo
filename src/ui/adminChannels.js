@@ -24,6 +24,8 @@ function esc(str) {
 
 export { buildTitlesForExternalChannel } from './externalTitlesBuilder.js';
 import { buildTitlesForExternalChannel } from './externalTitlesBuilder.js';
+import { externalRecordFromMessage, normalizeExternalFiles } from '../library/externalFileRecord.js';
+import { findExternalSnapshot, adoptExternalSnapshot, schedulePublishExternal } from '../sync/externalIndex.js';
 
 export async function renderChannelsTab({ mainPanel, client, kv, titles = [], tg }) {
   mainPanel.innerHTML = `
@@ -526,10 +528,45 @@ async function startScanWithProgress({ dialog, topic, category, groupName, clien
     const peer = dialog.entity;
     const channelHash = String(dialog.entity?.accessHash || dialog.entity?.hash || '0');
     const detectedFiles = [];
-
-    statusEl.textContent = 'Analizando mensajes del chat…';
+    const seenIds = new Set();
+    const fileChannel = {
+      id: virtualId,
+      channelId,
+      tgChannelId: channelId,
+      hash: channelHash,
+      accessHash: channelHash,
+      name: groupName,
+      group: groupName,
+      category,
+      title: targetLabel,
+      isExternal: true,
+      isTopic,
+      topicId: topic?.id || null,
+    };
 
     const iterOptions = isTopic ? { replyTo: topic.id } : {};
+
+    // ¿Ya lo añadió otro dispositivo? Usar su copia de la videoteca y escanear solo lo nuevo.
+    // (Solo se LEE del canal externo; la copia está en el canal privado de la videoteca.)
+    statusEl.textContent = 'Buscando una copia de este canal en tu videoteca…';
+    try {
+      const snap = await findExternalSnapshot(virtualId);
+      if (snap) {
+        const adopted = await adoptExternalSnapshot(fileChannel, snap);
+        for (const f of adopted) {
+          if (!seenIds.has(Number(f.messageId))) { seenIds.add(Number(f.messageId)); detectedFiles.push(f); }
+        }
+        if (snap.top > 0) iterOptions.minId = snap.top;
+        statusEl.textContent = `Copia encontrada (${adopted.length} vídeos). Buscando solo vídeos nuevos…`;
+        if (detectedEl) detectedEl.innerHTML = `Vídeos detectados: <strong>${detectedFiles.length}</strong>`;
+      } else {
+        statusEl.textContent = 'Analizando mensajes del chat…';
+      }
+    } catch (snapErr) {
+      console.warn('[admin] No se pudo consultar la copia de la videoteca', snapErr);
+      statusEl.textContent = 'Analizando mensajes del chat…';
+    }
+
     let scanCount = 0;
 
     for await (const msg of client.iterMessages(peer, iterOptions)) {
@@ -537,56 +574,11 @@ async function startScanWithProgress({ dialog, topic, category, groupName, clien
       scanCount++;
 
       if (isVideoMessage(msg)) {
-        const rawCaption = msg.message || '';
-        const cap = parseCaption(rawCaption);
-        const captionFileName = cap.fileName ? cap.fileName.trim() : null;
-        const rawFileName = getFileName(msg) || '';
-        const fileName = captionFileName || rawFileName || `video_${msg.id}.mp4`;
-        const epFile = parseEpisode(fileName);
-        const epCap = parseEpisode(rawCaption);
-        let epSeason = (epFile.season > 0 ? epFile.season : epCap.season) || (cap.season != null ? cap.season : 0);
-        let epNumber = (epFile.episode > 0 ? epFile.episode : epCap.episode) || (cap.episode != null ? cap.episode : 0);
-        if (epSeason === 0 && epNumber > 0) epSeason = 1;
-        const doc = msg.document || msg.media?.document;
-        const durAttr = doc?.attributes?.find(a => a.className === 'DocumentAttributeVideo');
-
-        detectedFiles.push({
-          key: `${virtualId}:${msg.id}`,
-          channelId: virtualId,
-          messageId: msg.id,
-          channel: {
-            id: virtualId,
-            channelId,
-            tgChannelId: channelId,
-            hash: channelHash,
-            accessHash: channelHash,
-            name: groupName,
-            group: groupName,
-            category,
-            title: targetLabel,
-            isExternal: true,
-            isTopic,
-            topicId: topic?.id || null,
-          },
-          fileName,
-          captionFileName,
-          rawFileName,
-          rawCaption,
-          label: prettyName(fileName),
-          section: cap.section || null,
-          synopsis: cap.synopsis || null,
-          mediaType: cap.mediaType || null,
-          tmdbId: cap.tmdbId ? String(cap.tmdbId).trim() : null,
-          imdbId: cap.imdbId ? String(cap.imdbId).trim() : null,
-          rating: cap.rating ? Number(cap.rating) : null,
-          ageRating: cap.ageRating || null,
-          season: epSeason,
-          episode: epNumber,
-          size: Number(doc?.size?.toString?.() || doc?.size || 0),
-          duration: durAttr?.duration || 0,
-          mimeType: doc?.mimeType || 'video/mp4',
-          date: msg.date,
-        });
+        // Misma ficha que la actualización rápida/completa y que la copia de la videoteca
+        if (!seenIds.has(Number(msg.id))) {
+          seenIds.add(Number(msg.id));
+          detectedFiles.push(externalRecordFromMessage(fileChannel, virtualId, msg));
+        }
 
         if (detectedEl) {
           detectedEl.innerHTML = `Vídeos detectados: <strong>${detectedFiles.length}</strong>`;
@@ -644,6 +636,7 @@ async function startScanWithProgress({ dialog, topic, category, groupName, clien
     await kv.set(LIB_KEY, savedObj).catch(e => console.warn('[admin] Error guardando en library_v2', e));
     await kv.set(`ext_files_${virtualId}`, detectedFiles).catch(() => {});
     clearExternalChannelCache(virtualId);
+    schedulePublishExternal(virtualId, 8000);
 
     const extList = (await kv.get(EXT_KEY).catch(() => [])) || [];
     const updatedExt = extList.filter(x => String(x.id) !== String(virtualId));
@@ -1164,43 +1157,12 @@ export async function scanSingleExternalChannel({ tg, sync, channelRecord, isFul
   if (isTopic) iterOptions.replyTo = channelRecord.topicId;
   if (minId > 0) iterOptions.minId = minId;
 
+  // Misma ficha que el alta del canal (antes la actualización ignoraba el caption al sacar
+  // temporada/episodio y un escaneo completo agrupaba distinto que el alta).
+  const fileChannel = { ...channelRecord, id: virtualId, isExternal: true };
   const newDetected = [];
   for await (const msg of client.iterMessages(peer, iterOptions)) {
-    if (isVideoMessage(msg)) {
-      const rawCaption = msg.message || '';
-      const cap = parseCaption(rawCaption);
-      const captionFileName = cap.fileName ? cap.fileName.trim() : null;
-      const rawFileName = getFileName(msg) || '';
-      const fileName = captionFileName || rawFileName || `video_${msg.id}.mp4`;
-      const ep = parseEpisode(fileName);
-      const doc = msg.document || msg.media?.document;
-      const durAttr = doc?.attributes?.find(a => a.className === 'DocumentAttributeVideo');
-
-      newDetected.push({
-        key: `${virtualId}:${msg.id}`,
-        channelId: virtualId,
-        messageId: msg.id,
-        channel: channelRecord,
-        fileName,
-        captionFileName,
-        rawFileName,
-        rawCaption,
-        label: prettyName(fileName),
-        section: cap.section || null,
-        synopsis: cap.synopsis || null,
-        mediaType: cap.mediaType || null,
-          tmdbId: cap.tmdbId ? String(cap.tmdbId).trim() : null,
-        imdbId: cap.imdbId ? String(cap.imdbId).trim() : null,
-        rating: cap.rating ? Number(cap.rating) : null,
-        ageRating: cap.ageRating || null,
-        season: ep.season,
-        episode: ep.episode,
-        size: Number(doc?.size?.toString?.() || doc?.size || 0),
-        duration: durAttr?.duration || 0,
-        mimeType: doc?.mimeType || 'video/mp4',
-        date: msg.date,
-      });
-    }
+    if (isVideoMessage(msg)) newDetected.push(externalRecordFromMessage(fileChannel, virtualId, msg));
   }
 
   const finalFiles = isFull ? newDetected : [...newDetected, ...existingFiles];
@@ -1209,7 +1171,7 @@ export async function scanSingleExternalChannel({ tg, sync, channelRecord, isFul
   finalFiles.forEach(f => {
     if (!uniqueMap.has(f.messageId)) uniqueMap.set(f.messageId, f);
   });
-  const mergedFiles = Array.from(uniqueMap.values());
+  const mergedFiles = normalizeExternalFiles(fileChannel, virtualId, Array.from(uniqueMap.values()));
 
   // Guardar en kv
   await kv.set(`ext_files_${virtualId}`, mergedFiles).catch(() => {});
