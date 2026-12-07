@@ -3,6 +3,11 @@
  * Identificaciones manuales sincronizadas entre dispositivos.
  * Se guardan en el canal Perfiles::TGVideo::tgstorage como metadata_overrides_{ts}.json
  * Clave: title.id (id de canal, o "idCanal:idMensaje" para películas en canales por año).
+ *
+ * Borrados: una identificación borrada NO desaparece del JSON, se marca { deleted: true,
+ * updated_at }. Antes se borraba la clave, y al volver a leer el JSON de Telegram (cada vez que
+ * se abre un canal externo) la copia remota, que aún la tenía, la "resucitaba": por eso al
+ * salir y volver a entrar en un canal reaparecían identificaciones ya borradas.
  */
 import { createKV } from '../core/kv.js';
 
@@ -11,9 +16,14 @@ const KV_KEY = 'metadata_overrides_v1';
 let state = { v: 1, _syncMessageId: null, updated_at: 0, overrides: {} };
 let syncRef = null;
 let pushTimer = null;
+const TOMBSTONE_TTL_MS = 120 * 24 * 3600 * 1000; // las marcas de borrado se olvidan a los 120 días
+
+const isDeleted = (v) => Boolean(v && v.deleted);
 
 export function getOverride(key) {
-  return key != null ? state.overrides[String(key)] || null : null;
+  if (key == null) return null;
+  const v = state.overrides[String(key)];
+  return v && !isDeleted(v) ? v : null;
 }
 
 /** Busca un override por ID de TMDB (útil para reenvíos con otro messageId). */
@@ -21,7 +31,7 @@ export function getOverrideByTmdbId(tmdbId) {
   if (tmdbId == null || tmdbId === '') return null;
   const want = String(tmdbId);
   for (const v of Object.values(state.overrides || {})) {
-    if (v && String(v.id) === want) return v;
+    if (v && !isDeleted(v) && String(v.id) === want) return v;
   }
   return null;
 }
@@ -46,6 +56,7 @@ export async function loadOverrides(sync) {
         updated_at: Math.max(state.updated_at || 0, remote.updated_at || 0),
         overrides: merged,
       };
+      dropOldTombstones();
       await kv.set(KV_KEY, state).catch(() => {});
     }
   } catch (e) {
@@ -71,11 +82,22 @@ export async function setOverride(key, meta, sync) {
   schedulePush();
 }
 
+function tombstone(key, now) {
+  state.overrides[String(key)] = { deleted: true, updated_at: now };
+}
+
+function dropOldTombstones(now = Date.now()) {
+  for (const [k, v] of Object.entries(state.overrides || {})) {
+    if (isDeleted(v) && now - (Number(v.updated_at) || 0) > TOMBSTONE_TTL_MS) delete state.overrides[k];
+  }
+}
+
 export async function removeOverride(key, sync) {
   if (sync) syncRef = sync;
-  if (!state.overrides[String(key)]) return;
-  delete state.overrides[String(key)];
-  state.updated_at = Date.now();
+  if (!getOverride(key)) return;
+  const now = Date.now();
+  tombstone(key, now);
+  state.updated_at = now;
   await kv.set(KV_KEY, state).catch(() => {});
   schedulePush();
 }
@@ -84,14 +106,15 @@ export async function removeOverride(key, sync) {
 export async function removeOverrides(keys = [], sync) {
   if (sync) syncRef = sync;
   let changed = false;
+  const now = Date.now();
   for (const k of keys) {
-    if (k != null && state.overrides[String(k)]) {
-      delete state.overrides[String(k)];
+    if (k != null && getOverride(k)) {
+      tombstone(k, now);
       changed = true;
     }
   }
   if (changed) {
-    state.updated_at = Date.now();
+    state.updated_at = now;
     await kv.set(KV_KEY, state).catch(() => {});
     if (syncRef?.pushMetadataOverrides) {
       clearTimeout(pushTimer);
@@ -104,11 +127,13 @@ export async function removeOverrides(keys = [], sync) {
 export async function pruneOverrides(validKeys = [], sync) {
   if (sync) syncRef = sync;
   const valid = new Set((validKeys || []).map(String));
-  const before = Object.keys(state.overrides || {}).length;
+  const now = Date.now();
+  dropOldTombstones(now);
+  const before = Object.keys(state.overrides || {}).filter(k => !isDeleted(state.overrides[k])).length;
   if (!before) return { removed: 0, bytes: 0 };
   const next = {};
   for (const [k, v] of Object.entries(state.overrides)) {
-    if (valid.has(String(k))) next[k] = v;
+    if (isDeleted(v) || valid.has(String(k))) next[k] = v;
   }
   const validTmdb = new Set();
   for (const k of validKeys) {
@@ -118,8 +143,12 @@ export async function pruneOverrides(validKeys = [], sync) {
     if (next[k]) continue;
     if (v?.id != null && validTmdb.has(String(v.id))) next[k] = v;
   }
-  const removed = before - Object.keys(next).length;
-  state = { v: 1, _syncMessageId: state._syncMessageId, updated_at: Date.now(), overrides: next };
+  // Lo que se poda también se marca como borrado, para que la copia remota no lo devuelva
+  for (const k of Object.keys(state.overrides)) {
+    if (!next[k]) next[k] = { deleted: true, updated_at: now };
+  }
+  const removed = before - Object.keys(next).filter(k => !isDeleted(next[k])).length;
+  state = { v: 1, _syncMessageId: state._syncMessageId, updated_at: now, overrides: next };
   await kv.set(KV_KEY, state).catch(() => {});
   schedulePush();
   let bytes = 0;
@@ -132,5 +161,5 @@ export function getOverridesSizeBytes() {
 }
 
 export function getAllOverrideKeys() {
-  return Object.keys(state.overrides || {});
+  return Object.keys(state.overrides || {}).filter(k => !isDeleted(state.overrides[k]));
 }
