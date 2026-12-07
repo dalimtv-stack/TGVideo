@@ -19,6 +19,7 @@ import { createKV } from '../core/kv.js';
 import { getIndexTarget, gzipText, gunzipBytes, floodSeconds, stableStringify, fnv8 } from './libraryIndex.js';
 import { compactExternalFile, buildExternalFileRecord } from '../library/externalFileRecord.js';
 import { getChannelLocalCorrections, mergeChannelLocalCorrections } from '../ui/externalTitlesCache.js';
+import { isGenreOnlyLine } from '../metadata/tmdb.js';
 
 const kv = createKV();
 const EXT_KEY = 'external_sources_v1';
@@ -80,7 +81,8 @@ export async function buildExternalPayload(channelId) {
   const lib = await kv.get(LIB_KEY).catch(() => null);
   const meta = {};
   for (const [k, v] of Object.entries(lib?.metadataMap || {})) {
-    if (v && keyBelongs(k, id)) meta[k] = v;
+    // Las identificaciones absurdas de versiones anteriores ("Drama", "Comedia"…) no se publican
+    if (v && keyBelongs(k, id) && !isGenreOnlyLine(v.name || v.title || '')) meta[k] = v;
   }
   const { eo, sm, hidden } = await getChannelLocalCorrections(id);
   const compact = files.map(compactExternalFile).filter(c => c.m > 0).sort((a, b) => b.m - a.m);
@@ -160,7 +162,7 @@ export async function adoptExternalSnapshot(channelRecord, p) {
   lib.cache[id] = files;
   lib.metadataMap = lib.metadataMap || {};
   for (const [k, v] of Object.entries(p.meta || {})) {
-    if (v && !lib.metadataMap[k]) lib.metadataMap[k] = v;
+    if (v && !lib.metadataMap[k] && !isGenreOnlyLine(v.name || v.title || '')) lib.metadataMap[k] = v;
   }
   await kv.set(LIB_KEY, lib).catch(() => {});
   await mergeChannelLocalCorrections({ eo: p.eo, sm: p.sm, hidden: p.hidden });
