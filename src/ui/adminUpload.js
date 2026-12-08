@@ -1,8 +1,8 @@
+// src/ui/adminUpload.js
+// Módulo para configurar y realizar la subida de vídeos a canales ::tgstorage en segundo plano con barra inferior.
 import { isMultiPartFile, uploadMultiPartFile, renderMultiPartResumeBadge } from "../upload/multiPartUpload.js";
 import { promptTelegramAccountType, renderAccountSelectorInline } from "./telegramAccountModal.js";
 import { getTelegramAccountType, setTelegramAccountType, hasConfiguredTelegramAccountType } from "../settings/account.js";
-// src/ui/adminUpload.js
-// Módulo para configurar y realizar la subida de vídeos a canales ::tgstorage en segundo plano con barra inferior.
 import { Buffer } from 'buffer';
 import { Api, helpers } from 'telegram';
 import { loadLibrary } from '../library/channels.js';
@@ -827,7 +827,7 @@ function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null, cli
               if (!epDetectedInInput.episode && hasEpTag) {
                 const ep = epDetectedInInput.episode ? epDetectedInInput : epDetectedInOrig;
                 const epCode = `${ep.season || 1}x${String(ep.episode).padStart(2, '0')}`;
-                filenameInput.value = `${title} - ${epCode}${ext}`;
+                filenameInput.value = `${title} - ${epCode}${extractMovieTags(file?.name || '')}${ext}`;
               }
             } else {
               // Película: proponer [Título TMDB] ([Año]) [resolución][Dual].ext
@@ -927,7 +927,14 @@ function enqueueBatchUpload({
     const e = epInfo.episode;
     const extMatch = file.name.match(/\.([a-zA-Z0-9]{2,5})$/);
     const ext = extMatch ? `.${extMatch[1]}` : '.mp4';
-    const finalFilename = `${seriesName} - ${s}x${String(e).padStart(2, '0')}${ext}`;
+    // Respetar el nombre que puso el usuario: si ya trae temporada/episodio
+    // (p. ej. "Reacher - 3x08 [1080p][Dual].mkv") se sube tal cual.
+    // Solo se genera un nombre cuando el original no lo indica, conservando sus etiquetas.
+    const ownEp = parseEpisode(file.name);
+    const hasOwnEpisode = ownEp.season > 0 || ownEp.episode > 0;
+    const finalFilename = hasOwnEpisode
+      ? file.name
+      : `${seriesName} - ${s}x${String(e).padStart(2, '0')}${extractMovieTags(file.name)}${ext}`;
     const seasonEps = episodesBySeason?.get?.(s) || [];
     const epData = seasonEps.find(x => x.episode_number === e);
     const epTitle = (!isGenericEpisodeTitle(epData?.name) ? epData.name : "") || "";
