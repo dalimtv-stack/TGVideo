@@ -12,7 +12,8 @@
 //  2. WebSocket: GramJS concatena TODO el búfer pendiente en cada mensaje y en cada lectura (coste
 //     cuadrático, de ahí los picos de varios segundos) y serializa todos los sockets con un mutex global.
 //     Aquí se usa una cola de trozos y cada lectura copia solo lo que necesita.
-//  3. MTProto (AES-256-IGE): se sustituye el descifrado por la versión de fastAes.js (~1,5x).
+//  3. MTProto (AES-256-IGE): se sustituye el descifrado por la versión de fastAes.js (~1,5x) y los
+//     bloques grandes se descifran en Web Workers (igeWorkerPool.js), en paralelo y fuera del hilo JS.
 // Cada pieza se verifica al arrancar contra la implementación original; si algo no cuadra se usa la de
 // GramJS. Para desactivarlo todo: localStorage.setItem('tgvideo_fast_crypto', '0') y recargar.
 import { Buffer } from 'buffer';
@@ -21,6 +22,7 @@ import { PromisedWebSockets } from 'telegram/extensions';
 import { IGE } from 'telegram/crypto/IGE';
 import { CTR as GramCTR } from 'telegram/crypto/CTR';
 import { AesCtrStream, igeDecrypt } from './fastAes.js';
+import { startIgeWorkers } from './igeWorkerPool.js';
 
 const WEBCRYPTO_MIN_BYTES = 4096;   // por debajo, el coste de la llamada asíncrona no compensa
 const closeError = new Error('WebSocket was closed');
@@ -350,6 +352,8 @@ export function fastTransportOptions() {
     installed = ok;
     if (ok) {
       installFastIge();
+      // Bloques de archivo: IGE en Web Workers (en el Fire TV el hilo principal era el cuello de botella)
+      startIgeWorkers();
       // WebCrypto se verifica en segundo plano; hasta entonces y si falla, la ruta JS (también rápida)
       webCryptoOk = false;
       selfTestWebCrypto().then((wc) => {
