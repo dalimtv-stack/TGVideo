@@ -3,7 +3,7 @@
 // soporte de Scrubbing Mode interactivo, SeekParameters optimizados y decodificación por hardware acelerada.
 import { getStream, readRange, openStream } from './stream.js';
 import { reportMissingFile } from '../sync/channelRecheck.js';
-import { ensureConnected, resetExportedSenders } from '../core/telegram.js';
+import { ensureConnected } from '../core/telegram.js';
 import { formatTime, showToast, bindNextUp } from './ui-helpers.js';
 import { scheduleCreditsDetection } from './creditsDetector.js';
 import { saveProgress } from './progress.js';
@@ -452,6 +452,7 @@ export async function playExoPlayer(opts) {
   let progressListener = null;
   let endedListener = null;
   let metricListener = null;
+  const rebuffers = { count: 0, totalMs: 0, startedAt: 0 }; // cortes reales de ExoPlayer tras empezar
   let nextUp = null;
   let stopCredits = null;
 
@@ -485,8 +486,10 @@ export async function playExoPlayer(opts) {
     if (stream) {
       try { stream.close(); } catch (_) {}
     }
-    if (client) {
-      try { await resetExportedSenders(client); } catch (_) {}
+    // v0.9.69: la conexión con Telegram se conserva para el siguiente vídeo (ver stream.js).
+    if (rebuffers.count > 0 || rebuffers.startedAt) {
+      const mins = rebuffers.startedAt ? ((Date.now() - rebuffers.startedAt) / 60000).toFixed(1) : '?';
+      console.info(`[exoplayer] Resumen: ${rebuffers.count} cortes, ${(rebuffers.totalMs / 1000).toFixed(1)} s parado en ${mins} min con el vídeo abierto.`);
     }
 
     const fileKey = String(file?.key || file?.id || file?.messageId || '');
@@ -606,7 +609,16 @@ export async function playExoPlayer(opts) {
     metricListener = await ExoPlayerPlugin.addListener('onPerformanceMetric', (ev) => {
       if (ev?.type === 'firstFrame') {
         finishStartup();
+        if (!rebuffers.startedAt) rebuffers.startedAt = Date.now();
         console.info(`[exoplayer] Tiempo hasta primer fotograma: ${ev.elapsedMs} ms`);
+      } else if (ev?.type === 'rebuffer') {
+        // Corte REAL: ExoPlayer estaba reproduciendo y se quedó sin datos. Las «esperas del reproductor»
+        // de [stream] también cuentan lecturas anticipadas; esto no.
+        rebuffers.count++;
+        rebuffers.totalMs += Number(ev.durationMs) || 0;
+        const st = (typeof window !== 'undefined' && window.__tgStreamStats) || {};
+        console.warn(`[exoplayer] Corte ${rebuffers.count}: ${((Number(ev.durationMs) || 0) / 1000).toFixed(1)} s parado en ${formatTime((Number(ev.positionMs) || 0) / 1000)}`
+          + `${ev.afterSeek ? ' (tras un salto)' : ''} · descarga ${st.mBps ?? '?'} MB/s · total ${(rebuffers.totalMs / 1000).toFixed(1)} s`);
       } else if (ev?.type === 'decoderInit') {
         console.info(`[exoplayer] Decodificador hardware: ${ev.decoder} (${ev.durationMs} ms)`);
       }

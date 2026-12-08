@@ -1,6 +1,5 @@
 // src/player/stream.js
 // Puente página <-> Service Worker: descarga de Telegram solo los trozos pedidos.
-import { resetExportedSenders } from '../core/telegram.js';
 import { fetchTelegramChunk } from './tgDownloadPool.js';
 import { setupMultiPartStream, readMultiPartRange, peekMultiPartRange, closeMultiPartStream } from './multiPartStream.js';
 import { CHUNK as PART, createChunkStore, sliceChunks } from './readAhead.js';
@@ -122,7 +121,12 @@ export function openStream({ client, peer, media, size, mime, name = 'video', fi
         closeMultiPartStream(streamData);
       }
       streams.delete(id);
-      resetExportedSenders(client);
+      // v0.9.69: ya NO se tira la conexión con el DC de los vídeos al cerrar. Antes cada cierre la
+      // desconectaba (resetExportedSenders) y el siguiente vídeo empezaba en frío, reconectando antes
+      // del primer bloque (log del 08/12: «Disconnecting… vesta-1» antes de cada reproducción).
+      // Las descargas pendientes de este vídeo se abandonan solas (isClosed) y GramJS libera la
+      // conexión por su cuenta si nadie la vuelve a usar. Si la conexión se estropea, la rehace
+      // tgDownloadPool.js tras varios fallos seguidos.
     }
   };
 }

@@ -74,6 +74,12 @@ public class ExoPlayerPlugin extends Plugin {
     private long lastSeekRequestedAt = 0;
     private String activeVideoDecoder = "desconocido";
 
+    // Cortes reales (v0.9.69): ExoPlayer ya había reproducido y se queda sin datos
+    private boolean hasBeenReady = false;
+    private long bufferingStartedAt = 0;
+    private long bufferingPositionMs = 0;
+    private boolean bufferingAfterSeek = false;
+
     // Búfer ampliado para archivos grandes
     private static final long BIG_FILE_BYTES = 4L * 1024L * 1024L * 1024L; // > 4 GB
     private static final int BIG_TARGET_BUFFER_BYTES = 256 * 1024 * 1024;  // 256 MB
@@ -161,6 +167,9 @@ public class ExoPlayerPlugin extends Plugin {
                 if (player == null) {
                     initExoPlayer(wantBig);
                 }
+                // Vídeo nuevo (el reproductor puede reutilizarse): el arranque no cuenta como corte
+                hasBeenReady = false;
+                bufferingStartedAt = 0;
 
                 if (url != null) {
                     MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(Uri.parse(url));
@@ -252,6 +261,8 @@ public class ExoPlayerPlugin extends Plugin {
      */
     private void initExoPlayer(boolean bigFile) {
         bigBufferActive = bigFile;
+        hasBeenReady = false;
+        bufferingStartedAt = 0;
         // 1. Configuración de búfer ajustada (LoadControl)
         DefaultLoadControl loadControl;
         if (bigFile) {
@@ -341,7 +352,26 @@ public class ExoPlayerPlugin extends Plugin {
         player.addListener(new Player.Listener() {
             @Override
             public void onPlaybackStateChanged(int state) {
+                if (state == Player.STATE_BUFFERING) {
+                    // Solo cuenta si ya se estaba reproduciendo (el arranque se mide con firstFrame)
+                    if (hasBeenReady && bufferingStartedAt == 0) {
+                        bufferingStartedAt = System.currentTimeMillis();
+                        bufferingPositionMs = player != null ? player.getCurrentPosition() : 0;
+                        bufferingAfterSeek = bufferingStartedAt - lastSeekRequestedAt < 3000;
+                    }
+                } else if (bufferingStartedAt > 0) {
+                    long stalled = System.currentTimeMillis() - bufferingStartedAt;
+                    bufferingStartedAt = 0;
+                    Log.w(TAG, "Corte de reproducción: " + stalled + " ms en " + bufferingPositionMs + " ms");
+                    JSObject ev = new JSObject();
+                    ev.put("type", "rebuffer");
+                    ev.put("durationMs", stalled);
+                    ev.put("positionMs", bufferingPositionMs);
+                    ev.put("afterSeek", bufferingAfterSeek);
+                    notifyListeners("onPerformanceMetric", ev);
+                }
                 if (state == Player.STATE_READY) {
+                    hasBeenReady = true;
                     JSObject ret = new JSObject();
                     ret.put("state", "ready");
                     ret.put("duration", player.getDuration() / 1000.0);

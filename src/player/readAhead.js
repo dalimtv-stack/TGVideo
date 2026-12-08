@@ -24,7 +24,9 @@ import { TG_CHUNK } from './tgDownloadPool.js';
 export const CHUNK = TG_CHUNK;          // 512 KB: tamaño de petición que admite iterDownload de GramJS
 
 const DEFAULTS = {
-  concurrency: 12,     // descargas simultáneas por archivo, repartidas entre 4 conexiones (tgSenderPool.js)
+  // v0.9.69: 8 en vez de 12. Pruebas del 08/12 en Fire TV: 8 → 5,6-6,0 MB/s, 12 → 5,6-6,1 MB/s (sin mejora)
+  // y con 12 Telegram empezaba a responder FLOOD_WAIT (17 esperas en el log), frenando la descarga.
+  concurrency: 8,      // descargas simultáneas por archivo, repartidas entre 4 conexiones (tgSenderPool.js)
   aheadChunks: 80,     // ventana por delante del cursor principal: ~40 MB
   maxCached: 120,      // ~60 MB en memoria por archivo (parte)
   keepBehind: 4,       // trozos ya leídos que se conservan (pequeños retrocesos)

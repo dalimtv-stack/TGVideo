@@ -662,6 +662,11 @@ function startBackgroundLibraryCheck(tg, { force = false } = {}) {
           HOME_PROCESSED = { ref: titles, profileId: curProfile.id };
           perfLog('[bgLibrary] Novedades incorporadas suavemente con animación en la Home.');
         } else {
+          // Los títulos ya vienen procesados: solo falta el filtro de edad (como en la rama de otra vista).
+          // Antes se recalculaban enteros aquí: otros ~2,9 s de pantalla congelada (log del 08/12).
+          const visible = titles.filter(t => isTitleAllowedByProfileAge(t, curProfile));
+          TITLES_CACHE = visible;
+          HOME_PROCESSED = { ref: visible, profileId: curProfile.id };
           showHome(tg, bgSync, curProfile, { fast: true });
         }
       }
