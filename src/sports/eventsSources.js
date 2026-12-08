@@ -14,6 +14,7 @@ import { Api } from 'telegram';
 import { createKV } from '../core/kv.js';
 import { expandMessageText, parseEventsFromText, isViewableLink } from './eventsParser.js';
 import { enrichEventsWithGuide, matchEventTeams } from './telegraphAgenda.js';
+import { normalizeEventTitles } from './teamNames.js';
 import { getGlobalEventSources, refreshGlobalConfigIfStale, saveGlobalEventSources } from '../settings/global.js';
 import { DEFAULT_GUIDES, normalizeGuides, fetchGuideEvents } from './guideSources.js';
 import {
@@ -302,7 +303,7 @@ export async function loadPersistedEvents() {
   const saved = await kv.get(DAY_CACHE_KEY).catch(() => null);
   if (!saved || saved.dayKey !== todayKey() || !Array.isArray(saved.events)) return null;
   if (getCachedEvents()) return getCachedEvents();
-  memoryCache = { dayKey: saved.dayKey, at: Number(saved.at) || 0, events: saved.events, errors: saved.errors || [], storageChannel: null, persisted: true };
+  memoryCache = { dayKey: saved.dayKey, at: Number(saved.at) || 0, events: normalizeEventTitles(saved.events), errors: saved.errors || [], storageChannel: null, persisted: true };
   return memoryCache;
 }
 
@@ -608,7 +609,8 @@ function cloneEvents(list) {
 function buildDisplay(raw) {
   // Sin enlaces de Telegram (t.me/…): no son opciones de visualización. Si un evento se queda sin
   // ningún enlace, no se muestra.
-  const clean = cloneEvents(raw)
+  // Nombres de equipos normalizados también en lo leído del archivo del día y de las guías
+  const clean = normalizeEventTitles(cloneEvents(raw))
     .map(ev => ({ ...ev, links: ev.links.filter(isViewableLink) }))
     .filter(ev => ev.links.length);
   return sortEvents(mergeDuplicates(clean));

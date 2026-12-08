@@ -9,6 +9,8 @@
 //   Lotes de partidos diarios con o sin hora explícita:
 //   "⚽️🇪🇸 La Liga" + "Real Sociedad 🆚 Real Madrid" + enlace https://cutt.ly/...
 
+import { normalizeEventTitle } from './teamNames.js';
+
 const TIME_RE = /(?:^|[^\d])([01]?\d|2[0-3])\s?[:.hH]\s?([0-5]\d)(?!\d)\s*(?:h\b|hrs?\b)?/;
 const URL_RE = /\b(?:https?|acestream):\/\/[^\s<>"'`]+/gi;
 const EMOJI_CLEAN_RE = /[\p{Extended_Pictographic}\p{Regional_Indicator}\uFE0F\u200D\u20E3\u{E0020}-\u{E007F}]/gu;
@@ -175,6 +177,8 @@ export function parseEventsFromText(text) {
     let competition = b.competition || (b.title ? b.label : '');
     if (!title) title = competition || 'Evento';
     if (competition && competition.toLowerCase() === title.toLowerCase()) competition = '';
+    // Equipos de EE. UU. traducidos literalmente → nombre oficial; españoles en inglés → castellano
+    title = normalizeEventTitle(title, { competition });
     events.push({
       time: b.time || '',
       minutes: b.minutes != null && !isNaN(b.minutes) ? b.minutes : null,
