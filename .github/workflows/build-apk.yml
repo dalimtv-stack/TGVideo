@@ -41,6 +41,38 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      # Caché de Gradle entre ejecuciones: evita volver a descargar cientos de
+      # dependencias de Maven Central en cada build (causa de los errores 429).
+      - name: Setup Gradle (cache)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      # Mirror de Maven Central (Google Cloud) por delante del oficial.
+      # Si el mirror no tiene un artefacto, Gradle sigue con mavenCentral().
+      - name: Configure Maven Central mirror
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/maven-mirror.gradle" << 'GRADLEEOF'
+          def tgMirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          allprojects {
+              buildscript {
+                  repositories {
+                      maven { url tgMirror }
+                  }
+              }
+              repositories {
+                  maven { url tgMirror }
+              }
+          }
+          GRADLEEOF
+          {
+            echo "org.gradle.internal.http.connectionTimeout=60000"
+            echo "org.gradle.internal.http.socketTimeout=60000"
+            echo "org.gradle.internal.repository.max.retries=6"
+            echo "org.gradle.internal.repository.initial.backoff=2000"
+          } >> "$HOME/.gradle/gradle.properties"
+
       - name: Setup Android SDK
         run: |
           ANDROID_HOME=$HOME/android-sdk
@@ -467,7 +499,20 @@ jobs:
           IS_RELEASE: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true') || startsWith(github.ref, 'refs/tags/') }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace
+          # Reintentos ante fallos de red/429 de Maven Central (espera creciente)
+          ok=0
+          for attempt in 1 2 3; do
+            if ./gradlew assembleRelease --no-daemon --stacktrace; then
+              ok=1
+              break
+            fi
+            echo "Build fallido (intento $attempt/3). Reintentando en $((attempt * 60)) s..."
+            sleep $((attempt * 60))
+          done
+          if [ "$ok" != "1" ]; then
+            echo "El build ha fallado tras 3 intentos."
+            exit 1
+          fi
           if [ "$IS_RELEASE" = "true" ]; then
             cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/TGVideo.apk
           else
