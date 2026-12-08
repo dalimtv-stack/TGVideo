@@ -12,13 +12,15 @@
 // Si ese grupo no se puede montar, se usa la ruta de GramJS de siempre.
 import bigInt from 'big-integer';
 import { ensureConnected, resetExportedSenders } from '../core/telegram.js';
-import { fileInfoOf, downloadChunkPooled, resetSenderPools } from './tgSenderPool.js';
+import { fileInfoOf, downloadChunkPooled, resetSenderPools, floodWaitSeconds } from './tgSenderPool.js';
 
 export const TG_CHUNK = 512 * 1024;
 const REQUEST_TIMEOUT_MS = 30000;     // plazo MÁXIMO; con conexiones paralelas el real se adapta (8-30 s)
 const RETRIES = 4;
 const FAILS_BEFORE_RESET = 4;         // fallos seguidos (de cualquier bloque) antes de rehacer la conexión
 const MIN_RESET_INTERVAL_MS = 20000;
+const MAX_FLOOD_WAITS = 4;            // esperas FLOOD_WAIT por bloque que no consumen intentos
+const MAX_FLOOD_WAIT_S = 30;          // una espera mayor ya no se aguanta durante la reproducción
 
 const health = new WeakMap(); // client -> { fails, lastReset, resetting }
 
@@ -87,6 +89,7 @@ async function maybeResetConnection(client, label) {
 export async function fetchTelegramChunk({ client, media, idx, fileSize, isClosed, label = 'stream' }) {
   const closed = isClosed || (() => false);
   const h = healthOf(client);
+  let floods = 0;
   for (let attempt = 1; attempt <= RETRIES; attempt++) {
     if (closed()) return new Uint8Array(0);
     try {
@@ -98,6 +101,17 @@ export async function fetchTelegramChunk({ client, media, idx, fileSize, isClose
       return data;
     } catch (err) {
       if (closed()) return new Uint8Array(0);
+      // FLOOD_WAIT («A wait of N seconds is required»): se espera EXACTAMENTE lo que pide Telegram y se
+      // repite el mismo bloque. No es un fallo de conexión: antes contaba como tal, se reintentaba antes
+      // de tiempo (400 ms) y con 4 bloques así se rehacía la conexión entera, cortando todo lo demás.
+      const flood = floodWaitSeconds(err);
+      if (flood > 0 && flood <= MAX_FLOOD_WAIT_S && floods < MAX_FLOOD_WAITS) {
+        floods++;
+        attempt--;                    // no consume intento
+        console.warn(`[${label}] Telegram pide esperar ${flood} s (bloque ${idx}); se reanuda después.`);
+        await new Promise(resolve => setTimeout(resolve, flood * 1000 + 150 + Math.random() * 350));
+        continue;
+      }
       h.fails++;
       console.warn(`[${label}] Error descargando bloque ${idx} (intento ${attempt}/${RETRIES}):`, err?.message || err);
       if (attempt === RETRIES) throw err;

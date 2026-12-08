@@ -8,6 +8,14 @@
 //
 // Si algo falla al crear el grupo de conexiones, devuelve null y tgDownloadPool.js usa la ruta
 // clásica de GramJS (iterDownload), así que nunca deja de reproducir por culpa de esto.
+//
+// v0.9.67 — causa real de los tirones: la conexión «compartida» del grupo es la que GramJS presta con
+// client.getSender(dc). GramJS la DESCONECTA (o la reconecta si tiene bloques en vuelo) 30 s después
+// de prestarla si nadie la vuelve a pedir. El grupo la pedía una sola vez y seguía mandándole bloques:
+// cada ~30 s esos bloques se quedaban colgados hasta agotar el plazo (8 s o más) y el reproductor se
+// quedaba sin datos. Ahora se vuelve a pedir antes de cada bloque (renueva el préstamo y reconecta si
+// hace falta), y las conexiones extra desconectadas se descartan en vez de recibir bloques.
+// Además, un FLOOD_WAIT de Telegram ya no cuenta como conexión rota.
 import bigInt from 'big-integer';
 import { Api, utils } from 'telegram';
 import { MTProtoSender } from 'telegram/network';
@@ -156,8 +164,31 @@ const MAX_HEDGES = 2;             // peticiones de respaldo simultáneas por DC
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
+/** true si la conexión está cerrada (un send() sobre ella se queda en cola para siempre). */
+function laneDisconnected(lane) {
+  try {
+    return typeof lane?.sender?.isConnected === 'function' && !lane.sender.isConnected() && !lane.sender.isConnecting;
+  } catch (_) { return false; }
+}
+
+/** Segundos de un FLOOD_WAIT de Telegram («A wait of N seconds…» o FLOOD_WAIT_N); 0 si no lo es. */
+export function floodWaitSeconds(err) {
+  const sec = Number(err?.seconds);
+  if (Number.isFinite(sec) && sec > 0) return sec;
+  const txt = String(err?.errorMessage || err?.message || err || '');
+  const m = /FLOOD_WAIT_(\d+)/i.exec(txt) || /wait of (\d+) seconds/i.exec(txt);
+  return m ? Number(m[1]) : 0;
+}
+
 function pickLane(pool, exclude = null) {
   const t = Date.now();
+  for (const l of pool.lanes) {
+    // Una conexión extra cerrada no vuelve sola: se retira (la compartida se renueva al usarla).
+    if (!l.shared && !l.dead && laneDisconnected(l)) {
+      l.dead = true;
+      l.sender.disconnect().catch(() => {});
+    }
+  }
   const live = pool.lanes.filter(l => !l.dead && l !== exclude);
   if (!live.length) return null;
   const good = live.filter(l => (l.suspectUntil || 0) <= t);
@@ -170,6 +201,11 @@ async function requestOnLane(client, info, pool, lane, offset, limit, timeoutMs)
   clearTimeout(pool.idleTimer);
   const t0 = Date.now();
   try {
+    if (lane.shared) {
+      // Renueva el préstamo de GramJS (evita que la cierre a los 30 s) y la reconecta si ya la cerró.
+      const fresh = await withTimeout(client.getSender(info.dcId), CONNECT_TIMEOUT_MS, `sender DC ${info.dcId}`);
+      if (fresh) lane.sender = fresh;
+    }
     const res = await withTimeout(lane.sender.send(new Api.upload.GetFile({
       location: info.location, offset: bigInt(offset), limit,
     })), timeoutMs, `bloque en ${offset}`);
@@ -180,8 +216,10 @@ async function requestOnLane(client, info, pool, lane, offset, limit, timeoutMs)
     if (res instanceof Api.upload.FileCdnRedirect) return null;   // CDN: lo resuelve GramJS
     return res?.bytes ? new Uint8Array(res.bytes) : new Uint8Array(0);
   } catch (err) {
-    lane.fails++;
     const msg = String(err?.errorMessage || err?.message || '');
+    // FLOOD_WAIT: la conexión está bien, es Telegram pidiendo calma. No se penaliza.
+    if (floodWaitSeconds(err) > 0) throw err;
+    lane.fails++;
     if (/^Timeout/i.test(msg)) lane.suspectUntil = Date.now() + SUSPECT_MS;
     // Una conexión extra que falla 3 veces seguidas se retira; la compartida nunca.
     if (!lane.shared && lane.fails >= 3) {

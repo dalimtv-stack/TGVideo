@@ -262,7 +262,8 @@ public class ExoPlayerPlugin extends Plugin {
                             50000,  // minBufferMs: 50s
                             120000, // maxBufferMs: 120s
                             2500,   // bufferForPlaybackMs: arranca con 2,5s (antes 5s: tardaba mucho en empezar)
-                            5000    // bufferForPlaybackAfterRebufferMs: 5s tras un corte (antes 12s: se quedaba «bloqueado»)
+                            15000   // bufferForPlaybackAfterRebufferMs: tras un corte se junta un colchón de 15 s
+                                    // (con 5 s, si Telegram va justo, se volvía a cortar enseguida: tirón tras tirón)
                     )
                     .setTargetBufferBytes(bigTargetBufferBytes())
                     .setBackBuffer(10000, true)
@@ -275,7 +276,7 @@ public class ExoPlayerPlugin extends Plugin {
                             25000, // minBufferMs: 25s
                             50000, // maxBufferMs: 50s
                             2500,  // bufferForPlaybackMs: 2.5s para evitar saltos y arranques prematuros
-                            5000   // bufferForPlaybackAfterRebufferMs: 5s para reanudar con búfer fluido
+                            8000   // bufferForPlaybackAfterRebufferMs: 8 s tras un corte para no encadenar tirones
                     )
                     .setBackBuffer(30000, true) // Retener 30s de historial de fotogramas clave
                     .setPrioritizeTimeOverSizeThresholds(true)
