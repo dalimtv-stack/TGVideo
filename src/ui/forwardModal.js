@@ -8,6 +8,7 @@ import { normalizeMovieKey, seriesNameFromFile } from '../library/titles.js';
 import { getOverride, getOverrideByTmdbId } from '../metadata/overrides.js';
 import { EXT_CHANNEL_TITLES_CACHE, getEpisodeSeriesMove, filterSeriesFilesByMoves } from './externalTitlesCache.js';
 import { startUploadTask, updateUploadTask, isTaskCancelled } from './uploadTasks.js';
+import { groupEpisodeCopies, renderCopiesSection, bindCopiesSection, applyCopySelection } from './episodeCopies.js';
 import { esc, formatBytes, isGenericSeriesName, isGenericCategory, detectSeriesName, extractYear, knownKindOf, isSeriesTitle, formatSuggestedFileName } from './forwardHelpers.js';
 
 export { isGenericSeriesName, isGenericCategory, detectSeriesName };
@@ -429,6 +430,15 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
     return (a.date || 0) - (b.date || 0);
   });
 
+  // Copias repetidas del mismo episodio (p. ej. canal externo con 720p y 1080p):
+  // se deja solo la mejor y el resto se puede elegir en el modal. Una selección manual se respeta tal cual.
+  let episodeDuplicates = new Map();
+  if (isSerieEffective && !hasSelectedList && !deleteSourceAfter) {
+    const grouped = groupEpisodeCopies(allFiles);
+    allFiles = grouped.unique;
+    episodeDuplicates = grouped.duplicates;
+  }
+
   // Agrupar temporadas
   const seasonsMap = new Map();
   if (isSerie || hasSelectedList) {
@@ -534,6 +544,8 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
           </div>
         </div>
       ` : '')}
+
+      ${renderCopiesSection(episodeDuplicates)}
 
       ${isSerieEffective ? `
         <div id="series-name-container" style="background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 0.85rem 1rem; margin-bottom: 1.2rem; font-size: 0.88rem;">
@@ -645,6 +657,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
   }, 50);
 
   const closeModal = () => modalOverlay.remove();
+  bindCopiesSection(modalOverlay);
   modalOverlay.querySelector('#modal-close-btn').onclick = closeModal;
   modalOverlay.querySelector('#modal-cancel-btn').onclick = closeModal;
   modalOverlay.addEventListener('click', (e) => {
@@ -762,6 +775,8 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
     } else {
       filesToSend = [file];
     }
+    // Aplicar la copia elegida para cada episodio repetido (antes de cerrar el modal)
+    filesToSend = applyCopySelection(modalOverlay, filesToSend, episodeDuplicates);
 
     const isBatchMulti = filesToSend.length > 1;
     const seriesInput = modalOverlay.querySelector('#target-seriesname-input');
