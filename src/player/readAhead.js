@@ -339,11 +339,23 @@ if (typeof window !== 'undefined') {
     const rows = [];
     // Antes se medía con la precarga del vídeo en marcha (12 bloques en vuelo): la prueba competía con
     // la reproducción y daba 0,01 MB/s. Ahora se detiene la precarga y se espera a que se vacíe.
+    // El reproductor sigue pidiendo trozos aunque la precarga esté parada (log del 08/12: la prueba se hizo
+    // con el vídeo en marcha y midió la mitad). Se espera hasta 30 s a que el reproductor deje de leer
+    // (vídeo en pausa y su búfer ya servido); si no, se cancela en vez de dar datos falsos.
+    const idleSince = () => Date.now() - (target.info().touch || 0);
+    const pauseUntil = now() + 30000;
+    if (idleSince() < 3000) console.warn('[bench] Pausa el vídeo: la prueba empieza cuando el reproductor deje de leer.');
+    while (now() < pauseUntil && idleSince() < 3000) await new Promise(r => setTimeout(r, 250));
+    if (idleSince() < 3000) {
+      console.warn('[bench] Prueba cancelada: el vídeo seguía reproduciéndose y los datos no serían fiables.');
+      throw new Error('el vídeo seguía reproduciéndose; ponlo en pausa y repite la prueba');
+    }
     benchActive = true;
     const waitUntil = now() + 20000;
     while (now() < waitUntil && [...stores].some(s => s.info().inflight > 0)) {
       await new Promise(r => setTimeout(r, 250));
     }
+    let contaminated = false;
     try {
     let base = Math.floor(total * 0.6);
     for (const c of levels) {
@@ -364,6 +376,7 @@ if (typeof window !== 'undefined') {
             const d = await fetcher(i, 0);
             if (!d?.length) { errs++; await new Promise(r => setTimeout(r, 100)); continue; }
             bytes += d.length; n++; latSum += now() - s;
+            if (Date.now() - (target.info().touch || 0) < 1000) contaminated = true;
           } catch (_) { errs++; await new Promise(r => setTimeout(r, 100)); }
         }
       }));
@@ -376,7 +389,9 @@ if (typeof window !== 'undefined') {
         'latencia ms': n ? Math.round(latSum / n) : 0,
         'lag JS ms (medio/máx)': `${Math.round(lagS / Math.max(1, lagC))}/${Math.round(lagM)}`,
         errores: errs,
+        ...(contaminated ? { aviso: 'el vídeo se reanudó durante la medida' } : {}),
       });
+      contaminated = false;
       base = (next + 600) % total; // zona distinta para cada nivel, sin repetir lo ya descargado
     }
     } finally {

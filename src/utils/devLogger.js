@@ -127,7 +127,9 @@ export async function uploadDevLog({ getClient, peerOf, profile, sync }) {
 
     const deviceId = localStorage.getItem('tgvideo_device_id') || 'dev';
     const profileName = profile?.name || 'anon';
-    const platform = typeof window !== 'undefined' && window.Capacitor?.platform ? window.Capacitor.platform : 'web';
+    // Capacitor.platform está obsoleto (en Capacitor 8 no existe y el APK salía como «web»): se usa getPlatform()
+    const cap = typeof window !== 'undefined' ? window.Capacitor : null;
+    const platform = (cap && typeof cap.getPlatform === 'function' && cap.getPlatform()) || cap?.platform || 'web';
     const userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown';
 
     const header = [

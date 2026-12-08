@@ -77,13 +77,13 @@ async function runBench() {
     return;
   }
   setBenchPending(false);
-  benchHtml = 'Prueba de velocidad en curso (~40 s)…\nLa precarga se detiene mientras mide; pausa el vídeo.';
+  benchHtml = 'Prueba de velocidad: PAUSA EL VÍDEO para empezar (espera hasta 30 s)…\nLa precarga se detiene mientras mide.';
   render();
   try {
     const rows = await window.__tgBench();
     if (!rows?.length) { benchHtml = 'Prueba de velocidad: sin datos'; return; }
     benchHtml = 'Prueba de velocidad (conexiones a la vez → MB/s · latencia · lag JS · errores)\n'
-      + rows.map(r => `${String(r.concurrencia).padStart(2)} → ${r['MB/s']} MB/s · ${r['latencia ms']} ms · ${r['lag JS ms (medio/máx)']} · ${r.errores}`).join('\n');
+      + rows.map(r => `${String(r.concurrencia).padStart(2)} → ${r['MB/s']} MB/s · ${r['latencia ms']} ms · ${r['lag JS ms (medio/máx)']} · ${r.errores}${r.aviso ? ' ⚠ ' + r.aviso : ''}`).join('\n');
     console.log('[diag] Prueba de velocidad:', JSON.stringify(rows));
   } catch (err) {
     benchHtml = `Prueba de velocidad: error (${err?.message || err})`;
