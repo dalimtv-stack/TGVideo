@@ -271,6 +271,11 @@ export function createChunkStore(fetchChunk, totalSize) {
       if (!cursorFor(idx)) addCursor(idx, Math.max(1, Math.floor(Number(count)) || T.aheadChunks));
       pump();
     },
+    /** Lectura puntual (capítulos, índices): usa la caché si ya está, sin mover la ventana de precarga. */
+    peek(idx) {
+      if (closed) return Promise.resolve(new Uint8Array(0));
+      return cache.get(idx) || Promise.resolve().then(() => fetchChunk(idx, idx % T.lanes));
+    },
     pump,
     /** Cuántos trozos quedan por precargar (para encadenar con la siguiente parte). */
     remainingAfter(idx) { return numChunks - 1 - idx; },

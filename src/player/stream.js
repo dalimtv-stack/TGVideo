@@ -2,7 +2,7 @@
 // Puente página <-> Service Worker: descarga de Telegram solo los trozos pedidos.
 import { resetExportedSenders } from '../core/telegram.js';
 import { fetchTelegramChunk } from './tgDownloadPool.js';
-import { setupMultiPartStream, readMultiPartRange, closeMultiPartStream } from './multiPartStream.js';
+import { setupMultiPartStream, readMultiPartRange, peekMultiPartRange, closeMultiPartStream } from './multiPartStream.js';
 import { CHUNK as PART, createChunkStore, sliceChunks } from './readAhead.js';
 import { startStreamDiag, stopStreamDiag } from './streamDiag.js';
 
@@ -68,6 +68,19 @@ export async function readRange(s, start, end) {
   // Lectura anticipada: varias descargas en paralelo por delante para que no haya cortes
   store.prefetch(lastP + 1);
   const parts = await Promise.all(pending);
+  return sliceChunks(parts, first, start, end);
+}
+
+// Lectura puntual (capítulos, créditos): reutiliza trozos ya descargados y no desplaza la precarga
+// del reproductor, para no robarle ancho de banda a la reproducción.
+export async function peekRange(s, start, end) {
+  if (!s || s.closed) return new Uint8Array(0);
+  end = Math.min(end, s.size - 1);
+  if (start > end) return new Uint8Array(0);
+  if (s.isMultiPart) return await peekMultiPartRange(s, start, end);
+  const store = getStore(s);
+  const first = Math.floor(start / PART), lastP = Math.floor(end / PART);
+  const parts = await Promise.all(Array.from({ length: lastP - first + 1 }, (_, i) => store.peek(first + i)));
   return sliceChunks(parts, first, start, end);
 }
 

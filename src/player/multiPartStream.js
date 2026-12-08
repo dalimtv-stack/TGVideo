@@ -189,6 +189,32 @@ export async function readMultiPartRange(s, start, end) {
   return out.subarray(0, destOffset);
 }
 
+/** Lectura puntual sin precarga ni liberación de partes (capítulos y créditos). */
+export async function peekMultiPartRange(s, start, end) {
+  if (s.closed) return new Uint8Array(0);
+  await ensureMultiPartReady(s);
+  const parts = s.multiPartContext?.parts || [];
+  const clampedEnd = Math.min(end, (s.size || end + 1) - 1);
+  const out = [];
+  for (const part of parts) {
+    if (s.closed) return new Uint8Array(0);
+    if (part.offsetStart > clampedEnd || part.offsetEnd < start) continue;
+    const pStart = Math.max(0, start - part.offsetStart);
+    const pEnd = Math.min(part.size - 1, clampedEnd - part.offsetStart);
+    if (pEnd < pStart) continue;
+    const store = storeOf(s, part);
+    const first = Math.floor(pStart / PART), lastP = Math.floor(pEnd / PART);
+    const chunks = await Promise.all(Array.from({ length: lastP - first + 1 }, (_, i) => store.peek(first + i)));
+    out.push(sliceChunks(chunks, first, pStart, pEnd));
+  }
+  if (out.length === 1) return out[0];
+  const total = out.reduce((n, c) => n + c.length, 0);
+  const merged = new Uint8Array(total);
+  let off = 0;
+  for (const c of out) { merged.set(c, off); off += c.length; }
+  return merged;
+}
+
 export function closeMultiPartStream(s) {
   const parts = s.multiPartContext?.parts || [];
   for (const p of parts) {

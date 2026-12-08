@@ -104,7 +104,7 @@ export function formatNextLabel(title, nextFile) {
 }
 
 export function bindNextUp({ getTime, getDuration, playerEl, nextFile, title, onNext, onCancel }) {
-  if (!nextFile || typeof onNext !== 'function') return { check: () => {}, remove: () => {} };
+  if (!nextFile || typeof onNext !== 'function') return { check: () => {}, remove: () => {}, setCredits: () => {} };
   const COUNT = 10;
   const isSerie = title?.tipo === 'serie';
   // Para series: 45 segundos antes del final. Para sagas de películas: 5 minutos (300 segundos) antes.
@@ -114,6 +114,8 @@ export function bindNextUp({ getTime, getDuration, playerEl, nextFile, title, on
   let tickTimer = null;
   let autoDismissTimer = null;
   let el = null;
+  // Inicio de créditos marcado en los capítulos del archivo (segundos). Vacío si no hay marcas.
+  let credits = [];
 
   const triggerNext = () => {
     done = true;
@@ -235,6 +237,7 @@ export function bindNextUp({ getTime, getDuration, playerEl, nextFile, title, on
       setTimeout(() => playBtn?.focus({ preventScroll: true }), 30);
       // Se oculta a los 25s si no se pulsa, para permitir ver el final de la película tranquilamente
       autoDismissTimer = setTimeout(() => {
+        done = true; // sin esto volvía a aparecer en el siguiente tick de progreso
         remove();
       }, 25000);
     }
@@ -244,9 +247,19 @@ export function bindNextUp({ getTime, getDuration, playerEl, nextFile, title, on
     if (done) return;
     const dur = Number(getDuration()) || 0;
     const cur = Number(getTime()) || 0;
+    // Si el archivo marca los créditos, el aviso sale justo cuando empiezan
+    const creditsAt = dur > 0 ? credits.find(t => t >= dur * 0.5 && t < dur - 3) : undefined;
+    if (creditsAt != null) {
+      if (cur >= creditsAt) startCountdown();
+      return;
+    }
     if (dur > (windowSec + 10) && cur >= dur - windowSec) startCountdown();
     else if (dur <= (windowSec + 10) && dur > 30 && cur >= dur - 30) startCountdown();
   };
 
-  return { check, remove };
+  const setCredits = (list) => {
+    credits = Array.isArray(list) ? list.filter(Number.isFinite).sort((a, b) => a - b) : [];
+  };
+
+  return { check, remove, setCredits };
 }

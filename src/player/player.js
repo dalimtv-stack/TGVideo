@@ -17,6 +17,7 @@ import { reportMissingFile } from '../sync/channelRecheck.js';
 import { ensureConnected } from '../core/telegram.js';
 import { bindWakeLock } from './wakeLock.js';
 import { bindLoadingGate } from './loadingGate.js';
+import { scheduleCreditsDetection } from './creditsDetector.js';
 
 export function formatPlayerTitle(title, file) {
   if (!title) return file?.label || 'Reproduciendo';
@@ -581,6 +582,7 @@ export async function playNative({
       stream = openStream({ client, peer, media: msg.media, size, mime, name: file.label || 'video', file });
       if (cancelled) { stream.close(); return; }
       url = stream.url;
+      scheduleCreditsDetection(stream, (list) => nextUp.setCredits(list));
     } else {
       status.textContent = 'Descargando desde Telegram…';
       const buffer = await client.downloadMedia(msg.media, {
@@ -1288,6 +1290,7 @@ export async function playArtplayer({
         onNext?.(nf);
       },
     });
+    if (stream) scheduleCreditsDetection(stream, (list) => nextUp.setCredits(list));
 
     let lastSaved = 0;
     let audioOnlyChecked = false;

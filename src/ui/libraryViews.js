@@ -13,7 +13,7 @@ import { groupTitles, unbundleTitles, needsTmdbEnrichment } from '../library/tit
 import { getOverride, getOverrideByTmdbId } from '../metadata/overrides.js';
 import { prettyEpisodeName, isSeriesSynopsis, isGenericEpisodeTitle } from '../library/parse.js';
 import { extractTitleAndYear } from '../metadata/tmdb.js';
-import { getSagaMovieGroups } from './home.js';
+import { resolveNextFile } from './nextFile.js';
 import { showCollectionPicker } from './collectionPicker.js';
 import { assignMovieToCollection, removeMovieFromCollection } from '../metadata/collections.js';
 import { renderAgeBadgeHtml } from './ageRating.js';
@@ -969,70 +969,8 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
   const play = (f, targetTitle = t) => {
     const p = loadProgress(profile.id)[f.key];
     setBackHandler(null);
-    // Siguiente archivo en la lista (episodio / saga / versiones)
-    let nextFile = null;
-    let nextTitle = targetTitle;
-    const allTitles = getTitles() || [];
-
-    if (targetTitle.isSaga) {
-      const yearOf = (x) => Number(x.metadata?.date?.slice(0, 4) || x.fileName?.match(/\b(?:19|20)\d{2}\b/)?.[0] || 9999);
-      const sortedSaga = [...(targetTitle.archivos || [])].sort((a, b) => (
-        yearOf(a) - yearOf(b) ||
-        (Number(b.size) || 0) - (Number(a.size) || 0) ||
-        (a.label || '').localeCompare(b.label || '', 'es', { numeric: true })
-      ));
-      const curFilmId = f.metadata?.id || f.tmdbId || f.sagaName || f.label;
-      nextFile = sortedSaga.find(x => {
-        const xFilmId = x.metadata?.id || x.tmdbId || x.sagaName || x.label;
-        if (xFilmId === curFilmId) return false;
-        return yearOf(x) > yearOf(f) || (yearOf(x) === yearOf(f) && sortedSaga.indexOf(x) > sortedSaga.indexOf(f));
-      }) || null;
-
-      if (nextFile) {
-        const standaloneNext = allTitles.find(x => !x.isSaga && !x.isVirtualSaga && x.archivos?.some(a => a.key === nextFile.key));
-        if (standaloneNext) nextTitle = standaloneNext;
-      }
-    } else if (targetTitle.tipo === 'serie') {
-      let list = targetTitle.archivos || [];
-      if (f.season != null) {
-        list = list.filter(x => Number(x.season) === Number(f.season));
-        list = [...list].sort((a, b) => (a.episode || 0) - (b.episode || 0));
-      }
-      const idx = list.findIndex(x => String(x.key) === String(f.key));
-      nextFile = idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null;
-    } else {
-      // Película individual (ej. Scream 1 seleccionada desde Películas, Seguir viendo o Novedades):
-      // Buscar si pertenece a una saga (canal físico o colección virtual TMDB) para reproducir la siguiente parte (ej. Scream 2)
-      const sagaGroups = getSagaMovieGroups(allTitles);
-      const targetGroup = sagaGroups.find(g =>
-        g.movies.some(m => String(m.id) === String(targetTitle.id) || m.archivos?.some(a => a.key === f.key))
-      );
-
-      if (targetGroup && targetGroup.movies.length > 1) {
-        const curIdx = targetGroup.movies.findIndex(m =>
-          String(m.id) === String(targetTitle.id) || m.archivos?.some(a => a.key === f.key)
-        );
-        if (curIdx >= 0 && curIdx < targetGroup.movies.length - 1) {
-          const nextMovie = targetGroup.movies[curIdx + 1];
-          nextTitle = nextMovie;
-          nextFile = nextMovie.archivos?.[0] || null;
-          if (nextFile) {
-            nextFile = {
-              ...nextFile,
-              sagaName: nextMovie.metadata?.name || nextMovie.nombre || nextFile.label,
-              titleName: nextMovie.metadata?.name || nextMovie.nombre,
-            };
-          }
-        }
-      }
-
-      // Si no pertenece a saga o es la última parte, buscar entre versiones del mismo título si existen
-      if (!nextFile) {
-        let list = targetTitle.archivos || [];
-        const idx = list.findIndex(x => String(x.key) === String(f.key));
-        nextFile = idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null;
-      }
-    }
+    // Siguiente archivo: episodio (cruza temporadas), saga o versiones
+    const { nextFile, nextTitle } = resolveNextFile(f, targetTitle, getTitles() || []);
 
     playFile({
       client: tg.getClient(), peerOf: tg.peerOf, file: f, title: targetTitle, profile,

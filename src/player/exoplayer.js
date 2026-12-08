@@ -5,6 +5,7 @@ import { getStream, readRange, openStream } from './stream.js';
 import { reportMissingFile } from '../sync/channelRecheck.js';
 import { ensureConnected, resetExportedSenders } from '../core/telegram.js';
 import { formatTime, showToast, bindNextUp } from './ui-helpers.js';
+import { scheduleCreditsDetection } from './creditsDetector.js';
 import { saveProgress } from './progress.js';
 import { getDeviceSettings } from '../ui/settings.js';
 import { badgeText, badgeTitle, nextPlayerId, playerLabel, setDevicePlayer } from './playerPrefs.js';
@@ -452,6 +453,7 @@ export async function playExoPlayer(opts) {
   let endedListener = null;
   let metricListener = null;
   let nextUp = null;
+  let stopCredits = null;
 
   const closePlayer = async ({ isSwitching = false } = {}) => {
     if (destroyed) return;
@@ -468,6 +470,7 @@ export async function playExoPlayer(opts) {
     clearTimeout(dpadScrubDebounceTimer);
     keepScreenOn(false);
     if (nextUp?.remove) nextUp.remove();
+    stopCredits?.();
     try {
       if (rangeListener?.remove) await rangeListener.remove();
       if (readyListener?.remove) await readyListener.remove();
@@ -643,6 +646,7 @@ export async function playExoPlayer(opts) {
         onNext?.(nf);
       },
     });
+    stopCredits = scheduleCreditsDetection(stream, (list) => nextUp?.setCredits(list));
 
     progressListener = await ExoPlayerPlugin.addListener('onPlaybackProgress', (ev) => {
       if (destroyed) return;
