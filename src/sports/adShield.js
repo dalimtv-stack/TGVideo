@@ -357,18 +357,96 @@ const VIEWER_SCRIPT = String.raw`
     }
     return el;
   }
-  var STYLE = '[data-tgv-player]{position:fixed!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;min-width:0!important;margin:0!important;padding:0!important;z-index:2147483646!important;transform:none!important;background:#000!important;border:0!important}'
+  var STYLE = '[data-tgv-player]{position:fixed!important;top:0!important;left:0!important;right:0!important;bottom:var(--tgv-srv-h,0px)!important;width:100vw!important;height:calc(100vh - var(--tgv-srv-h,0px))!important;max-width:none!important;max-height:none!important;min-width:0!important;margin:0!important;padding:0!important;z-index:2147483646!important;transform:none!important;background:#000!important;border:0!important}'
     + '[data-tgv-player] video,[data-tgv-player] iframe{width:100%!important;height:100%!important;max-height:none!important}'
     + '[data-tgv-keep]{transform:none!important;filter:none!important;contain:none!important;will-change:auto!important;perspective:none!important}'
     + 'html,body{overflow:hidden!important;background:#000!important}'
-    + 'body *:not([data-tgv-keep]):not([data-tgv-player]):not([data-tgv-player] *){visibility:hidden!important}';
+    + 'body *:not([data-tgv-keep]):not([data-tgv-player]):not([data-tgv-player] *):not([data-tgv-servers]):not([data-tgv-servers] *){visibility:hidden!important}'
+    // Zona de servidores / fuentes de la web: barra fija debajo del reproductor, siempre visible y pulsable
+    + '[data-tgv-servers]{position:fixed!important;left:0!important;right:0!important;bottom:0!important;top:auto!important;width:100vw!important;max-width:none!important;height:auto!important;max-height:34vh!important;overflow:auto!important;margin:0!important;padding:6px 10px!important;box-sizing:border-box!important;z-index:2147483647!important;transform:none!important;background:#0b0b0f!important;color:#fff!important;border:0!important;border-top:1px solid #2a2a33!important}'
+    + '[data-tgv-servers],[data-tgv-servers] *{visibility:visible!important}'
+    + '[data-tgv-servers] [class*="list" i]{display:flex!important;flex-wrap:wrap!important;gap:8px!important;align-items:center!important}'
+    + '[data-tgv-servers] a[download],[data-tgv-servers] a[href*=".apk"],[data-tgv-servers] a[href*="t.me/"],[data-tgv-servers] a[href*="telegram."],[data-tgv-servers] [class*="apk"],[data-tgv-servers] [class*="tips"]{display:none!important}';
   var focused = null;
+  var servers = null;
   function releaseFocus(){
     try {
-      document.querySelectorAll('[data-tgv-keep],[data-tgv-player]').forEach(function(n){ n.removeAttribute('data-tgv-keep'); n.removeAttribute('data-tgv-player'); });
+      document.querySelectorAll('[data-tgv-keep],[data-tgv-player],[data-tgv-servers]').forEach(function(n){ n.removeAttribute('data-tgv-keep'); n.removeAttribute('data-tgv-player'); n.removeAttribute('data-tgv-servers'); });
       var st = document.getElementById('tgv-focus-style'); if (st) st.remove();
+      document.documentElement.style.removeProperty('--tgv-srv-h');
     } catch(e){}
     focused = null;
+    servers = null;
+  }
+
+  // Selector de servidores / fuentes de la propia web ("Servidores", "Server 1", "Opción 2", "Link HD"…).
+  // Se busca solo en la página principal y fuera del reproductor; se elige el contenedor más externo.
+  // Se usa textContent (no innerText): con el reproductor ya aislado el resto está oculto y innerText sale vacío.
+  var SRV_SEL = '[class*="server" i],[id*="server" i],[class*="servidor" i],[id*="servidor" i],[class*="mirror" i],[class*="stream-list" i],[class*="streamlist" i],[class*="source-list" i],[class*="sources" i],[class*="channel-list" i],[class*="link-list" i],[class*="links-list" i],[class*="opciones" i]';
+  var SRV_TEXT = /^(servidor(es)?|servers?|server\s*\d+|opci[oó]n\s*\d+|option\s*\d+|link\s*\d+|enlace\s*\d+|fuente\s*\d+|source\s*\d+|canal\s*\d+|stream\s*\d+)\b/i;
+  function clickableCount(el){
+    var n = 0;
+    try {
+      el.querySelectorAll('a, button, li, [onclick], [role="button"], [class*="item" i], [class*="btn" i]').forEach(function(c){
+        var t = (c.textContent || '').trim();
+        if (t && t.length <= 40) n++;
+      });
+    } catch(e){}
+    return n;
+  }
+  function serversOk(el, player){
+    if (!el || el === document.body || el === document.documentElement) return false;
+    if (el.contains(player) || player.contains(el)) return false;
+    if (el.closest('[data-tgv-player]')) return false;
+    var txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!txt || txt.length > 1500) return false;
+    var r = el.getBoundingClientRect();
+    if (r.width < 60 && r.height < 20) return false;
+    return clickableCount(el) >= 1;
+  }
+  function findServers(player){
+    if (window !== window.top || !player) return null;
+    var list = [];
+    try { document.querySelectorAll(SRV_SEL).forEach(function(el){ if (serversOk(el, player)) list.push(el); }); } catch(e){}
+    // Sin clases reconocibles: título visible "Servidores", "Server 1"… y se sube a su bloque
+    if (!list.length) {
+      try {
+        document.querySelectorAll('body *').forEach(function(el){
+          if (el.childElementCount > 2) return;
+          var t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!t || t.length > 30 || !SRV_TEXT.test(t)) return;
+          var b = el;
+          for (var i = 0; i < 4 && b.parentElement && b.parentElement !== document.body; i++) {
+            if (clickableCount(b) >= 2) break;
+            b = b.parentElement;
+          }
+          if (serversOk(b, player)) list.push(b);
+        });
+      } catch(e){}
+    }
+    // El más externo (no contenido en otro candidato)
+    var outer = list.filter(function(el){ return !list.some(function(o){ return o !== el && o.contains(el); }); });
+    if (!outer.length) return null;
+    outer.sort(function(a, b){ return clickableCount(b) - clickableCount(a); });
+    return outer[0];
+  }
+  function applyServers(){
+    if (!focused) return;
+    if (servers && document.contains(servers) && servers.hasAttribute('data-tgv-servers')) { measureServers(); return; }
+    servers = null;
+    var el = findServers(focused);
+    if (!el) { document.documentElement.style.removeProperty('--tgv-srv-h'); return; }
+    el.setAttribute('data-tgv-servers', '');
+    for (var p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) p.setAttribute('data-tgv-keep', '');
+    servers = el;
+    measureServers();
+  }
+  function measureServers(){
+    try {
+      var h = servers ? Math.ceil(servers.getBoundingClientRect().height) : 0;
+      var max = Math.round((window.innerHeight || 720) * 0.34);
+      document.documentElement.style.setProperty('--tgv-srv-h', Math.min(h, max) + 'px');
+    } catch(e){}
   }
   // Solo se aísla el reproductor si la página ES un reproductor. En listados / portadas (muchos enlaces,
   // iframes pequeños de banners) no se toca nada: así se puede pulsar cualquier elemento.
@@ -392,13 +470,14 @@ const VIEWER_SCRIPT = String.raw`
   }
   function applyFocus(){
     if (!FOCUS || !document.body) return;
-    if (focused) { if (document.contains(focused)) return; releaseFocus(); }
+    if (focused) { if (document.contains(focused)) { applyServers(); return; } releaseFocus(); }
     var el = findPlayer();
     if (!el || !isPlayerPage(el)) return;
     el.setAttribute('data-tgv-player', '');
     for (var p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) p.setAttribute('data-tgv-keep', '');
     if (!document.getElementById('tgv-focus-style')) { var st = document.createElement('style'); st.id = 'tgv-focus-style'; st.textContent = STYLE; (document.head || document.documentElement).appendChild(st); }
     focused = el;
+    applyServers();
   }
   function sweep(){
     try {
