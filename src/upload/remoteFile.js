@@ -5,6 +5,7 @@
 // (como máximo unos pocos MB a la vez) y se envían directamente al canal.
 //
 // - Web: fetch con cabecera Range (el servidor debe permitir CORS; Jellyfin lo hace por defecto).
+// Lo usan la subida desde Jellyfin (jellyfinSource.js) y desde cualquier URL (urlSource.js).
 // - APK: CapacitorHttp (sin CORS ni bloqueo de contenido mixto http/https).
 import { CapacitorHttp } from '@capacitor/core';
 
@@ -196,6 +197,14 @@ export class RemoteFile {
   /** Duración, dimensiones y miniatura conocidas de antemano (equivalente a probeVideo). */
   async probe() {
     const info = this.probeInfo || {};
+    if (typeof info.probe === 'function') {
+      try {
+        const r = await info.probe();
+        return { duration: r?.duration || 0, width: r?.width || 0, height: r?.height || 0, thumb: r?.thumb || null };
+      } catch (_) {
+        return { duration: 0, width: 0, height: 0, thumb: null };
+      }
+    }
     let thumb = null;
     if (typeof info.getThumb === 'function') {
       try { thumb = await info.getThumb(); } catch (_) { thumb = null; }
