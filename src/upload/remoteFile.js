@@ -5,14 +5,23 @@
 // (como máximo unos pocos MB a la vez) y se envían directamente al canal.
 //
 // - Web: fetch con cabecera Range (el servidor debe permitir CORS; Jellyfin lo hace por defecto).
-// Lo usan la subida desde Jellyfin (jellyfinSource.js) y desde cualquier URL (urlSource.js).
 // - APK: CapacitorHttp (sin CORS ni bloqueo de contenido mixto http/https).
+// Lo usan la subida desde Jellyfin (jellyfinSource.js) y desde cualquier URL (urlSource.js).
+//
+// Pensado para conexiones móviles inestables:
+// - Ninguna lectura puede quedarse colgada: en la web se corta si pasan STALL_MS sin recibir datos;
+//   en la APK hay un tiempo máximo por bloque según su tamaño.
+// - Los fallos de red se reintentan sin límite de intentos (con espera creciente y esperando a que
+//   vuelva la conexión) hasta MAX_OFFLINE_MS seguidos sin poder leer nada.
+// - Al pausar la tarea se cortan las lecturas en curso y no se precarga nada; al reanudar se repiten.
 import { CapacitorHttp } from '@capacitor/core';
 
-const BLOCK_SIZE = 4 * 1024 * 1024; // Se descarga en bloques de 4 MB y se trocea en partes de 512 KB
-const MAX_CACHED_BLOCKS = 6;         // ~24 MB de memoria como máximo
-const MAX_RETRIES = 6;
-const REQUEST_TIMEOUT_MS = 60000;
+const BLOCK_SIZE = 2 * 1024 * 1024;  // Bloques de 2 MB (se trocean en partes de 512 KB para Telegram)
+const MAX_CACHED_BLOCKS = 8;         // ~16 MB de memoria como máximo
+const STALL_MS = 25000;              // Web: sin recibir ningún byte en este tiempo → cortar y reintentar
+const CONNECT_TIMEOUT_MS = 20000;
+const MIN_NATIVE_SPEED = 24 * 1024;  // APK: tiempo máximo por bloque suponiendo al menos 24 KB/s
+const MAX_OFFLINE_MS = 10 * 60 * 1000;
 
 export function isNativeAndroid() {
   return typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.() || window.Capacitor?.platform === 'android');
@@ -29,71 +38,130 @@ function sleep(ms) {
   return new Promise(r => setTimeout(r, ms));
 }
 
+function isOffline() {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+/** Espera a que el dispositivo vuelva a tener red (o como mucho maxMs). */
+function waitForOnline(maxMs) {
+  if (!isOffline() || typeof window === 'undefined') return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); window.removeEventListener('online', done); resolve(); };
+    const timer = setTimeout(done, maxMs);
+    window.addEventListener('online', done);
+  });
+}
+
+function httpError(status) {
+  const err = new Error(
+    status === 401 || status === 403 ? `Acceso denegado por el servidor (HTTP ${status}). Revisa la clave API, el permiso de descarga o si el enlace ha caducado.`
+      : status === 404 ? 'El archivo ya no existe en el servidor (HTTP 404)'
+        : status === 416 ? 'El servidor rechazó el rango pedido (HTTP 416); puede que el archivo haya cambiado'
+          : `Error del servidor (HTTP ${status})`
+  );
+  err.httpStatus = status;
+  return err;
+}
+
+function noRangeError() {
+  const err = new Error('El servidor no admite descargas parciales (Range); no se puede subir sin descargarlo entero');
+  err.fatal = true;
+  return err;
+}
+
 /**
  * Lee el rango [start, end) (end exclusivo) de una URL. Devuelve Uint8Array.
  * Lanza error si el servidor ignora el Range y devuelve el archivo completo.
+ * opts.signal permite cortar la lectura (p. ej. al pausar).
  */
-export async function fetchRange(url, start, end, headers = {}) {
+export async function fetchRange(url, start, end, headers = {}, opts = {}) {
   const rangeHeader = `bytes=${start}-${end - 1}`;
   const expected = end - start;
+  const { signal = null } = opts;
+  if (signal?.aborted) throw signal.reason || new Error('Lectura interrumpida');
+
   if (isNativeAndroid() && CapacitorHttp?.request) {
-    const res = await CapacitorHttp.request({
-      method: 'GET',
-      url,
-      headers: { ...headers, Range: rangeHeader },
-      responseType: 'arraybuffer',
-      connectTimeout: REQUEST_TIMEOUT_MS,
-      readTimeout: REQUEST_TIMEOUT_MS,
-    });
-    if (res.status !== 206 && !(res.status === 200 && start === 0)) {
-      throw httpError(res.status);
+    // CapacitorHttp no se puede cancelar ni da progreso: tiempo máximo según el tamaño y se
+    // abandona la respuesta si se pausa (la petición nativa termina sola en segundo plano).
+    const maxMs = CONNECT_TIMEOUT_MS + Math.ceil(expected / MIN_NATIVE_SPEED) * 1000;
+    let timer = null;
+    let onAbort = null;
+    try {
+      const res = await Promise.race([
+        CapacitorHttp.request({
+          method: 'GET',
+          url,
+          headers: { ...headers, Range: rangeHeader },
+          responseType: 'arraybuffer',
+          connectTimeout: CONNECT_TIMEOUT_MS,
+          readTimeout: STALL_MS,
+        }),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('El servidor de origen tarda demasiado en enviar datos')), maxMs); }),
+        new Promise((_, reject) => {
+          if (!signal) return;
+          onAbort = () => reject(signal.reason || new Error('Lectura interrumpida'));
+          signal.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]);
+      if (res.status === 200 && start > 0) throw noRangeError();
+      if (res.status !== 206 && res.status !== 200) throw httpError(res.status);
+      const bytes = typeof res.data === 'string' ? base64ToBytes(res.data) : new Uint8Array(res.data || []);
+      if (bytes.length < expected) throw new Error(`Respuesta incompleta del servidor (${bytes.length}/${expected} bytes)`);
+      return bytes.length > expected ? bytes.subarray(0, expected) : bytes;
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) signal.removeEventListener('abort', onAbort);
     }
-    const bytes = typeof res.data === 'string' ? base64ToBytes(res.data) : new Uint8Array(res.data || []);
-    if (bytes.length < expected) throw new Error(`Respuesta incompleta del servidor (${bytes.length}/${expected} bytes)`);
-    return bytes.length > expected ? bytes.subarray(0, expected) : bytes;
   }
 
-  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = setTimeout(() => ctrl?.abort(), REQUEST_TIMEOUT_MS);
+  // Web: se lee el cuerpo poco a poco y se corta si deja de llegar información
+  const ctrl = new AbortController();
+  const onAbort = () => ctrl.abort(signal.reason);
+  if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  let stallTimer = null;
+  let stalled = false;
+  const armStall = () => {
+    clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => { stalled = true; ctrl.abort(); }, STALL_MS);
+  };
   try {
-    const res = await fetch(url, { headers: { ...headers, Range: rangeHeader }, signal: ctrl?.signal, cache: 'no-store' });
-    if (res.status === 200 && start > 0) {
-      ctrl?.abort();
-      throw new Error('El servidor no admite descargas parciales (Range); no se puede subir sin descargarlo entero');
-    }
+    armStall();
+    const res = await fetch(url, { headers: { ...headers, Range: rangeHeader }, signal: ctrl.signal, cache: 'no-store' });
+    if (res.status === 200 && start > 0) throw noRangeError();
     if (!res.ok) throw httpError(res.status);
-    if (res.status === 200) {
-      // Servidor sin Range pero empezamos en 0: leer solo lo necesario y cortar
+    const out = new Uint8Array(expected);
+    let got = 0;
+    if (res.body?.getReader) {
       const reader = res.body.getReader();
-      const out = new Uint8Array(expected);
-      let got = 0;
       while (got < expected) {
+        armStall();
         const { done, value } = await reader.read();
         if (done) break;
         const take = Math.min(value.length, expected - got);
         out.set(value.subarray(0, take), got);
         got += take;
       }
-      try { ctrl?.abort(); } catch (_) {}
-      if (got < expected) throw new Error(`Respuesta incompleta del servidor (${got}/${expected} bytes)`);
-      return out;
+      // Si el servidor ignoró el Range (200 desde 0) no seguir descargando el resto
+      try { reader.cancel(); } catch (_) {}
+    } else {
+      const buf = new Uint8Array(await res.arrayBuffer());
+      got = Math.min(buf.length, expected);
+      out.set(buf.subarray(0, got));
     }
-    const buf = new Uint8Array(await res.arrayBuffer());
-    if (buf.length < expected) throw new Error(`Respuesta incompleta del servidor (${buf.length}/${expected} bytes)`);
-    return buf.length > expected ? buf.subarray(0, expected) : buf;
+    if (got < expected) throw new Error(`Respuesta incompleta del servidor (${got}/${expected} bytes)`);
+    return out;
+  } catch (err) {
+    if (stalled) throw new Error('El servidor de origen dejó de enviar datos');
+    if (signal?.aborted) throw signal.reason || err;
+    throw err;
   } finally {
-    clearTimeout(timer);
+    clearTimeout(stallTimer);
+    if (signal) signal.removeEventListener('abort', onAbort);
   }
 }
 
-function httpError(status) {
-  const err = new Error(
-    status === 401 || status === 403 ? `Acceso denegado por el servidor (HTTP ${status}). Revisa la clave API o el permiso de descarga.`
-      : status === 404 ? 'El archivo ya no existe en el servidor (HTTP 404)'
-        : `Error del servidor (HTTP ${status})`
-  );
-  err.httpStatus = status;
-  return err;
+class PausedError extends Error {
+  constructor() { super('Lectura en pausa'); this.paused = true; }
 }
 
 /** Origen compartido por todos los trozos (slice) de un mismo archivo remoto: caché de bloques. */
@@ -103,6 +171,52 @@ class RemoteSource {
     this.size = size;
     this.headers = headers || {};
     this.blocks = new Map(); // índice -> Promise<Uint8Array>
+    this.inflight = new Set(); // AbortController de las lecturas en curso
+    this.control = null;
+    this.listeners = null;
+  }
+
+  /** Une el archivo a la tarea de la barra de subidas (pausa, cancelación y avisos de estado). */
+  attachTask(control) {
+    this.detachTask();
+    this.control = control || null;
+    const taskId = control?.taskId != null ? String(control.taskId) : null;
+    if (!taskId || typeof document === 'undefined') return;
+    const onPause = (e) => { if (String(e?.detail?.taskId) === taskId) this.abortInflight(new PausedError()); };
+    const onCancel = (e) => { if (String(e?.detail?.taskId) === taskId) this.abortInflight(new Error('Subida cancelada por el usuario')); };
+    document.addEventListener('tgv:task-paused', onPause);
+    document.addEventListener('tgv:task-cancelled', onCancel);
+    document.addEventListener('tgv:task-restarted', onCancel);
+    this.listeners = { onPause, onCancel };
+  }
+
+  detachTask() {
+    if (this.listeners && typeof document !== 'undefined') {
+      document.removeEventListener('tgv:task-paused', this.listeners.onPause);
+      document.removeEventListener('tgv:task-cancelled', this.listeners.onCancel);
+      document.removeEventListener('tgv:task-restarted', this.listeners.onCancel);
+    }
+    this.listeners = null;
+    this.control = null;
+  }
+
+  abortInflight(reason) {
+    for (const c of this.inflight) { try { c.abort(reason); } catch (_) {} }
+    this.inflight.clear();
+    // Las lecturas cortadas esperan a que se reanude y vuelven a pedir su bloque
+  }
+
+  isCancelled() {
+    try { return Boolean(this.control?.isCancelled?.()); } catch (_) { return false; }
+  }
+
+  isPaused() {
+    try { return Boolean(this.control?.isPaused?.()); } catch (_) { return false; }
+  }
+
+  status(msg) {
+    if (this.isPaused()) return;
+    try { this.control?.onStatus?.(msg); } catch (_) {}
   }
 
   getBlock(idx) {
@@ -126,18 +240,44 @@ class RemoteSource {
   }
 
   async downloadWithRetry(start, end) {
+    let attempt = 0;
+    let failingSince = 0;
     let lastErr = null;
-    for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    for (;;) {
+      if (this.isCancelled()) throw new Error('Subida cancelada por el usuario');
+      if (this.isPaused() && typeof this.control?.waitIfPaused === 'function') {
+        await this.control.waitIfPaused();
+        if (this.isCancelled()) throw new Error('Subida cancelada por el usuario');
+      }
+      const ctrl = new AbortController();
+      this.inflight.add(ctrl);
       try {
-        return await fetchRange(this.url, start, end, this.headers);
+        const bytes = await fetchRange(this.url, start, end, this.headers, { signal: ctrl.signal });
+        if (attempt > 0) console.info(`[remoteFile] Conexión con el origen recuperada tras ${attempt} reintento(s)`);
+        return bytes;
       } catch (err) {
+        if (err?.paused || this.isPaused()) continue; // al reanudar se vuelve a pedir el bloque
+        if (this.isCancelled()) throw new Error('Subida cancelada por el usuario');
+        if (err?.fatal) throw err;
+        if (err?.httpStatus && [401, 403, 404, 410, 416].includes(err.httpStatus)) throw err;
         lastErr = err;
-        if (err?.httpStatus && [401, 403, 404].includes(err.httpStatus)) throw err;
-        if (/no admite descargas parciales/.test(err?.message || '')) throw err;
-        await sleep(800 * Math.min(attempt + 1, 5));
+        attempt++;
+        if (!failingSince) failingSince = Date.now();
+        if (Date.now() - failingSince > MAX_OFFLINE_MS) {
+          throw new Error(`Sin poder leer del servidor de origen durante 10 minutos: ${lastErr?.message || lastErr}`);
+        }
+        const waitMs = Math.min(15000, 1000 * 2 ** Math.min(attempt - 1, 4));
+        const offline = isOffline();
+        console.warn(`[remoteFile] Fallo leyendo bytes ${start}-${end - 1} (intento ${attempt}${offline ? ', sin red' : ''}):`, err?.message || err);
+        this.status(offline
+          ? '📶 Sin conexión. La subida seguirá sola cuando vuelva la red…'
+          : `📶 Conexión inestable con el servidor de origen, reintentando en ${Math.round(waitMs / 1000)} s (intento ${attempt})…`);
+        if (offline) await waitForOnline(MAX_OFFLINE_MS);
+        else await sleep(waitMs);
+      } finally {
+        this.inflight.delete(ctrl);
       }
     }
-    throw lastErr || new Error('No se pudo leer el archivo remoto');
   }
 
   async read(start, end) {
@@ -151,9 +291,9 @@ class RemoteSource {
       const to = Math.min(block.length, end - blockStart);
       out.set(block.subarray(from, to), pos - start);
       pos = blockStart + to;
-      // Precarga del siguiente bloque para que Telegram no espere a la red
+      // Precarga del siguiente bloque para que Telegram no espere a la red (no en pausa)
       const nextIdx = idx + 1;
-      if (nextIdx * BLOCK_SIZE < this.size && !this.blocks.has(nextIdx)) this.getBlock(nextIdx).catch(() => {});
+      if (!this.isPaused() && nextIdx * BLOCK_SIZE < this.size && !this.blocks.has(nextIdx)) this.getBlock(nextIdx).catch(() => {});
     }
     return out;
   }
@@ -176,6 +316,18 @@ export class RemoteFile {
     this._end = end == null ? size : end;
     this.size = this._end - this._start;
     this.lastModified = Date.now();
+  }
+
+  /**
+   * Une el archivo a su tarea de subida: { taskId, isCancelled, isPaused, waitIfPaused, onStatus }.
+   * Vale para todos los trozos (slice), que comparten origen.
+   */
+  attachTask(control) {
+    this._source.attachTask(control);
+  }
+
+  detachTask() {
+    this._source.detachTask();
   }
 
   slice(start = 0, end = this.size) {
