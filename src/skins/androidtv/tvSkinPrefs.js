@@ -92,7 +92,13 @@ function mergeSeenData(a = {}, b = {}) {
 /** Incorpora lo que llegó de Telegram (otro dispositivo) a este equipo. Llamar tras pullProfile. */
 export function mergeRemoteSeen(profileId, remoteSeen) {
   if (!profileId || !remoteSeen || typeof remoteSeen !== 'object') return;
-  saveSeen(profileId, mergeSeenData(loadSeen(profileId), remoteSeen));
+  const before = loadSeen(profileId);
+  const next = mergeSeenData(before, remoteSeen);
+  saveSeen(profileId, next);
+  // Solo si ha cambiado algo: el Inicio de la TV actualiza el texto de sus contadores (tvLive.js)
+  if (JSON.stringify(before) !== JSON.stringify(next) && typeof window !== 'undefined') {
+    try { window.dispatchEvent(new CustomEvent('tgvideo:tv-seen-changed', { detail: { profileId } })); } catch (_) {}
+  }
 }
 
 // Subida agrupada: entrar y salir de categorías no debe subir el JSON del perfil cada vez.
