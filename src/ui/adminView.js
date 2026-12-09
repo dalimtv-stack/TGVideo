@@ -4,6 +4,8 @@ import { setBackHandler } from './dpad.js';
 import { applyProfileScale, profileAvatar } from './settings.js';
 import { resolveTitleAgeRating } from './ageRating.js';
 import { createKV } from '../core/kv.js';
+import { patchRemoteProfile } from '../settings/profileSync.js';
+import { stampProfileFields } from '../sync/profileFields.js';
 import { renderChannelsTab } from './adminChannels.js';
 import { renderForwardedTab } from './adminForwarded.js';
 import { renderUploadTab } from './adminUpload.js';
@@ -187,6 +189,8 @@ export async function showAdminView({ tg, sync, profile, titles = [], onBack }) 
       };
     });
 
+    const initialAges = new Map(workingProfiles.map(p => [p.id || p.name, p.maxAgeRating]));
+
     if (workingProfiles.length === 0) {
       container.innerHTML = `<p style="color:#aaa;">No se encontraron perfiles registrados en esta cuenta.</p>`;
       return;
@@ -253,18 +257,21 @@ export async function showAdminView({ tg, sync, profile, titles = [], onBack }) 
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem(`tgvideo_max_age_${pId}`, p.maxAgeRating);
           }
-          if (sync?.pushProfile) {
-            await sync.pushProfile({
-              profile: {
-                ...p,
-                maxAgeRating: p.maxAgeRating,
-              }
-            });
-          }
+          // Solo los perfiles cambiados, y sobre el JSON remoto: antes se subía la copia en caché de
+          // cada perfil y se perdía el progreso que ese perfil tenía guardado desde otros equipos.
+          if (initialAges.get(pId) === p.maxAgeRating) continue;
+          stampProfileFields(p, ['maxAgeRating']);
+          const ts = p.fields_updated_at.maxAgeRating;
+          await patchRemoteProfile({ ...p, id: pId }, sync, remoteProfile => ({
+            ...remoteProfile,
+            maxAgeRating: p.maxAgeRating,
+            fields_updated_at: { ...(remoteProfile.fields_updated_at || {}), maxAgeRating: ts },
+          }), `edad del perfil ${pId}`);
+          initialAges.set(pId, p.maxAgeRating);
         }
         if (profile) {
           const updatedSelf = workingProfiles.find(x => (x.id || x.name) === (profile.id || profile.name));
-          if (updatedSelf) profile.maxAgeRating = updatedSelf.maxAgeRating;
+          if (updatedSelf) { profile.maxAgeRating = updatedSelf.maxAgeRating; if (updatedSelf.fields_updated_at) profile.fields_updated_at = { ...(profile.fields_updated_at || {}), ...updatedSelf.fields_updated_at }; }
         }
         saveBtn.textContent = '✓ Guardado correctamente';
         setTimeout(() => {
