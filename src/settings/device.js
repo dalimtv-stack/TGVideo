@@ -55,3 +55,9 @@ export function setDevicePosterSettings(size, quality) {
     localStorage.setItem('tgvideo_device_poster_quality', String(numQuality));
   }
 }
+/** La elección local de este equipo prevalece sobre copias antiguas del perfil en Telegram. */
+export function resolveDevicePlayer({ localPlayer, legacyLocalPlayer, devicePlayer, profilePlayer, androidApp = false } = {}) {
+  const valid = value => ['artplayer', 'native', 'exoplayer'].includes(value);
+  const chosen = [localPlayer, legacyLocalPlayer, devicePlayer, profilePlayer].find(valid) || 'artplayer';
+  return !androidApp && chosen === 'exoplayer' ? 'artplayer' : chosen;
+}

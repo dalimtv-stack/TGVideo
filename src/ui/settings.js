@@ -6,7 +6,7 @@ import { validateTvdbKey, clearTvdbCache } from '../metadata/tvdb.js';
 import { validateFanartKey } from '../metadata/fanart.js';
 import { loadProgress } from '../player/progress.js';
 import { getPosterCacheStats, optimizePosterCache, clearPosterCache, loadPoster } from '../metadata/posterCache.js';
-import { getDevicePosterSize, getDevicePosterQuality, setDevicePosterSettings } from '../settings/device.js';
+import { getDevicePosterSize, getDevicePosterQuality, setDevicePosterSettings, resolveDevicePlayer } from '../settings/device.js';
 import { getTelegramAccountType, setTelegramAccountType } from '../settings/account.js';
 import { pruneOverrides, getOverridesSizeBytes } from '../metadata/overrides.js';
 import { patchRemoteProfile, saveDeviceEntry } from '../settings/profileSync.js';
@@ -130,10 +130,10 @@ export function getDeviceSettings(profile) {
 
   const isAndroidApp = typeof window !== 'undefined' &&
     (window.Capacitor?.isNativePlatform?.() || window.Capacitor?.platform === 'android');
-  let chosenPlayer = devProfile.player || localPlayer || profile?.player || legacyLocalPlayer || 'artplayer';
-  if (!isAndroidApp && chosenPlayer === 'exoplayer') {
-    chosenPlayer = 'artplayer';
-  }
+  const chosenPlayer = resolveDevicePlayer({
+    localPlayer, legacyLocalPlayer, devicePlayer: devProfile.player,
+    profilePlayer: profile?.player, androidApp: Boolean(isAndroidApp),
+  });
 
   // Escala predeterminada: 0 (Enorme, escala 1.32)
   let defaultScaleIndex = 5; // '0 (predeterminado - valores actuales de Enorme 1.32)'

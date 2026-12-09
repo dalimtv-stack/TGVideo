@@ -82,12 +82,13 @@ public class LocalStreamServer {
 
     // Bloques por petición a la capa de Telegram y cuántos se piden por adelantado
     private static final long BIG_FILE_BYTES = 4L * 1024L * 1024L * 1024L; // > 4 GB
-    // Bloques pequeños y pocos por delante: cada bloque se convierte en varias descargas de 512 KB
-    // por la MISMA conexión de Telegram. Con 4 bloques de 4 MB por conexión de ExoPlayer se lanzaban
-    // más de 30 descargas a la vez, vencían los tiempos de espera y el vídeo se paraba. La lectura
-    // anticipada ya la hace la capa JS (readAhead.js), así que aquí basta con 2 bloques de 2 MB.
-    private static final long BLOCK_BYTES = 2L * 1024L * 1024L;
-    private static final long BIG_BLOCK_BYTES = 2L * 1024L * 1024L;
+    // Entregar cada trozo de Telegram en cuanto está listo: con 2 MB readRange esperaba
+    // cuatro descargas antes de entregar un solo byte a ExoPlayer. Una descarga lenta retenía
+    // también los otros tres trozos y vaciaba el búfer, especialmente después de un salto.
+    // La ventana de ~40 MB y la concurrencia siguen gestionadas por readAhead.js; aquí solo
+    // se evita esa espera adicional. Se mantiene una única respuesta HTTP para todo el rango.
+    private static final long BLOCK_BYTES = 512L * 1024L;
+    private static final long BIG_BLOCK_BYTES = 512L * 1024L;
     private static final int BLOCKS_AHEAD = 2;
     private static final int BIG_BLOCKS_AHEAD = 2;
 
@@ -437,7 +438,9 @@ public class LocalStreamServer {
                     if (headerSent && clientGone(socket, in)) break;
                     // Mantener 'ahead' bloques pedidos por delante
                     while (queue.size() < ahead && nextStart <= end) {
-                        long bEnd = Math.min(end, nextStart + blockSize - 1);
+                        // Alinear el final con Telegram también cuando el salto empieza a mitad
+                        // de un trozo: así nunca se esperan dos descargas para entregar un bloque.
+                        long bEnd = Math.min(end, nextStart + (blockSize - nextStart % blockSize) - 1);
                         queue.add(requestBlock(streamId, nextStart, bEnd));
                         nextStart = bEnd + 1;
                     }
