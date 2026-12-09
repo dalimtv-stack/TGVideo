@@ -8,6 +8,7 @@ import { normalizeMovieKey, seriesNameFromFile } from '../library/titles.js';
 import { getOverride, getOverrideByTmdbId } from '../metadata/overrides.js';
 import { EXT_CHANNEL_TITLES_CACHE, getEpisodeSeriesMove, filterSeriesFilesByMoves } from './externalTitlesCache.js';
 import { startUploadTask, updateUploadTask, isTaskCancelled } from './uploadTasks.js';
+import { notifyLibraryUpload, sentMessageIds } from '../library/uploadRefresh.js';
 import { groupEpisodeCopies, renderCopiesSection, bindCopiesSection, applyCopySelection } from './episodeCopies.js';
 import { esc, formatBytes, isGenericSeriesName, isGenericCategory, detectSeriesName, extractYear, knownKindOf, isSeriesTitle, formatSuggestedFileName } from './forwardHelpers.js';
 
@@ -863,6 +864,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
         percent: 5,
       });
 
+      const sentIds = []; // lo ya publicado, para que Novedades lo incorpore al terminar (aunque falle a medias)
       try {
         const targetPeer = await resolvePeer(client, tg, targetChannel || targetChannelId);
 
@@ -988,6 +990,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
             });
           }
 
+          sentIds.push(...sentMessageIds(sentMsg));
           if (deleteSourceAfter) {
             const sentId = Array.isArray(sentMsg) ? sentMsg[0]?.id : sentMsg?.id;
             if (sentId) {
@@ -1025,6 +1028,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
           error: true,
         });
       }
+      if (sentIds.length) notifyLibraryUpload({ channelId: targetChannelId, messageIds: sentIds, title: batchLabel });
     } else {
       // --- ENVÍO DE ARCHIVO INDIVIDUAL ---
       const taskId = startUploadTask(`${isFastUpload ? '⚡ Subida rápida' : '🔄 Resubida completa'}: ${filename}`, `Conectando con canal destino "${targetChannelName}"…`, 15);
@@ -1035,6 +1039,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
         percent: 15,
       });
 
+      let singleSentIds = [];
       try {
         if (isTaskCancelled(taskId)) throw new Error('Envío cancelado por el usuario.');
         const curTargetFile = filesToSend[0] || file;
@@ -1202,6 +1207,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
           });
         }
 
+        singleSentIds = sentMessageIds(sentMsg);
         let deletedNote = '';
         if (deleteSourceAfter) {
           const sentId = Array.isArray(sentMsg) ? sentMsg[0]?.id : sentMsg?.id;
@@ -1239,6 +1245,8 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
         });
         alert(`Error al enviar "${filename}" a tgstorage: ${err.message || String(err)}`);
       }
+      // También si lo único que falló fue borrar el reenvío: el archivo ya está en el canal destino
+      if (singleSentIds.length) notifyLibraryUpload({ channelId: targetChannelId, messageIds: singleSentIds, title: filename });
     }
   });
 }
