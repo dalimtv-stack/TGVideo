@@ -699,7 +699,13 @@ export function createTelegramSync({ getClient, peerOf }) {
    * descarga nada). Se usa antes de subir para no borrar el progreso que otro equipo guardó mientras
    * esta app estaba abierta: antes cada subida reemplazaba el JSON con el progreso local únicamente.
    */
+  // Durante la reproducción el progreso se sube cada ~8 s: ahí NO se consulta Telegram (ni en
+  // Android TV ni en la web) y fuera de ella como mucho una vez cada 3 minutos.
+  let lastForeignCheck = 0;
   async function latestForeignProfile(rawPid, pid) {
+    const playing = typeof document !== 'undefined' && document.querySelector('.player');
+    if (playing || Date.now() - lastForeignCheck < 3 * 60 * 1000) return null;
+    lastForeignCheck = Date.now();
     const files = await listSyncFiles({ force: true });
     const latest = files.find(f => f.kind === 'profile' && (f.profileId === rawPid || f.profileId === pid || normalizeName(f.profileId) === pid));
     if (!latest || ownSentIds.has(latest.messageId)) return null;
