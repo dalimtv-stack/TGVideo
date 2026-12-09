@@ -1,7 +1,7 @@
 // src/sync/telegramSync.js
 import { Api } from 'telegram';
 import { CustomFile } from 'telegram/client/uploads.js';
-import { loadFavorites, loadProgress } from '../player/progress.js';
+import { loadFavorites, loadProgress, writeFullProgress } from '../player/progress.js';
 import { mergeImagePrefMaps, readImagePrefs } from '../metadata/imagePrefs.js';
 import { createImagePrefsSync } from './imagePrefsSync.js';
 
@@ -278,12 +278,10 @@ export function createTelegramSync({ getClient, peerOf }) {
           });
         }
 
-        const sorted = files.sort((a, b) => {
-          if (b.timestamp !== a.timestamp) {
-            return b.timestamp.localeCompare(a.timestamp);
-          }
-          return (b.messageId || 0) - (a.messageId || 0);
-        });
+        // Más reciente = id de mensaje mayor (Telegram lo asigna en orden de llegada). Antes se
+        // ordenaba por la hora escrita en el nombre, que es la hora LOCAL de cada dispositivo: con un
+        // reloj o zona horaria distinta (TV, móvil…) se leía como «último» un perfil antiguo.
+        const sorted = files.sort((a, b) => ((b.messageId || 0) - (a.messageId || 0)) || String(b.timestamp).localeCompare(String(a.timestamp)));
 
         listFilesCache = sorted;
         listFilesCacheTime = Date.now();
@@ -694,6 +692,28 @@ export function createTelegramSync({ getClient, peerOf }) {
    * Subida de perfil hacia Telegram en cola secuencial (no descarta pushes simultáneos)
    */
   let profileQueue = Promise.resolve();
+  const ownSentIds = new Set();
+
+  /**
+   * Perfil remoto más reciente SOLO si lo subió otro dispositivo (si es nuestra última subida no se
+   * descarga nada). Se usa antes de subir para no borrar el progreso que otro equipo guardó mientras
+   * esta app estaba abierta: antes cada subida reemplazaba el JSON con el progreso local únicamente.
+   */
+  async function latestForeignProfile(rawPid, pid) {
+    const files = await listSyncFiles({ force: true });
+    const latest = files.find(f => f.kind === 'profile' && (f.profileId === rawPid || f.profileId === pid || normalizeName(f.profileId) === pid));
+    if (!latest || ownSentIds.has(latest.messageId)) return null;
+    if (docCache.has(latest.messageId)) return docCache.get(latest.messageId);
+    const client = await getClient();
+    const buffer = await safeDownloadMedia(client, latest.media, 10000);
+    if (!buffer) return null;
+    try {
+      const data = JSON.parse(new TextDecoder().decode(buffer));
+      docCache.set(latest.messageId, data);
+      return data;
+    } catch (_) { return null; }
+  }
+
   function pushProfile(profileData) {
     listFilesCache = null;
     const snapshot = structuredClone(profileData);
@@ -740,9 +760,19 @@ export function createTelegramSync({ getClient, peerOf }) {
 
       // Asegurar que el progreso local quede incluido y fusionado exhaustivamente
       const localPrg = typeof loadProgress === 'function' ? (rawPid && rawPid !== pid ? mergeProgress(loadProgress(rawPid), loadProgress(pid)) : loadProgress(pid)) : {};
-      const currentPrg = snapshot.progress && Object.keys(snapshot.progress).length > 0
+      let currentPrg = snapshot.progress && Object.keys(snapshot.progress).length > 0
         ? mergeProgress(localPrg, snapshot.progress)
         : localPrg;
+      // Incorporar lo que otro dispositivo subió desde la última lectura (en segundo plano, nunca en el arranque)
+      try {
+        const foreign = await latestForeignProfile(rawPid, pid);
+        if (foreign?.progress && Object.keys(foreign.progress).length) {
+          currentPrg = mergeProgress(currentPrg, foreign.progress);
+          if (rawPid) writeFullProgress(rawPid, mergeProgress(loadProgress(rawPid), currentPrg));
+        }
+      } catch (err) {
+        console.warn('[sync] No se pudo leer el perfil remoto antes de subir:', err?.message || err);
+      }
       snapshot.progress = currentPrg;
 
       const json = JSON.stringify(snapshot);
@@ -763,6 +793,7 @@ export function createTelegramSync({ getClient, peerOf }) {
       });
 
       if (sentMsg?.id) {
+        ownSentIds.add(sentMsg.id);
         listFilesCache = null;
         listFilesCacheTime = 0;
         docCache.set(sentMsg.id, snapshot);
@@ -826,32 +857,27 @@ export function createTelegramSync({ getClient, peerOf }) {
     getClient, peerOf, listSyncFiles, findOrCreateSyncChannel, nowTimestamp, normalizeName,
   });
 
+  /**
+   * Fusión por archivo: gana el registro guardado más tarde (updated_at). Antes un «visto» antiguo
+   * ganaba siempre a un progreso más nuevo, así que volver a ver algo en otro dispositivo no se
+   * reflejaba. Sin fechas comparables, gana «visto» o el que va más avanzado.
+   */
   function mergeProgress(localProgress = {}, remoteProgress = {}) {
-    const out = { ...localProgress };
-
-    for (const [key, remote] of Object.entries(remoteProgress)) {
+    const out = { ...(localProgress || {}) };
+    for (const [key, remote] of Object.entries(remoteProgress || {})) {
+      if (!remote || typeof remote !== 'object') continue;
       const local = out[key];
-      if (!local) {
-        out[key] = remote;
-        continue;
-      }
-
+      if (!local) { out[key] = remote; continue; }
+      const lu = Number(local.updated_at) || 0;
+      const ru = Number(remote.updated_at) || 0;
+      if (ru !== lu && ru && lu) { if (ru > lu) out[key] = remote; continue; }
+      if (ru && !lu) { out[key] = remote; continue; }
+      if (lu && !ru) continue;
+      if (remote.is_completed !== local.is_completed) { if (remote.is_completed) out[key] = remote; continue; }
       const localPct = local.duration > 0 ? local.current_time / local.duration : 0;
       const remotePct = remote.duration > 0 ? remote.current_time / remote.duration : 0;
-
-      if (remote.is_completed && !local.is_completed) {
-        out[key] = remote;
-      } else if (local.is_completed && !remote.is_completed) {
-        out[key] = local;
-      } else if ((remote.updated_at || 0) > (local.updated_at || 0)) {
-        out[key] = remote;
-      } else if ((local.updated_at || 0) > (remote.updated_at || 0)) {
-        out[key] = local;
-      } else if (remotePct >= localPct) {
-        out[key] = remote;
-      }
+      if (remotePct > localPct) out[key] = remote;
     }
-
     return out;
   }
 
