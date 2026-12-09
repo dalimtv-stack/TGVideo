@@ -4,6 +4,7 @@ import { CustomFile } from 'telegram/client/uploads.js';
 import { loadFavorites, loadProgress, writeFullProgress } from '../player/progress.js';
 import { mergeImagePrefMaps, readImagePrefs } from '../metadata/imagePrefs.js';
 import { createImagePrefsSync } from './imagePrefsSync.js';
+import { mergeSharedProfileFields, stripDeviceOnlyFields, localDeviceFields } from './profileFields.js';
 
 const SYNC_CHANNEL_TITLE = 'Perfiles::TGVideo::tgstorage';
 const MAX_VERSIONS = 5; // 1 versión activa + 4 backups (5 en total)
@@ -115,6 +116,44 @@ async function safeDownloadMedia(client, media, timeoutMs = 4000) {
     console.warn('[sync] safeDownloadMedia error/timeout:', err?.message || err);
     return null;
   }
+}
+
+/**
+ * Entrada del selector de perfiles a partir del JSON de Telegram. `base` es lo que este equipo ya
+ * tenía en caché: los campos compartidos (nombre, avatar, PIN, edad, Novedades…) se toman de
+ * Telegram salvo que el cambio local sea más reciente; reproductor y segundos de salto son SIEMPRE
+ * los de este dispositivo (localStorage) y nunca se leen del JSON remoto.
+ */
+function profileEntry(data, f, captionName = null, base = null) {
+  const remote = data?.profile || {};
+  const pId = remote.id || base?.id || f.profileId;
+  const storedMaxAge = typeof localStorage !== 'undefined' ? localStorage.getItem(`tgvideo_max_age_${pId}`) : null;
+  const entry = base ? { ...base } : {
+    id: pId,
+    name: captionName || f.profileId,
+    avatar: null,
+    age_limit: 'TP',
+    maxAgeRating: storedMaxAge || 'all',
+    pin: null,
+    is_kids: false,
+    favorites: [],
+    image_prefs: {},
+    devices: {},
+  };
+  if (data) {
+    mergeSharedProfileFields(entry, remote);
+    entry.is_kids = !!entry.is_kids;
+    entry.favorites = mergeFavorites(mergeFavorites(entry.favorites || [], remote.favorites || []), data.favorites || []);
+    entry.image_prefs = mergeImagePrefMaps(entry.image_prefs || {}, mergeImagePrefMaps(data.image_prefs || {}, remote.image_prefs || {}));
+    entry.devices = { ...(remote.devices || {}), ...(base?.devices || {}) };
+    if (entry.ui_scale === undefined && remote.ui_scale !== undefined) entry.ui_scale = remote.ui_scale;
+    if (remote.tv_seen) entry.tv_seen = remote.tv_seen;
+  }
+  Object.assign(entry, localDeviceFields(pId));
+  entry.lastSync = f.timestamp || entry.lastSync;
+  if (data || !base) entry.messageId = f.messageId;
+  if (data) entry.dataMsgId = f.messageId; // versión de Telegram realmente leída
+  return entry;
 }
 
 export function createTelegramSync({ getClient, peerOf }) {
@@ -467,144 +506,74 @@ export function createTelegramSync({ getClient, peerOf }) {
 
     const profiles = [];
     const neededFiles = [];
+    const isGhost = (pId, f, data) => (pId === 'perfil' || f.profileId === 'perfil') && (!data?.profile || !data.profile.name || data.profile.name === 'perfil');
 
     for (const f of byId.values()) {
-      const pKey = normalizeName(f.profileId);
-      const existing = cachedMap.get(pKey);
+      const existing = cachedMap.get(normalizeName(f.profileId)) || null;
 
-      // Si ya tenemos este perfil en caché local, reutilizarlo de inmediato
-      // para mostrar el selector en 0 ms sin bloquear por descargas de red
-      if (existing) {
-        if (f.caption) {
-          const capName = f.caption.replace(/^Sync\s+/i, "").trim();
-          if (capName && capName !== "perfil") existing.name = capName;
-        }
-        existing.lastSync = f.timestamp || existing.lastSync;
-        existing.messageId = f.messageId || existing.messageId;
-        profiles.push(existing);
+      // Ya en caché y sin versión nueva en Telegram (o la versión nueva la subió este equipo): 0 ms.
+      // dataMsgId = versión realmente descargada (las cachés antiguas no lo tienen: se descargan una vez)
+      if (existing && (existing.dataMsgId === f.messageId || ownSentIds.has(f.messageId))) {
+        profiles.push(Object.assign(existing, localDeviceFields(existing.id)));
         continue;
       }
-
-      // Si ya se descargó en esta sesión:
+      // Ya descargado en esta sesión
       if (docCache.has(f.messageId)) {
         const data = docCache.get(f.messageId);
-        const pId = data.profile?.id || f.profileId;
-        if ((pId === 'perfil' || f.profileId === 'perfil') && (!data.profile || !data.profile.name || data.profile.name === 'perfil')) {
-          continue;
-        }
-        const storedMaxAge = typeof localStorage !== 'undefined' ? localStorage.getItem(`tgvideo_max_age_${pId}`) : null;
-        profiles.push({
-          id: pId,
-          name: data.profile?.name || f.profileId,
-          avatar: data.profile?.avatar || null,
-          age_limit: data.profile?.age_limit || 'TP',
-          maxAgeRating: data.profile?.maxAgeRating || storedMaxAge || 'all',
-          pin: data.profile?.pin || null,
-          is_kids: !!data.profile?.is_kids,
-          player:
-            data.profile?.player ||
-            (typeof localStorage !== 'undefined'
-              ? localStorage.getItem(`tgvideo_player_${pId}`)
-              : null) ||
-            'artplayer',
-          skip_seconds:
-            data.profile?.skip_seconds ||
-            (typeof localStorage !== 'undefined'
-              ? Number(localStorage.getItem(`tgvideo_skip_${pId}`))
-              : null) ||
-            10,
-          favorites: mergeFavorites(data.profile?.favorites || [], data.favorites || []),
-          image_prefs: mergeImagePrefMaps(data.image_prefs || {}, data.profile?.image_prefs || {}),
-          devices: data.profile?.devices || {},
-          ui_scale: data.profile?.ui_scale,
-          lastSync: f.timestamp,
-          messageId: f.messageId,
-        });
+        if (!isGhost(data.profile?.id || f.profileId, f, data)) profiles.push(profileEntry(data, f, null, existing));
         continue;
       }
-
-      neededFiles.push(f);
+      // Versión nueva subida por otro equipo (o perfil desconocido): se descarga. Antes, si el perfil
+      // ya estaba en caché solo se copiaba el messageId SIN descargar nada, y el nombre, avatar,
+      // PIN, edad y Novedades cambiados en otro equipo nunca llegaban a este.
+      neededFiles.push({ f, base: existing });
     }
 
     if (neededFiles.length > 0) {
       try {
         const client = await getClient();
         const ch = await findOrCreateSyncChannel();
-        if (ch) {
-          const peer = peerOf(ch);
+        const peer = ch ? peerOf(ch) : null;
 
-          // Descarga concurrente con límite de tiempo por perfil para evitar bloqueos en iOS / Safari
-          const downloadResults = await Promise.allSettled(
-            neededFiles.map(async (f) => {
-              const captionName = f.caption ? f.caption.replace(/^Sync\s+/i, '').trim() : null;
-
-              try {
-                let media = f.media;
-                if (!media) {
-                  const msgs = await Promise.race([
-                    client.getMessages(peer, { ids: [f.messageId] }),
-                    new Promise(r => setTimeout(() => r([]), 3500))
-                  ]);
-                  media = msgs?.[0]?.media;
-                }
-                if (!media) {
-                  return { f, data: null, captionName };
-                }
-
-                const buffer = await safeDownloadMedia(client, media, 3500);
-                if (buffer) {
-                  const text = new TextDecoder().decode(buffer);
-                  const data = JSON.parse(text);
-                  docCache.set(f.messageId, data);
-                  return { f, data, captionName };
-                }
-              } catch (err) {
-                console.warn('[sync] Falló descarga de perfil', f.filename, err?.message || err);
+        // Descarga concurrente con límite de tiempo por perfil para evitar bloqueos en iOS / Safari
+        const downloadResults = await Promise.allSettled(
+          neededFiles.map(async ({ f, base }) => {
+            const captionName = f.caption ? f.caption.replace(/^Sync\s+/i, '').trim() : null;
+            if (!peer) return { f, base, data: null, captionName };
+            try {
+              let media = f.media;
+              if (!media) {
+                const msgs = await Promise.race([
+                  client.getMessages(peer, { ids: [f.messageId] }),
+                  new Promise(r => setTimeout(() => r([]), 3500))
+                ]);
+                media = msgs?.[0]?.media;
               }
-              return { f, data: null, captionName };
-            })
-          );
-
-          for (const res of downloadResults) {
-            if (res.status !== 'fulfilled') continue;
-            const { f, data, captionName } = res.value;
-            const pId = data?.profile?.id || f.profileId;
-            if ((pId === 'perfil' || f.profileId === 'perfil') && (!data?.profile || !data.profile.name || data.profile.name === 'perfil')) {
-              continue;
+              if (!media) return { f, base, data: null, captionName };
+              const buffer = await safeDownloadMedia(client, media, 3500);
+              if (buffer) {
+                const data = JSON.parse(new TextDecoder().decode(buffer));
+                docCache.set(f.messageId, data);
+                return { f, base, data, captionName };
+              }
+            } catch (err) {
+              console.warn('[sync] Falló descarga de perfil', f.filename, err?.message || err);
             }
-            const profileName = data?.profile?.name || captionName || f.profileId;
-            const storedMaxAge = typeof localStorage !== 'undefined' ? localStorage.getItem(`tgvideo_max_age_${pId}`) : null;
-            profiles.push({
-              id: pId,
-              name: profileName,
-              avatar: data?.profile?.avatar || null,
-              age_limit: data?.profile?.age_limit || 'TP',
-              maxAgeRating: data?.profile?.maxAgeRating || storedMaxAge || 'all',
-              pin: data?.profile?.pin || null,
-              is_kids: !!data?.profile?.is_kids,
-              player:
-                data?.profile?.player ||
-                (typeof localStorage !== 'undefined'
-                  ? localStorage.getItem(`tgvideo_player_${pId}`)
-                  : null) ||
-                'artplayer',
-              skip_seconds:
-                data?.profile?.skip_seconds ||
-                (typeof localStorage !== 'undefined'
-                  ? Number(localStorage.getItem(`tgvideo_skip_${pId}`))
-                  : null) ||
-                10,
-              favorites: mergeFavorites(data?.profile?.favorites || [], data?.favorites || []),
-              image_prefs: mergeImagePrefMaps(data?.image_prefs || {}, data?.profile?.image_prefs || {}),
-              devices: data?.profile?.devices || {},
-              ui_scale: data?.profile?.ui_scale,
-              lastSync: f.timestamp,
-              messageId: f.messageId,
-            });
-          }
+            return { f, base, data: null, captionName };
+          })
+        );
+
+        for (const res of downloadResults) {
+          if (res.status !== 'fulfilled') continue;
+          const { f, base, data, captionName } = res.value;
+          // Sin descarga: se conserva lo que había (y su messageId, para reintentarlo luego)
+          if (!data && base) { profiles.push(Object.assign(base, localDeviceFields(base.id))); continue; }
+          if (isGhost(data?.profile?.id || f.profileId, f, data)) continue;
+          profiles.push(profileEntry(data, f, captionName, base));
         }
       } catch (err) {
         console.warn('[sync] Error descargando perfiles remotos en lote', err);
+        for (const { base } of neededFiles) if (base) profiles.push(base);
       }
     }
 
@@ -744,6 +713,8 @@ export function createTelegramSync({ getClient, peerOf }) {
         return;
       }
       if (snapshot.profile) {
+        // Reproductor y segundos de salto son de cada dispositivo: no se suben a nivel de perfil
+        snapshot.profile = stripDeviceOnlyFields(snapshot.profile);
         if (!snapshot.profile.maxAgeRating && typeof localStorage !== 'undefined') {
           snapshot.profile.maxAgeRating = localStorage.getItem(`tgvideo_max_age_${pid}`) || 'all';
         }
@@ -776,6 +747,8 @@ export function createTelegramSync({ getClient, peerOf }) {
       // Incorporar lo que otro dispositivo subió desde la última lectura (en segundo plano, nunca en el arranque)
       try {
         const foreign = await latestForeignProfile(rawPid, pid);
+        // Nombre, avatar, PIN, edad o Novedades cambiados en otro equipo no se deshacen al subir
+        if (foreign?.profile && snapshot.profile) mergeSharedProfileFields(snapshot.profile, foreign.profile);
         if (foreign?.progress && Object.keys(foreign.progress).length) {
           currentPrg = mergeProgress(currentPrg, foreign.progress);
           if (rawPid) writeFullProgress(rawPid, mergeProgress(loadProgress(rawPid), currentPrg));
@@ -811,22 +784,27 @@ export function createTelegramSync({ getClient, peerOf }) {
           try {
             const currentCached = getCachedProfiles() || [];
             const idx = currentCached.findIndex((p) => p.id === pid || normalizeName(p.id) === pid);
+            const prev = idx >= 0 ? currentCached[idx] : {};
+            const sp = snapshot.profile || {};
             const updatedEntry = {
+              ...prev,
               id: pid,
-              name: snapshot.profile?.name || pid,
-              avatar: snapshot.profile?.avatar || null,
-              age_limit: snapshot.profile?.age_limit || 'TP',
-              maxAgeRating: snapshot.profile?.maxAgeRating || 'all',
-              pin: snapshot.profile?.pin || null,
-              is_kids: !!snapshot.profile?.is_kids,
-              player: snapshot.profile?.player || 'artplayer',
-              skip_seconds: snapshot.profile?.skip_seconds || 10,
+              name: sp.name || pid,
+              avatar: sp.avatar || null,
+              age_limit: sp.age_limit || 'TP',
+              maxAgeRating: sp.maxAgeRating || 'all',
+              pin: sp.pin || null,
+              is_kids: !!sp.is_kids,
+              ...(sp.news ? { news: sp.news } : {}),
+              ...(sp.fields_updated_at ? { fields_updated_at: sp.fields_updated_at } : {}),
+              ...localDeviceFields(pid),
               favorites: currentFavs,
               image_prefs: currentImg,
-              devices: snapshot.profile?.devices || {},
-              ui_scale: snapshot.profile?.ui_scale,
+              devices: sp.devices || {},
+              ui_scale: sp.ui_scale,
               lastSync: nowTimestamp(),
               messageId: sentMsg.id,
+              dataMsgId: sentMsg.id,
             };
             if (idx >= 0) currentCached[idx] = updatedEntry;
             else currentCached.push(updatedEntry);
