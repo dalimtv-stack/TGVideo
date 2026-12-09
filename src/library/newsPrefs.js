@@ -16,15 +16,22 @@ const key = (profile) => `tgvideo_news_${profile?.id || 'default'}`;
 const valid = (v) => (v === 'release' ? 'release' : 'upload');
 
 // Gana el cambio más reciente: el guardado en este equipo (localStorage) o el que llegó de otro
-// equipo por Telegram (profile.news + profile.fields_updated_at.news). Antes lo local ganaba siempre
-// y un cambio hecho en otro dispositivo nunca se aplicaba.
+// equipo por Telegram (profile.news + profile.fields_updated_at.news).
+// Un valor local SIN `updated_at` es un cambio hecho con una versión anterior (antes no se fechaba):
+// si Telegram tampoco trae fecha, manda lo local (sync/profileFields.js lo fecha y lo sube).
 export function getNewsPrefs(profile) {
   let local = {};
   try { local = JSON.parse(localStorage.getItem(key(profile)) || '{}') || {}; } catch (_) {}
   const p = profile?.news || {};
   const remoteTs = Number(profile?.fields_updated_at?.news) || 0;
+  const hasLocal = Boolean(local.movies || local.series);
+  const legacyLocal = hasLocal && !('updated_at' in local);
   const localTs = Number(local.updated_at) || 0;
-  const src = (profile?.news && remoteTs >= localTs) ? p : { ...p, ...local }; // sin fechas manda Telegram
+  let useRemote;
+  if (!profile?.news || !hasLocal) useRemote = Boolean(profile?.news);
+  else if (legacyLocal) useRemote = remoteTs > 0;
+  else useRemote = remoteTs >= localTs;
+  const src = useRemote ? p : { ...p, ...local };
   return { movies: valid(src.movies || p.movies), series: valid(src.series || p.series) };
 }
 
