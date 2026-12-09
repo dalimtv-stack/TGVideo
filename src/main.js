@@ -55,7 +55,7 @@ import { getEpisodeOverride, saveEpisodeOverride } from './ui/externalTitlesCach
 import { setupTvPlatform, isAndroidApp } from './core/platform.js';
 import { promptUI, promptPhoneUI, promptCodeUI, promptApiCredentialsUI } from './ui/authPrompts.js';
 import { isTvSkinActive, mergeRemoteSeen } from './skins/androidtv/tvSkinPrefs.js';
-import { renderTvSkin, clearTvSkinMarker, updateTvCardPoster } from './skins/androidtv/tvSkin.js';
+import { renderTvSkin, clearTvSkinMarker, updateTvCardPoster, updateTvContinueRow } from './skins/androidtv/tvSkin.js';
 import { showLibraryLoadScreen, updateLibraryLoadScreen } from './ui/libraryLoadScreen.js';
 setupTvPlatform();
 const kv = createKV();
@@ -728,7 +728,10 @@ async function syncProfileOnly(sync, profile) {
             image_prefs: mergedImg,
           }).catch(e => console.warn('[sync] push merged error', e));
         }
-        if (progressChanged && ACTIVE_HOME_SECTION === 'inicio' && TITLES_CACHE?.length) {
+        if (progressChanged && isTvSkinActive()) {
+          // Skin Android TV: cambia solo la fila «Seguir viendo» (antes nunca llegaba a repintarse)
+          if (TITLES_CACHE?.length) updateTvContinueRow({ titles: TITLES_CACHE, progress: loadProgress(profile.id), profile, getNewsPrefs });
+        } else if (progressChanged && ACTIVE_HOME_SECTION === 'inicio' && TITLES_CACHE?.length) {
           try {
             updateHomeContinueWatching({
               titles: TITLES_CACHE,
@@ -743,8 +746,6 @@ async function syncProfileOnly(sync, profile) {
               getNewsPrefs,
             });
           } catch (_) {}
-        } else if (progressChanged && document.querySelector('.tv-home') && !document.querySelector('.settings-overlay') && !document.activeElement?.closest?.('.tv-row')) {
-          showHome(window.tg, sync, profile, { fast: true }); // skin Android TV: repinta «Seguir viendo»
         }
       }
     }
