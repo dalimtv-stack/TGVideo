@@ -309,6 +309,10 @@ export function modal(title, body, subtitle = '', onClose = null) {
             l.classList.toggle('is-checked', isCh);
           });
           radio.dispatchEvent(new Event('change', { bubbles: true }));
+        } else {
+          // Opciones tipo botón sin <input> (p. ej. «Configurar Novedades»): con el mando el OK
+          // se cortaba aquí y su onclick nunca llegaba a ejecutarse.
+          cur.click();
         }
         return;
       }
