@@ -12,6 +12,7 @@ import { fetchTmdbFullDetails, fetchSeasonEpisodes } from '../metadata/tmdb.js';
 import { searchTmdbManual, cleanSearchName, extractTitleAndYear, parseTmdbId } from '../metadata/tmdb.js';
 import { createKV } from '../core/kv.js';
 import { showJellyfinUploadPanel } from './jellyfinUpload.js';
+import { showUrlUploadPanel } from './urlUpload.js';
 import {
   startUploadTask,
   updateUploadTask,
@@ -106,7 +107,7 @@ export async function ensureConnected(client) {
 }
 
 export async function probeVideo(file, timeoutMs = 8000) {
-  // Archivo remoto (p. ej. Jellyfin): datos conocidos sin abrir el vídeo ni descargarlo
+  // Archivo remoto (Jellyfin o URL directa): datos conocidos sin abrir el vídeo ni descargarlo
   if (file?.isRemote && typeof file.probe === 'function') {
     return file.probe().catch(() => ({ duration: 0, width: 0, height: 0, thumb: null }));
   }
@@ -255,6 +256,7 @@ export async function renderUploadTab({ mainPanel, client, tg, sync = null }) {
         <input type="file" id="upload-file-input" accept="video/*,.mkv,.mp4,.avi,.mov,.m4v,.webm,.ts,.m2ts" multiple style="display:none;" />
         <button class="btn-primary" data-focusable id="btn-select-file">Cargar vídeo(s) del disco</button>
         <button class="btn-secondary" data-focusable id="btn-jellyfin-url">Subir desde Jellyfin</button>
+        <button class="btn-secondary" data-focusable id="btn-direct-url">Subir desde URL</button>
       </div>
     </div>
     <div id="admin-upload-workspace">
@@ -268,9 +270,10 @@ export async function renderUploadTab({ mainPanel, client, tg, sync = null }) {
     if (fileInput) fileInput.value = '';
     fileInput?.click();
   });
-  document.getElementById('btn-jellyfin-url')?.addEventListener('click', () => {
+  // Jellyfin y URL directa comparten el mismo flujo: archivo remoto → formulario de subida normal
+  const openRemotePanel = (showPanel) => {
     const activeSync = sync || (typeof window !== 'undefined' ? window.sync : null);
-    showJellyfinUploadPanel({
+    showPanel({
       workspace,
       beforeForm: async (remoteFile) => {
         if (!hasConfiguredTelegramAccountType()) {
@@ -279,7 +282,9 @@ export async function renderUploadTab({ mainPanel, client, tg, sync = null }) {
       },
       openForm: ({ file }) => renderSingleFileUploadForm({ workspace, file, client, tg, sync: activeSync }),
     });
-  });
+  };
+  document.getElementById('btn-jellyfin-url')?.addEventListener('click', () => openRemotePanel(showJellyfinUploadPanel));
+  document.getElementById('btn-direct-url')?.addEventListener('click', () => openRemotePanel(showUrlUploadPanel));
   fileInput?.addEventListener('change', async (e) => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
