@@ -813,3 +813,43 @@ html.skin-androidtv .tv-sheet .ui-scale-setting:focus-within { background: rgba(
 .skin-androidtv .live-player .player-osd-action-btn { white-space: nowrap; }
 .skin-androidtv .live-player-badge { flex: 0 0 auto; }
 .skin-androidtv .live-player-status { max-width: 80vw; }
+
+/* ---- Formularios del panel en TV: textos y botones que se quedaban pequeños o sin fondo ---- */
+html.skin-androidtv .tv-sheet .settings-actions-inline { gap: 0.6rem; padding: 0.2rem 0.6rem 0.7rem; }
+html.skin-androidtv .tv-sheet .settings-actions-inline .btn-ghost {
+  padding: 0.85rem 1.2rem !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  border-radius: 14px !important;
+  background: rgba(255, 255, 255, 0.1) !important;
+  color: #fff !important;
+  font-size: clamp(0.95rem, 1.1vw, 1.2rem) !important;
+  font-weight: 650 !important;
+}
+html.skin-androidtv .tv-sheet .settings-actions-inline .btn-ghost:focus {
+  background: rgba(255, 255, 255, 0.94) !important;
+  color: #0b0b10 !important;
+  transform: scale(1.02);
+}
+html.skin-androidtv .tv-sheet .cache-stats-box { font-size: clamp(0.85rem, 1vw, 1.1rem) !important; }
+html.skin-androidtv .tv-sheet .cache-stats-box * { font-size: inherit !important; }
+html.skin-androidtv .tv-sheet .settings-avatar-row { gap: 1.4rem; padding: 0.6rem 0.9rem; }
+html.skin-androidtv .tv-sheet .settings-avatar-row .avatar {
+  width: clamp(64px, 5.5vw, 96px) !important;
+  height: clamp(64px, 5.5vw, 96px) !important;
+  font-size: clamp(1.6rem, 2.4vw, 2.6rem) !important;
+  flex: none;
+}
+html.skin-androidtv .tv-sheet .settings-avatar-row .btn-ghost { font-size: clamp(1rem, 1.2vw, 1.3rem) !important; padding: 0.9rem 1.6rem !important; }
+html.skin-androidtv .tv-sheet .settings-avatar-row .btn-ghost:focus {
+  background: rgba(255, 255, 255, 0.94) !important;
+  color: #0b0b10 !important;
+}
+html.skin-androidtv .tv-sheet .settings-status { font-size: clamp(0.9rem, 1.05vw, 1.15rem) !important; }
+html.skin-androidtv .tv-sheet .ui-scale-ticks { font-size: clamp(0.72rem, 0.8vw, 0.9rem) !important; }
+html.skin-androidtv .tv-sheet input[type="range"].settings-slider::-webkit-slider-thumb { width: 28px; height: 28px; }
+/* Selector de skin y botón «Configurar…» */
+html.skin-androidtv .tv-sheet .skin-choice-btn { font-size: clamp(1rem, 1.2vw, 1.3rem) !important; padding: 1rem 1.2rem !important; }
+html.skin-androidtv .tv-sheet .skin-settings-form .settings-checkbox-label:focus {
+  background: rgba(255, 255, 255, 0.94) !important;
+  transform: scale(1.02);
+}
