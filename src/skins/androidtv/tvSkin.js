@@ -15,6 +15,8 @@ export { updateTvCardPoster } from './tvShared.js';
 import { attachTvNav, focusTv } from './tvNav.js';
 import { renderTvSports } from './tvSports.js';
 import { renderTvSearch } from './tvSearch.js';
+import { setTvHomeContext, tvUpdateAvailable } from './tvLive.js';
+export { updateTvContinueRow } from './tvLive.js';
 
 export const TV_SECTIONS = [
   { id: 'peliculas', label: 'Películas' },
@@ -22,6 +24,9 @@ export const TV_SECTIONS = [
   { id: 'colecciones', label: 'Colecciones' },
   { id: 'deportes', label: 'Deportes' },
 ];
+
+// Favoritos: se abre con la estrella de arriba (junto a Buscar) y se ve como Películas o Series
+const FAV_SECTION = { id: 'favoritos', label: 'Favoritos' };
 
 const NEWS_ROW_IDS = ['new-movies', 'new-series'];
 const NEWS_ROW_LABELS = { 'new-movies': 'Novedades en Películas', 'new-series': 'Novedades en Series' };
@@ -49,6 +54,7 @@ export function renderTvSkin(ctx) {
   // En Android TV la skin usa unidades de televisión nativas (vh, vw, clamp); no debe aplicarse zoom
   document.documentElement.style.zoom = '';
   if (ctx.selectedSection === 'buscar') return renderTvSearch(app, ctx);
+  if (ctx.selectedSection === FAV_SECTION.id) return renderTvCategory(app, ctx, FAV_SECTION);
   const section = TV_SECTIONS.find(s => s.id === ctx.selectedSection);
   if (!section) return renderTvHome(app, ctx, prevKey);
   markSectionSeen(ctx.profile.id, section.id, section.id === 'deportes' ? liveEventsNow() : []);
@@ -98,8 +104,14 @@ function renderTvHome(app, ctx, prevKey) {
           <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
         </svg>
       </button>
+      <button type="button" class="tv-fav-trigger" data-focusable data-tv-key="favorites" aria-label="Favoritos">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="12 2.8 14.85 8.6 21.2 9.5 16.6 14 17.7 20.3 12 17.3 6.3 20.3 7.4 14 2.8 9.5 9.15 8.6"></polygon>
+        </svg>
+      </button>
       <button type="button" class="tv-profile" data-focusable data-tv-key="profile" aria-label="Perfil y ajustes: ${esc(profile.name)}">
         <span class="avatar small">${profileAvatar(profile)}</span>
+        <span class="profile-update-dot tv-update-dot" ${tvUpdateAvailable() ? '' : 'hidden'} title="Nueva versión disponible"></span>
       </button>
       <section class="tv-home-hero">
         <nav class="tv-menu" aria-label="Categorías">${menuHtml}</nav>
@@ -120,6 +132,20 @@ function renderTvHome(app, ctx, prevKey) {
   });
   root.querySelector('.tv-profile').onclick = () => ctx.openProfileMenu();
   root.querySelector('.tv-search-trigger').onclick = () => renderTvSearch(app, ctx);
+  root.querySelector('.tv-fav-trigger').onclick = () => showHome(tg, sync, profile, { fast: true, selectedSection: FAV_SECTION.id });
+
+  // Cambios que llegan de otros equipos con esta pantalla abierta (sin repintarla entera)
+  const recount = () => {
+    const liveNow = liveEventsNow();
+    for (const s of TV_SECTIONS) {
+      const badge = root.querySelector(`.tv-badge[data-badge="${s.id}"]`);
+      if (!badge) continue;
+      const n = countNews(profile.id, s.id, itemsOf(sectionDefs, s.id), s.id === 'deportes' ? liveNow : []);
+      badge.textContent = badgeText(n);
+      badge.hidden = !n;
+    }
+  };
+  setTvHomeContext(ctx, { recount, continueItems: continueRow?.items || [], progress });
 
   // Eventos en directo para el contador de Deportes (una vez por sesión, sin bloquear)
   if (!eventsRefreshStarted && tg) {
@@ -204,7 +230,7 @@ function renderTvCategory(app, ctx, section) {
         </div>
       </header>
       <div class="tv-cat-host" id="tv-carousel-host">
-        ${items.length ? '' : `<div class="tv-empty"><h2>Aún no hay ${esc(section.label.toLowerCase())}</h2><p>Cuando subas contenido a tus canales aparecerá aquí.</p></div>`}
+        ${items.length ? '' : `<div class="tv-empty"><h2>Aún no hay ${esc(section.label.toLowerCase())}</h2><p>${section.id === FAV_SECTION.id ? 'Marca títulos como favoritos y aparecerán aquí.' : 'Cuando subas contenido a tus canales aparecerá aquí.'}</p></div>`}
       </div>
     </div>`;
 
