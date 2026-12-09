@@ -715,7 +715,7 @@ async function syncProfileOnly(sync, profile) {
         }
         if (remote.profile?.tv_seen) { mergeRemoteSeen(profile.id, remote.profile.tv_seen); profile.tv_seen = remote.profile.tv_seen; }
         // Nombre, avatar, PIN, edad y Novedades cambiados en otro equipo (gana el cambio más reciente)
-        const fieldsChanged = applyRemoteProfileFields(profile, remote.profile);
+        const fieldsChanged = applyRemoteProfileFields(profile, remote.profile, sync);
         if (fieldsChanged.includes('maxAgeRating')) HOME_PROCESSED = { ref: null, profileId: null }; // se aplica al volver a la Home
         if (remote.profile?.ui_scale !== undefined && profile.ui_scale === undefined) {
           profile.ui_scale = remote.profile.ui_scale;
