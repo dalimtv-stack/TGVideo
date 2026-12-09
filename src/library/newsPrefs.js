@@ -3,6 +3,7 @@
 //  - 'upload':  fecha de subida a Telegram (más recientes primero)
 //  - 'release': estreno (películas) / emisión del último capítulo (series)
 import { patchRemoteProfile } from '../settings/profileSync.js';
+import { stampProfileFields } from '../sync/profileFields.js';
 
 export const NEWS_HOME_LIMIT = 20;
 export const NEWS_GRID_LIMIT = 60;
@@ -14,20 +15,33 @@ export const NEWS_MODES = {
 const key = (profile) => `tgvideo_news_${profile?.id || 'default'}`;
 const valid = (v) => (v === 'release' ? 'release' : 'upload');
 
+// Gana el cambio más reciente: el guardado en este equipo (localStorage) o el que llegó de otro
+// equipo por Telegram (profile.news + profile.fields_updated_at.news). Antes lo local ganaba siempre
+// y un cambio hecho en otro dispositivo nunca se aplicaba.
 export function getNewsPrefs(profile) {
   let local = {};
   try { local = JSON.parse(localStorage.getItem(key(profile)) || '{}') || {}; } catch (_) {}
   const p = profile?.news || {};
-  return { movies: valid(local.movies || p.movies), series: valid(local.series || p.series) };
+  const remoteTs = Number(profile?.fields_updated_at?.news) || 0;
+  const localTs = Number(local.updated_at) || 0;
+  const src = (profile?.news && remoteTs >= localTs) ? p : { ...p, ...local }; // sin fechas manda Telegram
+  return { movies: valid(src.movies || p.movies), series: valid(src.series || p.series) };
 }
 
 // kind: 'movies' | 'series'. Guarda en el perfil, en el dispositivo y sincroniza en segundo plano.
 export function setNewsPref(profile, kind, mode, sync) {
   const next = { ...getNewsPrefs(profile), [kind]: valid(mode) };
+  const now = Date.now();
   profile.news = next;
-  try { localStorage.setItem(key(profile), JSON.stringify(next)); } catch (_) {}
+  stampProfileFields(profile, ['news']);
+  try { localStorage.setItem(key(profile), JSON.stringify({ ...next, updated_at: now })); } catch (_) {}
+  const stamps = profile.fields_updated_at;
   // Cola secuencial compartida con el resto de ajustes: no pisa otros cambios recientes
-  patchRemoteProfile(profile, sync, remoteProfile => ({ ...remoteProfile, news: next }), 'Novedades');
+  patchRemoteProfile(profile, sync, remoteProfile => ({
+    ...remoteProfile,
+    news: next,
+    fields_updated_at: { ...(remoteProfile.fields_updated_at || {}), news: stamps.news },
+  }), 'Novedades');
   return next;
 }
 
