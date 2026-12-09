@@ -725,3 +725,17 @@ html:not(.skin-androidtv) .settings-overlay.tv-sheet > .settings-dialog.settings
   .tv-sheet .settings-label-inline { flex-wrap: wrap; }
   .tv-sheet .settings-select { max-width: 100%; }
 }
+
+/* ============ 3) Skin: selector + «Configurar» (ui/skinSettings.js) ============ */
+.skin-choice { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.skin-choice .skin-choice-btn { flex: 1; font-weight: 600; }
+.skin-choice .skin-choice-btn.is-checked { border-color: #fff; background: rgba(255, 255, 255, 0.14); }
+.tv-sheet .settings-section .skin-config-btn { margin-top: 0.35rem; font-weight: 650; }
+.tv-sheet .skin-settings-form { display: flex; flex-direction: column; gap: 1.4rem; }
+.tv-sheet .skin-settings-form .settings-checkbox-label { display: flex; align-items: center; gap: 0.9rem; }
+/* Móvil: la etiqueta del deslizador y su valor van en dos líneas, sin partir palabras */
+@media (max-width: 560px) {
+  .tv-sheet .ui-scale-header { flex-direction: column; align-items: flex-start; gap: 0.15rem; }
+  .tv-sheet .ui-scale-value { white-space: normal; }
+  .tv-sheet .ui-scale-ticks { font-size: 0.66rem !important; }
+}
