@@ -642,9 +642,13 @@ export function createTelegramSync({ getClient, peerOf }) {
       };
     }
 
+    // Atajo SOLO si ese mensaje lo subió este mismo dispositivo en esta sesión (entonces el progreso
+    // local ya lo contiene todo). Antes bastaba con que coincidiera el messageId del perfil en caché,
+    // pero listProfiles() actualiza ese messageId SIN descargar nada, así que el atajo devolvía el
+    // progreso LOCAL como si fuera el de Telegram y nunca se leía lo guardado por otros equipos.
     const cachedProfiles = getCachedProfiles() || [];
     const cached = cachedProfiles.find((p) => p.id === profileId || normalizeName(p.id) === norm);
-    if (cached && cached.messageId === latest.messageId) {
+    if (cached && cached.messageId === latest.messageId && ownSentIds.has(latest.messageId)) {
       return {
         profile: cached,
         favorites: cached.favorites || [],
