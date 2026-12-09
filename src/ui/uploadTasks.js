@@ -387,8 +387,20 @@ export function startUploadTask(title, status = 'Iniciando…', percent = 0, onC
 export function updateUploadTask(id, patch = {}) {
   const current = tasks.get(String(id));
   if (!current) return;
-  const updated = { ...current, ...patch, id: String(id) };
-  tasks.set(String(id), updated);
+  // Se modifica el mismo objeto (no una copia): quien espera en waitIfPaused o guarda la tarea
+  // sigue viendo su estado real. Antes se sustituía por una copia y la tarea en pausa nunca se
+  // enteraba de que se había reanudado.
+  patch = { ...patch };
+  const cleanPatch = { ...patch };
+  delete cleanPatch.id;
+  if (current.paused && cleanPatch.status !== undefined && !cleanPatch.done && !cleanPatch.error) {
+    // En pausa se sigue mostrando «En pausa»; los avisos que lleguen (p. ej. el último bloque que
+    // terminaba al pulsar Pausar, con su velocidad) no lo pisan.
+    delete cleanPatch.status;
+    delete patch.status;
+  }
+  Object.assign(current, cleanPatch);
+  const updated = current;
 
   if (isHidden) {
     if (showBtn && showBtn.isConnected) {
@@ -506,7 +518,10 @@ export function resumeTask(id) {
   const current = tasks.get(String(id));
   if (!current || current.done || current.error || current.cancelled) return;
   current.paused = false;
-  if (current.savedStatus) current.status = current.savedStatus;
+  // No se recupera el texto anterior a la pausa: tenía la velocidad de entonces y parecía que
+  // seguía subiendo a esa velocidad. El siguiente bloque enviado pone la velocidad real.
+  current.savedStatus = '';
+  current.status = `▶ Reanudando (${Math.round(current.percent || 0)}%)…`;
   try { current.onResume?.(); } catch (_) {}
   document.dispatchEvent(new CustomEvent('tgv:task-resumed', { detail: { taskId: String(id) } }));
   render();
@@ -542,10 +557,13 @@ export function clearTaskRestart(id) {
 }
 
 export async function waitIfPaused(id) {
-  const current = tasks.get(String(id));
+  const key = String(id);
+  let current = tasks.get(key);
   if (!current || !current.paused) return;
+  // Se vuelve a leer la tarea en cada vuelta por si se ha quitado de la lista
   while (current && current.paused && !current.cancelled && !current.restartRequested) {
     await new Promise(r => setTimeout(r, 400));
+    current = tasks.get(key);
   }
 }
 
