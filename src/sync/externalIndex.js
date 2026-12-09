@@ -173,6 +173,72 @@ export async function adoptExternalSnapshot(channelRecord, p) {
   return files;
 }
 
+// ───────────────────── actualizar un canal ya presente ─────────────────────
+
+const lastRemoteCheck = new Map(); // idVirtual → ms de la última comprobación en esta sesión
+const REMOTE_CHECK_GAP_MS = 3 * 60 * 1000;
+
+/**
+ * Canal externo que YA está en este equipo: si en la videoteca hay un extidx_ con número de mensaje
+ * más reciente que el último leído/subido aquí (y con otro contenido), se descarga y se FUSIONA:
+ *  - vídeos: se añaden los que este equipo no tiene (lo escaneado por otro dispositivo); no se
+ *    borra nada de lo local;
+ *  - identificaciones automáticas: se añaden las que falten;
+ *  - correcciones (episodios, reubicaciones entre series y ocultos): gana la más reciente y los
+ *    ocultos se suman, así las series/películas ya ocultadas o gestionadas siguen así.
+ * Una consulta como mucho cada 3 min por canal; sin versión nueva no se descarga nada.
+ * @returns {Promise<boolean>} true si ha cambiado algo (hay que reconstruir los títulos).
+ */
+export async function refreshExternalFromRemote(channelRecord, { force = false } = {}) {
+  const id = cleanId(channelRecord?.id ?? channelRecord?.channelId);
+  if (!id) return false;
+  if (!force && Date.now() - (lastRemoteCheck.get(id) || 0) < REMOTE_CHECK_GAP_MS) return false;
+  lastRemoteCheck.set(id, Date.now());
+  if (running.has(id)) return false; // este equipo está subiendo su copia ahora mismo
+  try {
+    const remote = await listRemoteExternal();
+    const r = remote.get(id);
+    const st = readState();
+    const mine = st[id] || {};
+    if (!r || r.msgId <= (Number(mine.msgId) || 0) || r.hash === mine.hash) return false;
+    const p = await findExternalSnapshot(id);
+    if (!p || p._msgId !== r.msgId) return false;
+
+    const local = (await kv.get(`ext_files_${id}`).catch(() => null)) || [];
+    const have = new Set(local.map(f => Number(f.messageId)));
+    const added = p.files
+      .filter(c => c && c.m > 0 && !have.has(Number(c.m)))
+      .map(c => buildExternalFileRecord(channelRecord, id, c));
+    const files = [...local, ...added].sort((a, b) => b.messageId - a.messageId);
+
+    const lib = (await kv.get(LIB_KEY).catch(() => null)) || {};
+    lib.metadataMap = lib.metadataMap || {};
+    let metaAdded = 0;
+    for (const [k, v] of Object.entries(p.meta || {})) {
+      if (v && !lib.metadataMap[k] && !isGenreOnlyLine(v.name || v.title || '')) { lib.metadataMap[k] = v; metaAdded++; }
+    }
+    if (added.length) {
+      await kv.set(`ext_files_${id}`, files).catch(() => {});
+      lib.cache = lib.cache || {};
+      lib.cache[id] = files;
+    }
+    if (added.length || metaAdded) await kv.set(LIB_KEY, lib).catch(() => {});
+    const before = JSON.stringify(await getChannelLocalCorrections(id));
+    await mergeChannelLocalCorrections({ eo: p.eo, sm: p.sm, hidden: p.hidden });
+    const corrChanged = before !== JSON.stringify(await getChannelLocalCorrections(id));
+
+    st[id] = { hash: p._hash, msgId: p._msgId, at: Date.now() };
+    writeState(st);
+    const changed = Boolean(added.length || metaAdded || corrChanged);
+    console.info(`[ext-index] Canal externo ${id}: copia más reciente de la videoteca (mensaje ${p._msgId}) → ` +
+      (changed ? `${added.length} vídeos nuevos, ${metaAdded} identificaciones, correcciones ${corrChanged ? 'actualizadas' : 'sin cambios'}.` : 'sin cambios.'));
+    return changed;
+  } catch (err) {
+    console.warn('[ext-index] No se pudo comprobar la copia del canal externo', id, err?.message || err);
+    return false;
+  }
+}
+
 // ───────────────────────── publicar ─────────────────────────
 
 async function uploadPayload(target, p, hash) {
