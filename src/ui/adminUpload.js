@@ -1081,11 +1081,21 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
       }
     }
   };
+  // Tras una pausa la velocidad se mide de nuevo (si no, se mezcla con el tiempo parado)
+  const resetSpeedAfterPause = () => {
+    lastSpeedCalcTime = Date.now();
+    lastCalcBytes = uploadedBytes;
+    smoothedSpeed = 0;
+    currentSpeedStr = "";
+    currentEtaStr = "";
+  };
   async function uploadWorker() {
     while (nextPartIndex < partCount && !isAborted) {
       checkAbort();
       if (typeof waitIfPaused === "function") {
+        const wasPaused = typeof isPaused === "function" && isPaused();
         await waitIfPaused();
+        if (wasPaused) resetSpeedAfterPause();
         checkAbort();
         await ensureConnected(client);
       }
@@ -1101,7 +1111,9 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
       while (!sent && !isAborted) {
         checkAbort();
         if (typeof waitIfPaused === "function") {
+          const wasPaused = typeof isPaused === "function" && isPaused();
           await waitIfPaused();
+          if (wasPaused) resetSpeedAfterPause();
           checkAbort();
           await ensureConnected(client);
         }
@@ -1161,6 +1173,11 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
       }
       if (isAborted) break;
       uploadedBytes += (end - start);
+      if (typeof isPaused === "function" && isPaused()) {
+        // Bloque que ya iba en camino al pulsar Pausar: cuenta, pero no se anuncia velocidad
+        resetSpeedAfterPause();
+        continue;
+      }
       updateSpeedAndEta();
       if (typeof onProgress === "function") {
         onProgress(uploadedBytes / size, currentSpeedStr, currentEtaStr);
