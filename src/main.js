@@ -22,6 +22,7 @@ import { loadLibrary, restoreLocalLibraryCache, keepKnownChannels } from './libr
 import { buildTitles, scanFiles, mergeMoviesByTmdb, attachAutoCollections, needsTmdbEnrichment } from './library/titles.js';
 import { initLibraryIndex, syncIndexBefore, schedulePublish, markRemovedAll } from './sync/libraryIndex.js';
 import { initExternalIndex } from './sync/externalIndex.js';
+import { applyRemoteProfileFields } from './sync/profileFields.js';
 import { initChannelRecheck, pruneTitles } from './sync/channelRecheck.js';
 import { buildHomeRows, posterColor, hasLibraryChanges, smoothUpdateHomeRows, updateHomeContinueWatching } from './ui/home.js';
 import { getNewsPrefs } from './library/newsPrefs.js';
@@ -713,6 +714,9 @@ async function syncProfileOnly(sync, profile) {
           profile.devices = { ...(remote.profile.devices || {}), ...(profile.devices || {}) };
         }
         if (remote.profile?.tv_seen) { mergeRemoteSeen(profile.id, remote.profile.tv_seen); profile.tv_seen = remote.profile.tv_seen; }
+        // Nombre, avatar, PIN, edad y Novedades cambiados en otro equipo (gana el cambio más reciente)
+        const fieldsChanged = applyRemoteProfileFields(profile, remote.profile);
+        if (fieldsChanged.includes('maxAgeRating')) HOME_PROCESSED = { ref: null, profileId: null }; // se aplica al volver a la Home
         if (remote.profile?.ui_scale !== undefined && profile.ui_scale === undefined) {
           profile.ui_scale = remote.profile.ui_scale;
         }
@@ -1405,9 +1409,11 @@ async function showProfileSelector(tg, sync) {
     ]);
     clearTimeout(safetyTimer);
     if (Array.isArray(remoteProfiles) && remoteProfiles.length > 0) {
+      // Comparar con lo YA pintado (antes se comparaba con la caché, que listProfiles acaba de reescribir)
+      const sig = list => JSON.stringify((list || []).map(p => ({ id: p.id, name: p.name, avatar: p.avatar })));
+      const changedList = sig(remoteProfiles) !== sig(profiles);
       profiles = remoteProfiles;
-      if (!isRendered || JSON.stringify(remoteProfiles.map(p => ({ id: p.id, name: p.name, avatar: p.avatar }))) !==
-          JSON.stringify((getCachedProfiles() || []).map(p => ({ id: p.id, name: p.name, avatar: p.avatar })))) {
+      if (!isRendered || changedList) {
         render(profiles);
       }
     } else if (!isRendered) {
