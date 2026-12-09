@@ -11,6 +11,7 @@ import { seriesNameFromFile } from '../library/titles.js';
 import { fetchTmdbFullDetails, fetchSeasonEpisodes } from '../metadata/tmdb.js';
 import { searchTmdbManual, cleanSearchName, extractTitleAndYear, parseTmdbId } from '../metadata/tmdb.js';
 import { createKV } from '../core/kv.js';
+import { showJellyfinUploadPanel } from './jellyfinUpload.js';
 import {
   startUploadTask,
   updateUploadTask,
@@ -105,6 +106,10 @@ export async function ensureConnected(client) {
 }
 
 export async function probeVideo(file, timeoutMs = 8000) {
+  // Archivo remoto (p. ej. Jellyfin): datos conocidos sin abrir el vídeo ni descargarlo
+  if (file?.isRemote && typeof file.probe === 'function') {
+    return file.probe().catch(() => ({ duration: 0, width: 0, height: 0, thumb: null }));
+  }
   return new Promise((resolve) => {
     let settled = false;
     const finish = (result) => {
@@ -246,9 +251,10 @@ export async function renderUploadTab({ mainPanel, client, tg, sync = null }) {
         <h2>Subir archivos</h2>
         <p>Sube archivos de vídeo desde tu dispositivo directamente a tus canales ::tgstorage de Telegram, con metadatos de TMDB y subida concurrente en segundo plano.</p>
       </div>
-      <div>
+      <div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;">
         <input type="file" id="upload-file-input" accept="video/*,.mkv,.mp4,.avi,.mov,.m4v,.webm,.ts,.m2ts" multiple style="display:none;" />
         <button class="btn-primary" data-focusable id="btn-select-file">Cargar vídeo(s) del disco</button>
+        <button class="btn-secondary" data-focusable id="btn-jellyfin-url">Subir desde Jellyfin</button>
       </div>
     </div>
     <div id="admin-upload-workspace">
@@ -261,6 +267,18 @@ export async function renderUploadTab({ mainPanel, client, tg, sync = null }) {
   selectFileBtn?.addEventListener('click', () => {
     if (fileInput) fileInput.value = '';
     fileInput?.click();
+  });
+  document.getElementById('btn-jellyfin-url')?.addEventListener('click', () => {
+    const activeSync = sync || (typeof window !== 'undefined' ? window.sync : null);
+    showJellyfinUploadPanel({
+      workspace,
+      beforeForm: async (remoteFile) => {
+        if (!hasConfiguredTelegramAccountType()) {
+          await promptTelegramAccountType({ client, fileName: remoteFile.name, fileSize: remoteFile.size, sync: activeSync });
+        }
+      },
+      openForm: ({ file }) => renderSingleFileUploadForm({ workspace, file, client, tg, sync: activeSync }),
+    });
   });
   fileInput?.addEventListener('change', async (e) => {
     const files = Array.from(e.target.files || []);
