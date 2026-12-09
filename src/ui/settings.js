@@ -241,6 +241,7 @@ export function profileAvatar(profile) {
 }
 
 import { pickAvatar } from './avatarCarousel.js';
+import { stampProfileFields } from '../sync/profileFields.js';
 import { showNewsSettings } from './newsSettings.js';
 
 export function modal(title, body, subtitle = '', onClose = null) {
@@ -590,7 +591,12 @@ export function profileSettings(profile, sync, onChanged) {
     onChanged();
 
     // Sincronizar en segundo plano con Telegram (cola secuencial: no pisa otros ajustes guardados)
-    patchRemoteProfile(profile, sync, remoteProfile => ({ ...remoteProfile, name, avatar }), 'nombre/avatar del perfil');
+    stampProfileFields(profile, ['name', 'avatar']);
+    const stamps = profile.fields_updated_at;
+    patchRemoteProfile(profile, sync, remoteProfile => ({
+      ...remoteProfile, name, avatar,
+      fields_updated_at: { ...(remoteProfile.fields_updated_at || {}), name: stamps.name, avatar: stamps.avatar },
+    }), 'nombre/avatar del perfil');
   };
 }
 
@@ -867,9 +873,10 @@ export function deviceSettings(profile, sync, onChanged, opts = {}) {
 
     // Guardado en memoria y en Telegram bajo la clave de este dispositivo.
     // Se conserva todo lo guardado antes desde Skin (escalas, resolución…).
+    // Reproductor y salto son solo de este equipo: se guardan bajo devices[deviceId], nunca a nivel de perfil
     saveDeviceEntry(profile, sync, deviceId,
       { player, skip_seconds: skipSeconds },
-      { player, skip_seconds: skipSeconds },
+      {},
       'ajustes de dispositivo');
 
     close();
