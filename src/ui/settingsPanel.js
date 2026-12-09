@@ -70,12 +70,13 @@ export function showSettingsPanel({ profile, sync, onSwitch, onChanged, onGlobal
       },
       {
         id: 'look', icon: ICONS.look, label: 'Apariencia', scope: SCOPE_DEVICE,
-        desc: 'Skin, fondo animado, escalas y cómo se ordenan las filas de novedades.',
+        desc: 'Skin de este equipo (con sus propios ajustes) y cómo se ordenan las filas de novedades.',
         rows: () => [
           {
-            label: 'Skin, fondo y escalas',
+            label: 'Skin',
+            hint: 'Elegir skin y configurarla',
             value: SKIN_OPTIONS.find(o => o.id === getDeviceSkin())?.label || '',
-            run: () => showSkinSettings(profile, sync, changed, { hideNews: true }),
+            run: () => showSkinSettings(profile, sync, changed),
           },
           { label: 'Novedades', hint: 'Orden de las filas de películas y series', run: () => showNewsSettings(profile, sync, changed) },
         ],
