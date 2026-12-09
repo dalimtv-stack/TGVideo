@@ -26,6 +26,7 @@ import { initChannelRecheck, pruneTitles } from './sync/channelRecheck.js';
 import { buildHomeRows, posterColor, hasLibraryChanges, smoothUpdateHomeRows, updateHomeContinueWatching } from './ui/home.js';
 import { getNewsPrefs } from './library/newsPrefs.js';
 import { initDpad, setBackHandler, focusFirst, focusInRow } from './ui/dpad.js';
+import { registerProfileResync } from './sync/resumeSync.js';
 import { loadProgress, loadFavorites, saveFavorites, mergeFavorites, writeFullProgress, titleState, isFavorite, toggleFavorite, toggleAllWatched } from './player/progress.js';
 import { playFile } from './player/player.js';
 import { createKV } from './core/kv.js';
@@ -738,6 +739,8 @@ async function syncProfileOnly(sync, profile) {
               getNewsPrefs,
             });
           } catch (_) {}
+        } else if (progressChanged && document.querySelector('.tv-home') && !document.querySelector('.settings-overlay') && !document.activeElement?.closest?.('.tv-row')) {
+          showHome(window.tg, sync, profile, { fast: true }); // skin Android TV: repinta «Seguir viendo»
         }
       }
     }
@@ -1472,13 +1475,7 @@ async function start() {
 hookConsole();
 initDpad();
 if (typeof document !== 'undefined') {
-  let lastSyncVis = Date.now();
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && Date.now() - lastSyncVis > 6000) {
-      lastSyncVis = Date.now();
-      if (window.sync && window.currentProfile) syncProfileOnly(window.sync, window.currentProfile);
-    }
-  });
+  registerProfileResync(() => (window.sync && window.currentProfile) ? syncProfileOnly(window.sync, window.currentProfile) : null);
   let uploadRecheckTimer = null;
   window.addEventListener('tgvideo:new-upload-completed', () => {
     clearTimeout(uploadRecheckTimer);
