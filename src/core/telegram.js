@@ -52,6 +52,20 @@ let isReconnecting = false;
  * Limpia y recicla los senders exportados hacia los Data Centers de medios (DC 2, DC 4, etc.)
  * Evita el bloqueo conocido de GramJS donde un sender secundario desconectado no puede reconectar ni reenviar autenticación.
  */
+// Límite para cerrar una conexión de descarga. Si el socket se ha quedado colgado, GramJS no
+// termina nunca el disconnect(): antes se esperaba sin límite y el vídeo se quedaba para siempre
+// en «Localizando archivo…» hasta reiniciar la app (log del 09/12 01:21: «Disconnecting… vesta-1»
+// sin el «connection closed» de después).
+const SENDER_DISCONNECT_MS = 2500;
+const CONNECT_MS = 20000;
+const LOCATE_MS = 15000;
+
+function raceTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Timeout: ${label}`)), ms); });
+  return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer));
+}
+
 export async function resetExportedSenders(tgClient = client) {
   if (!tgClient) return;
   try {
@@ -64,14 +78,15 @@ export async function resetExportedSenders(tgClient = client) {
     if (tgClient._exportedSenderPromises) {
       const promises = Array.from(tgClient._exportedSenderPromises.values());
       tgClient._exportedSenderPromises.clear();
-      for (const p of promises) {
-        try {
-          const s = await Promise.race([p, Promise.resolve(null)]);
-          if (s && typeof s.disconnect === 'function') {
-            try { await s.disconnect(); } catch (_) {}
-          }
-        } catch (_) {}
-      }
+      // En paralelo y con límite: una conexión colgada ya no bloquea la apertura del vídeo.
+      await Promise.allSettled(promises.map(async (p) => {
+        const s = await Promise.race([p, Promise.resolve(null)]).catch(() => null);
+        if (s && typeof s.disconnect === 'function') {
+          await raceTimeout(s.disconnect(), SENDER_DISCONNECT_MS, 'cerrar conexión de descarga').catch(() => {
+            console.warn('[telegram] Una conexión de descarga no se cerró a tiempo; se abandona.');
+          });
+        }
+      }));
     }
   } catch (err) {
     console.warn('[telegram] Error reseteando senders de streaming:', err);
@@ -95,7 +110,7 @@ export async function ensureConnected(tgClient = client, { forceResetSenders = f
   isReconnecting = true;
   try {
     console.warn('[telegram] Conexión perdida, reconectando cliente Telegram...');
-    await tgClient.connect();
+    await raceTimeout(tgClient.connect(), CONNECT_MS, 'reconexión');
     console.info('[telegram] Cliente Telegram reconectado con éxito.');
   } catch (err) {
     console.warn('[telegram] Error durante la reconexión:', err?.message || err);
@@ -103,6 +118,49 @@ export async function ensureConnected(tgClient = client, { forceResetSenders = f
     isReconnecting = false;
   }
   return tgClient;
+}
+
+/** Rehace la conexión principal aunque GramJS crea que sigue conectada (socket muerto sin aviso). */
+async function forceReconnect(tgClient) {
+  console.warn('[telegram] Telegram no responde: se rehace la conexión principal.');
+  try { await raceTimeout(tgClient.disconnect(), SENDER_DISCONNECT_MS, 'desconexión'); } catch (_) {}
+  try { await raceTimeout(tgClient.connect(), CONNECT_MS, 'reconexión'); } catch (err) {
+    console.warn('[telegram] Error rehaciendo la conexión:', err?.message || err);
+  }
+}
+
+/**
+ * Localiza el mensaje de un vídeo para reproducirlo, sin quedarse colgado.
+ * Cada paso tiene un límite; si Telegram no contesta se rehace la conexión y se reintenta una vez.
+ * Si tampoco responde, lanza un error visible en vez de dejar «Localizando archivo…» para siempre.
+ * Devuelve { peer, msg }.
+ */
+export async function locateVideoMessage(tgClient, { targetChannel, realChannelId, messageId, peerOf } = {}) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await raceTimeout(ensureConnected(tgClient, { forceResetSenders: attempt === 1 }), CONNECT_MS, 'conexión');
+      let peer = null;
+      try { if (peerOf) peer = await raceTimeout(peerOf(targetChannel), LOCATE_MS, 'canal'); } catch (_) {}
+      if (!peer || (!peer.accessHash && !peer.chatId && !peer.channelId)) {
+        try {
+          peer = await raceTimeout(tgClient.getInputEntity(realChannelId), LOCATE_MS, 'canal');
+        } catch (entityErr) {
+          if (/^Timeout/.test(entityErr?.message || '')) throw entityErr;
+          console.warn('[telegram] Error resolviendo peer con getInputEntity', entityErr);
+          if (peerOf) peer = await raceTimeout(peerOf(targetChannel), LOCATE_MS, 'canal');
+        }
+      }
+      const res = await raceTimeout(tgClient.getMessages(peer, { ids: [messageId] }), LOCATE_MS, 'mensaje');
+      return { peer, msg: res?.[0] || null };
+    } catch (err) {
+      lastErr = err;
+      if (!/^Timeout/.test(err?.message || '')) throw err;
+      console.warn(`[telegram] Localizar archivo: sin respuesta (${err.message}), intento ${attempt}/2.`);
+      if (attempt < 2) await forceReconnect(tgClient);
+    }
+  }
+  throw new Error('Telegram no responde ahora mismo. Cierra y vuelve a abrir el vídeo en unos segundos.');
 }
 
 let readyPromise = null;

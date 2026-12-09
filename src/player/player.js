@@ -14,7 +14,7 @@ import { playExoPlayer } from './exoplayer.js';
 import { badgeText, badgeTitle, nextPlayerId, playerLabel, setDevicePlayer } from './playerPrefs.js';
 import { isAndroidApp as isAndroidPlatform } from '../core/platform.js';
 import { reportMissingFile } from '../sync/channelRecheck.js';
-import { ensureConnected } from '../core/telegram.js';
+import { ensureConnected, locateVideoMessage } from '../core/telegram.js';
 import { bindWakeLock } from './wakeLock.js';
 import { bindLoadingGate } from './loadingGate.js';
 import { scheduleCreditsDetection } from './creditsDetector.js';
@@ -556,20 +556,8 @@ export async function playNative({
     const realChannelId = targetChannel?.tgChannelId || targetChannel?.channelId || String(targetChannel?.id || "").split("_top_")[0];
     if (!realChannelId) throw new Error('Canal no encontrado para este archivo.');
     if (status) status.textContent = 'Localizando archivo…';
-    await ensureConnected(client, { forceResetSenders: true });
-    let peer = null;
-    try {
-      peer = await peerOf(targetChannel);
-    } catch (_) {}
-    if (!peer || (!peer.accessHash && !peer.chatId && !peer.channelId)) {
-      try {
-        peer = await client.getInputEntity(realChannelId);
-      } catch (entityErr) {
-        console.warn("[player] Error resolviendo peer con getInputEntity", entityErr);
-        if (peerOf) peer = await peerOf(targetChannel);
-      }
-    }
-    const [msg] = await client.getMessages(peer, { ids: [file.messageId] });
+    // v0.9.71: con límites de tiempo y un reintento (antes podía quedarse colgado para siempre)
+    const { peer, msg } = await locateVideoMessage(client, { targetChannel, realChannelId, messageId: file.messageId, peerOf });
     if (cancelled) return;
     if (!msg?.media?.document) { reportMissingFile(realChannelId, file); throw new Error('Vídeo no encontrado en el canal. Revisando el canal para actualizar la biblioteca…'); }
     if (status) status.textContent = 'Abriendo túnel de streaming…';
@@ -1196,20 +1184,8 @@ export async function playArtplayer({
     const realChannelId = targetChannel?.tgChannelId || targetChannel?.channelId || String(targetChannel?.id || "").split("_top_")[0];
     if (!realChannelId) throw new Error('Canal no encontrado para este archivo.');
     if (status) status.textContent = 'Localizando archivo…';
-    await ensureConnected(client, { forceResetSenders: true });
-    let peer = null;
-    try {
-      peer = await peerOf(targetChannel);
-    } catch (_) {}
-    if (!peer || (!peer.accessHash && !peer.chatId && !peer.channelId)) {
-      try {
-        peer = await client.getInputEntity(realChannelId);
-      } catch (entityErr) {
-        console.warn("[player] Error resolviendo peer con getInputEntity", entityErr);
-        if (peerOf) peer = await peerOf(targetChannel);
-      }
-    }
-    const [msg] = await client.getMessages(peer, { ids: [file.messageId] });
+    // v0.9.71: con límites de tiempo y un reintento (antes podía quedarse colgado para siempre)
+    const { peer, msg } = await locateVideoMessage(client, { targetChannel, realChannelId, messageId: file.messageId, peerOf });
     if (cancelled) return;
     if (!msg?.media?.document) { reportMissingFile(realChannelId, file); throw new Error('Vídeo no encontrado en el canal. Revisando el canal para actualizar la biblioteca…'); }
     if (status) status.textContent = 'Abriendo túnel de streaming…';

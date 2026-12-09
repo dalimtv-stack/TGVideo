@@ -344,7 +344,54 @@ public class ExoPlayerPlugin extends Plugin {
             public void onDroppedVideoFrames(EventTime eventTime, int droppedFrames, long elapsedMs) {
                 if (droppedFrames > 10) {
                     Log.w(TAG, "Frames descartados detectados: " + droppedFrames + " en " + elapsedMs + " ms");
+                    // v0.9.71: también al log de la app (el decodificador que no da abasto se nota como desfase)
+                    JSObject ev = new JSObject();
+                    ev.put("type", "droppedFrames");
+                    ev.put("count", droppedFrames);
+                    ev.put("elapsedMs", elapsedMs);
+                    notifyListeners("onPerformanceMetric", ev);
                 }
+            }
+
+            // v0.9.71: diagnóstico de audio para los desfases de sonido e imagen
+            @Override
+            public void onAudioInputFormatChanged(EventTime eventTime, Format format,
+                    androidx.media3.exoplayer.DecoderReuseEvaluation decoderReuseEvaluation) {
+                JSObject ev = new JSObject();
+                ev.put("type", "audioFormat");
+                ev.put("mime", format.sampleMimeType);
+                ev.put("codecs", format.codecs);
+                ev.put("channels", format.channelCount);
+                ev.put("sampleRate", format.sampleRate);
+                ev.put("bitrate", format.bitrate);
+                ev.put("language", format.language);
+                notifyListeners("onPerformanceMetric", ev);
+            }
+
+            @Override
+            public void onAudioDecoderInitialized(EventTime eventTime, String decoderName,
+                    long initializedTimestampMs, long initializationDurationMs) {
+                JSObject ev = new JSObject();
+                ev.put("type", "audioDecoder");
+                ev.put("decoder", decoderName);
+                notifyListeners("onPerformanceMetric", ev);
+            }
+
+            @Override
+            public void onAudioUnderrun(EventTime eventTime, int bufferSize, long bufferSizeMs, long elapsedSinceLastFeedMs) {
+                JSObject ev = new JSObject();
+                ev.put("type", "audioUnderrun");
+                ev.put("bufferMs", bufferSizeMs);
+                ev.put("sinceFeedMs", elapsedSinceLastFeedMs);
+                notifyListeners("onPerformanceMetric", ev);
+            }
+
+            @Override
+            public void onAudioSinkError(EventTime eventTime, Exception audioSinkError) {
+                JSObject ev = new JSObject();
+                ev.put("type", "audioSinkError");
+                ev.put("message", String.valueOf(audioSinkError));
+                notifyListeners("onPerformanceMetric", ev);
             }
         });
 
