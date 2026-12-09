@@ -18,7 +18,7 @@ import { loadOverrides } from '../metadata/overrides.js';
 import { buildTitlesForExternalChannel } from './externalTitlesBuilder.js';
 import { EXT_CHANNEL_TITLES_CACHE, clearExternalChannelCache, loadSeriesMovesAsync } from './externalTitlesCache.js';
 import { normalizeExternalFiles } from '../library/externalFileRecord.js';
-import { findExternalSnapshot, adoptExternalSnapshot, schedulePublishExternal } from '../sync/externalIndex.js';
+import { findExternalSnapshot, adoptExternalSnapshot, schedulePublishExternal, refreshExternalFromRemote } from '../sync/externalIndex.js';
 
 const kv = createKV();
 const LIB_KEY = 'library_v2';
@@ -59,7 +59,11 @@ export function loadExternalChannelTitles(ch, { sync = null, rebuild = false } =
   if (!id) return Promise.resolve([]);
   if (!rebuild) {
     const cached = getCachedExternalTitles(id);
-    if (cached) return Promise.resolve(cached);
+    if (cached) {
+      // Ya abierto en esta sesión: se comprueba en segundo plano si otro equipo guardó una copia más nueva
+      checkRemoteInBackground(ch, id);
+      return Promise.resolve(cached);
+    }
   }
   if (loading.has(id)) return loading.get(id);
   const task = (async () => {
@@ -68,6 +72,14 @@ export function loadExternalChannelTitles(ch, { sync = null, rebuild = false } =
       loadSeriesMovesAsync().catch(() => {}),
     ]);
     let { files, metadataMap } = await readLocalFiles(id);
+    if (files.length && !rebuild) {
+      // Canal ya presente en este equipo: leer su extidx_ si hay uno con número de mensaje más reciente.
+      // Se espera como mucho 3,5 s; si tarda más, sigue en segundo plano y se aplica al volver a abrirlo.
+      const check = refreshExternalFromRemote(ch);
+      const updated = await Promise.race([check, new Promise(r => setTimeout(() => r('timeout'), 3500))]);
+      if (updated === true) ({ files, metadataMap } = await readLocalFiles(id));
+      else if (updated === 'timeout') check.then(ok => { if (ok) onRemoteUpdated(id); }).catch(() => {});
+    }
     if (!files.length) {
       // Sin datos en este equipo: usar la copia guardada en la videoteca, si la hay
       const snap = await findExternalSnapshot(id);
@@ -84,6 +96,16 @@ export function loadExternalChannelTitles(ch, { sync = null, rebuild = false } =
   })().finally(() => loading.delete(id));
   loading.set(id, task);
   return task;
+}
+
+function onRemoteUpdated(id) {
+  clearExternalChannelCache(id); // la próxima apertura reconstruye con lo fusionado
+  try { window.dispatchEvent(new CustomEvent('tgvideo:ext-remote-updated', { detail: { channelId: id } })); } catch (_) {}
+}
+
+function checkRemoteInBackground(ch, id) {
+  if (loading.has(id)) return;
+  refreshExternalFromRemote(ch).then(ok => { if (ok) onRemoteUpdated(id); }).catch(() => {});
 }
 
 /**
