@@ -42,6 +42,51 @@ export function clearExternalChannelCache(channelId) {
 
 let hiddenKeysSet = null;
 
+/*
+ * Fecha de cada «ocultar / mostrar» de un vídeo externo: clave → [1 oculto | 0 visible, ms].
+ * Antes solo se guardaba la lista de ocultos y al fusionar la copia de otro equipo los ocultos se
+ * SUMABAN: si se dejaba de ocultar algo en un equipo, los demás lo volvían a ocultar (y lo
+ * devolvían a la copia de la videoteca). Con la fecha gana la última acción, también «mostrar».
+ * Solo se lee al ocultar/mostrar o al fusionar/publicar la copia del canal: no se toca al arrancar.
+ */
+const HIDDEN_STAMPS_KEY = "tg_ext_hidden_stamps_v1";
+const HIDDEN_STAMP_TTL_MS = 120 * 24 * 3600 * 1000; // los «mostrar» se olvidan a los 120 días
+
+function readHiddenStamps() {
+  try { return JSON.parse(localStorage.getItem(HIDDEN_STAMPS_KEY) || "{}") || {}; } catch (_) { return {}; }
+}
+
+function writeHiddenStamps(stamps) {
+  const now = Date.now();
+  for (const [k, v] of Object.entries(stamps)) {
+    if (!Array.isArray(v) || (!v[0] && now - (Number(v[1]) || 0) > HIDDEN_STAMP_TTL_MS)) delete stamps[k];
+  }
+  try { localStorage.setItem(HIDDEN_STAMPS_KEY, JSON.stringify(stamps)); } catch (_) {}
+}
+
+function stampHiddenKeys(keys, hidden) {
+  if (!keys.length) return;
+  const stamps = readHiddenStamps();
+  const now = Date.now();
+  for (const k of keys) if (k) stamps[k] = [hidden ? 1 : 0, now];
+  writeHiddenStamps(stamps);
+}
+
+function fileKeyVariants(item) {
+  const out = [];
+  const k = normalizeFileKey(item);
+  if (k) out.push(k);
+  if (typeof item === "object" && item !== null) {
+    const chId = String(item.channelId || item.channel?.id || "");
+    const msgId = String(item.messageId || "");
+    if (chId && msgId) {
+      const rawCh = chId.replace(/^ext-/, "");
+      out.push(`${chId}:${msgId}`, `${rawCh}:${msgId}`, `ext-${rawCh}:${msgId}`);
+    }
+  }
+  return [...new Set(out)];
+}
+
 function normalizeFileKey(f) {
   if (!f) return "";
   if (typeof f === "string") return f.trim();
@@ -104,29 +149,13 @@ export function isExternalFileHiddenSync(fileOrKey) {
 export async function hideExternalFiles(filesOrKeys) {
   const set = await getHiddenExternalKeys();
   const list = Array.isArray(filesOrKeys) ? filesOrKeys : [filesOrKeys];
-  let changed = false;
-
+  const touched = [];
   for (const item of list) {
     if (!item) continue;
-    const k = normalizeFileKey(item);
-    if (k && !set.has(k)) {
-      set.add(k);
-      changed = true;
-    }
-    if (typeof item === "object" && item !== null) {
-      const chId = String(item.channelId || item.channel?.id || "");
-      const msgId = String(item.messageId || "");
-      if (chId && msgId) {
-        const rawCh = chId.replace(/^ext-/, "");
-        set.add(`${chId}:${msgId}`);
-        set.add(`${rawCh}:${msgId}`);
-        set.add(`ext-${rawCh}:${msgId}`);
-        changed = true;
-      }
-    }
+    for (const k of fileKeyVariants(item)) { set.add(k); touched.push(k); }
   }
-
-  if (changed) {
+  if (touched.length) {
+    stampHiddenKeys(touched, true);
     const arr = Array.from(set);
     await kv.set(EXT_HIDDEN_KEY, arr).catch(console.warn);
     try { localStorage.setItem("tg_ext_hidden_keys_v1", JSON.stringify(arr)); } catch (_) {}
@@ -141,29 +170,14 @@ export async function hideExternalFiles(filesOrKeys) {
 export async function unhideExternalFiles(filesOrKeys) {
   const set = await getHiddenExternalKeys();
   const list = Array.isArray(filesOrKeys) ? filesOrKeys : [filesOrKeys];
-  let changed = false;
-
+  const touched = [];
   for (const item of list) {
     if (!item) continue;
-    const k = normalizeFileKey(item);
-    if (k && set.has(k)) {
-      set.delete(k);
-      changed = true;
-    }
-    if (typeof item === "object" && item !== null) {
-      const chId = String(item.channelId || item.channel?.id || "");
-      const msgId = String(item.messageId || "");
-      if (chId && msgId) {
-        const rawCh = chId.replace(/^ext-/, "");
-        set.delete(`${chId}:${msgId}`);
-        set.delete(`${rawCh}:${msgId}`);
-        set.delete(`ext-${rawCh}:${msgId}`);
-        changed = true;
-      }
-    }
+    for (const k of fileKeyVariants(item)) { set.delete(k); touched.push(k); }
   }
-
-  if (changed) {
+  if (touched.length) {
+    // Se guarda también el «mostrar» con su fecha para que la copia de otro equipo no lo vuelva a ocultar
+    stampHiddenKeys(touched, false);
     const arr = Array.from(set);
     await kv.set(EXT_HIDDEN_KEY, arr).catch(console.warn);
     try { localStorage.setItem("tg_ext_hidden_keys_v1", JSON.stringify(arr)); } catch (_) {}
@@ -663,14 +677,20 @@ export async function getChannelLocalCorrections(channelId) {
   for (const [k, v] of Object.entries(eoAll)) if (v && keyBelongsToChannel(k, channelId)) eo[k] = v;
   for (const [k, v] of Object.entries(smAll)) if (v && keyBelongsToChannel(k, channelId)) sm[k] = v;
   const hidden = [...hiddenAll].filter(k => keyBelongsToChannel(k, channelId)).sort();
-  return { eo, sm, hidden };
+  const hiddenAt = {};
+  const stamps = readHiddenStamps();
+  for (const k of Object.keys(stamps).sort()) {
+    const v = stamps[k];
+    if (Array.isArray(v) && keyBelongsToChannel(k, channelId)) hiddenAt[k] = [v[0] ? 1 : 0, Number(v[1]) || 0];
+  }
+  return { eo, sm, hidden, hiddenAt };
 }
 
 /**
  * Incorpora las correcciones de un canal traídas de la videoteca. Lo que ya hay en este equipo
  * se respeta salvo que lo remoto sea más reciente (updated_at).
  */
-export async function mergeChannelLocalCorrections({ eo = {}, sm = {}, hidden = [] } = {}) {
+export async function mergeChannelLocalCorrections({ eo = {}, sm = {}, hidden = [], hiddenAt = {} } = {}) {
   const newer = (a, b) => !a || (Number(b?.updated_at) || 0) > (Number(a?.updated_at) || 0);
 
   const eoStore = { ...readStore(EPISODE_OVERRIDES_KEY), ...((await kv.get(EPISODE_OVERRIDES_KEY).catch(() => null)) || {}) };
@@ -693,10 +713,30 @@ export async function mergeChannelLocalCorrections({ eo = {}, sm = {}, hidden = 
     await kv.set(SERIES_MOVES_KEY, smStore).catch(() => {});
   }
 
-  if (Array.isArray(hidden) && hidden.length) {
+  // Ocultos: por clave gana la acción más reciente (ocultar o mostrar). La lista `hidden` sin fechas
+  // (copias de versiones anteriores) solo añade claves sobre las que este equipo no ha decidido nada.
+  const remoteAt = hiddenAt && typeof hiddenAt === "object" ? hiddenAt : {};
+  const legacy = Array.isArray(hidden) ? hidden : [];
+  if (legacy.length || Object.keys(remoteAt).length) {
     const set = await getHiddenExternalKeys();
+    const stamps = readHiddenStamps();
     let changed = false;
-    for (const k of hidden) if (k && !set.has(k)) { set.add(k); changed = true; }
+    let stampsChanged = false;
+    for (const [k, v] of Object.entries(remoteAt)) {
+      if (!k || !Array.isArray(v)) continue;
+      const at = Number(v[1]) || 0;
+      const mine = stamps[k];
+      if (mine && (Number(mine[1]) || 0) >= at) continue;
+      stamps[k] = [v[0] ? 1 : 0, at];
+      stampsChanged = true;
+      if (v[0] && !set.has(k)) { set.add(k); changed = true; }
+      if (!v[0] && set.has(k)) { set.delete(k); changed = true; }
+    }
+    for (const k of legacy) {
+      if (!k || k in remoteAt || stamps[k]) continue;
+      if (!set.has(k)) { set.add(k); changed = true; }
+    }
+    if (stampsChanged) writeHiddenStamps(stamps);
     if (changed) {
       const arr = Array.from(set);
       await kv.set(EXT_HIDDEN_KEY, arr).catch(() => {});
