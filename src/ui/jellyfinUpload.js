@@ -6,7 +6,7 @@ import { resolveJellyfinItem, parseJellyfinUrl, getSavedJellyfinKey, saveJellyfi
 
 const LAST_URL_KEY = 'tgvideo_jellyfin_last_base';
 
-function formatBytes(bytes) {
+export function formatBytes(bytes) {
   const n = Number(bytes) || 0;
   if (n < 1024) return `${n} B`;
   const units = ['KB', 'MB', 'GB', 'TB'];
@@ -93,7 +93,12 @@ export function showJellyfinUploadPanel({ workspace, openForm, beforeForm = null
       // El formulario se pinta al momento y luego carga los canales: rellenar en cuanto exista
       const formDone = Promise.resolve(openForm({ file }));
       await waitForElement(workspace, '#meta-final-filename', formDone);
-      decorateForm({ workspace, info, onBack: () => showJellyfinUploadPanel({ workspace, openForm, beforeForm }) });
+      decorateRemoteForm({
+        workspace,
+        originText: `Origen: Jellyfin (${info.baseUrl})`,
+        backLabel: 'Otro enlace de Jellyfin',
+        onBack: () => showJellyfinUploadPanel({ workspace, openForm, beforeForm }),
+      });
       prefillForm(info);
       await formDone;
     } catch (err) {
@@ -105,7 +110,7 @@ export function showJellyfinUploadPanel({ workspace, openForm, beforeForm = null
   });
 }
 
-function waitForElement(root, selector, donePromise, timeoutMs = 10000) {
+export function waitForElement(root, selector, donePromise, timeoutMs = 10000) {
   return new Promise((resolve) => {
     const started = Date.now();
     let finished = false;
@@ -118,20 +123,20 @@ function waitForElement(root, selector, donePromise, timeoutMs = 10000) {
   });
 }
 
-/** Indica el origen en el formulario y cambia "Cambiar selección" por "Otro enlace". */
-function decorateForm({ workspace, info, onBack }) {
+/** Indica el origen en el formulario y cambia "Cambiar selección" por "Otro enlace…". Lo usa también urlUpload.js. */
+export function decorateRemoteForm({ workspace, originText, backLabel, onBack }) {
   const header = workspace.querySelector('.admin-upload-form > div');
   if (header && !workspace.querySelector('#jf-origin-note')) {
     const note = document.createElement('div');
     note.id = 'jf-origin-note';
-    note.style.cssText = 'color:#d8a8ff;font-size:0.82rem;margin-top:0.25rem;width:100%;';
-    note.textContent = `Origen: Jellyfin (${info.baseUrl}) · se transmite directamente a Telegram sin guardarse en este equipo`;
+    note.style.cssText = 'color:#d8a8ff;font-size:0.82rem;margin-top:0.25rem;width:100%;overflow-wrap:anywhere;';
+    note.textContent = `${originText} · se transmite directamente a Telegram sin guardarse en este equipo`;
     header.appendChild(note);
   }
   const change = workspace.querySelector('#btn-change-file');
   if (change) {
     const clone = change.cloneNode(true);
-    clone.textContent = 'Otro enlace de Jellyfin';
+    clone.textContent = backLabel;
     change.replaceWith(clone);
     clone.addEventListener('click', onBack);
   }
