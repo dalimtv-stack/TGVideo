@@ -13,6 +13,7 @@ import { patchRemoteProfile, saveDeviceEntry } from '../settings/profileSync.js'
 import { isFocusableShown } from './visibility.js';
 import { isStreamDiagEnabled, setStreamDiagEnabled, isBenchPending, setBenchPending } from '../player/streamDiag.js';
 import { openSelectPicker } from './tvSelect.js';
+import { showSkinSettings } from './skinSettings.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -883,7 +884,8 @@ export function deviceSettings(profile, sync, onChanged, opts = {}) {
 }
 
 // Skin: selector y configuración de cada skin en ./skinSettings.js (se reexporta para no romper importaciones)
-export { showSkinSettings, showSkinConfig } from './skinSettings.js';
+export { showSkinSettings };
+export { showSkinConfig } from './skinSettings.js';
 
 // 3. Ajustes globales: TMDB y Caché de portadas
 export function globalSettings(sync, onChanged, libraryTitles = [], opts = {}) {
