@@ -1,5 +1,5 @@
 // src/ui/settings.js
-import { isAndroidTV, applyDevicePixelZoom } from '../core/platform.js';
+import { isAndroidTV } from '../core/platform.js';
 import { isDevLogEnabled, setDevLogEnabled, startDevLogging, stopDevLogging, uploadDevLog } from '../utils/devLogger.js';
 import { getGlobalConfig, getTmdbKey, getFanartKey, getTvdbKey, getTvdbPin, getCacheMaxMb, saveGlobalConfig } from '../settings/global.js';
 import { validateTvdbKey, clearTvdbCache } from '../metadata/tvdb.js';
@@ -13,7 +13,6 @@ import { patchRemoteProfile, saveDeviceEntry } from '../settings/profileSync.js'
 import { isFocusableShown } from './visibility.js';
 import { isStreamDiagEnabled, setStreamDiagEnabled, isBenchPending, setBenchPending } from '../player/streamDiag.js';
 import { openSelectPicker } from './tvSelect.js';
-import { SKIN_OPTIONS, getDeviceSkin, setDeviceSkin, getTvWaves, setTvWaves } from '../skins/androidtv/tvSkinPrefs.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -31,7 +30,7 @@ export const UI_SCALE_LEVELS = [
   { id: '5', label: '5', tickLabel: '5', scale: 2.12 },
 ];
 
-function normalizeScaleIndex(value, fallback = 5) {
+export function normalizeScaleIndex(value, fallback = 5) {
   if (value === null || value === undefined || value === '') return fallback;
   if (value === 'diminuto') return 0;
   if (value === 'muy-pequeno') return 1;
@@ -242,7 +241,6 @@ export function profileAvatar(profile) {
 
 import { pickAvatar } from './avatarCarousel.js';
 import { stampProfileFields } from '../sync/profileFields.js';
-import { showNewsSettings } from './newsSettings.js';
 
 export function modal(title, body, subtitle = '', onClose = null) {
   const previousFocus = document.activeElement;
@@ -635,7 +633,7 @@ export async function accountSettings(sync, onGlobalChanged) {
 
       <fieldset class="settings-section">
         <legend class="settings-legend">Cuenta Telegram (Subidas y Límites)</legend>
-        <p style="margin:0 0 0.8rem 0;font-size:0.85rem;color:rgba(255,255,255,0.7);line-height:1.4;">
+        <p class="settings-hint">
           El tipo de cuenta define el tamaño máximo por archivo. Esta configuración es de cuenta: se guarda para <strong>todos los dispositivos</strong> y la comparten <strong>todos los perfiles</strong>.
         </p>
 
@@ -884,227 +882,8 @@ export function deviceSettings(profile, sync, onChanged, opts = {}) {
   };
 }
 
-/**
- * Mando en el modal Skin: arriba/abajo recorren los controles en orden de lectura (los botones de
- * skin cuentan como una sola fila) y nunca salen del modal; izquierda/derecha cambian de skin o
- * mueven el deslizador. El foco empieza en la skin elegida, no en los deslizadores.
- */
-function attachSkinFormNav(overlay) {
-  const form = overlay.querySelector('.skin-settings-form');
-  if (!form) return;
-  const closeBtn = overlay.querySelector('[aria-label="Cerrar"]');
-  const skinBtns = () => [...form.querySelectorAll('.skin-choice-btn')];
-  const checkedSkin = () => skinBtns().find(b => b.getAttribute('aria-checked') === 'true') || skinBtns()[0];
-  const stops = () => {
-    const list = [];
-    let skinAdded = false;
-    for (const el of form.querySelectorAll('[data-focusable]')) {
-      if (!isFocusableShown(el)) continue;
-      if (el.classList.contains('skin-choice-btn')) {
-        if (!skinAdded) { list.push('skin'); skinAdded = true; }
-        continue;
-      }
-      list.push(el);
-    }
-    return list;
-  };
-  const go = (el) => {
-    if (!el) return;
-    el.focus({ preventScroll: true });
-    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  };
-  form.addEventListener('keydown', (e) => {
-    const cur = document.activeElement;
-    if (!form.contains(cur)) return;
-    const isSkin = cur.classList.contains('skin-choice-btn');
-    const isRange = cur.tagName === 'INPUT' && cur.type === 'range';
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      if (isRange) return; // el deslizador cambia de valor
-      e.preventDefault();
-      e.stopPropagation();
-      if (isSkin) {
-        const btns = skinBtns();
-        const i = btns.indexOf(cur) + (e.key === 'ArrowRight' ? 1 : -1);
-        if (btns[i]) go(btns[i]);
-      }
-      return;
-    }
-    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
-    e.preventDefault();
-    e.stopPropagation();
-    const list = stops();
-    const idx = list.indexOf(isSkin ? 'skin' : cur);
-    const next = list[idx + (e.key === 'ArrowDown' ? 1 : -1)];
-    if (next === 'skin') go(checkedSkin());
-    else if (next) go(next);
-    else if (e.key === 'ArrowUp') go(closeBtn);
-  });
-  // Desde la X de cerrar, abajo vuelve a la fila de skins
-  closeBtn?.addEventListener('keydown', (e) => {
-    if (e.key !== 'ArrowDown') return;
-    e.preventDefault();
-    e.stopPropagation();
-    go(checkedSkin());
-  });
-  setTimeout(() => go(checkedSkin()), 60);
-}
-
-// Configuración visual independiente para facilitar futuras skins.
-export function showSkinSettings(profile, sync, onChanged, opts = {}) {
-  const device = getDeviceSettings(profile);
-  const { overlay, close } = modal('Skin', `
-    <form class="skin-settings-form">
-      <div class="skin-settings-grid">
-        <div class="skin-settings-col">
-          <fieldset class="settings-section">
-            <legend class="settings-legend">Skin de este dispositivo</legend>
-            <input type="hidden" name="skin" value="${getDeviceSkin()}">
-            <input type="hidden" name="tvWaves" value="${getTvWaves() ? '1' : '0'}">
-            <div class="skin-choice" role="radiogroup" aria-label="Skin" style="display:flex;gap:0.5rem;flex-wrap:wrap;">
-              ${SKIN_OPTIONS.map(o => `<button type="button" class="btn-ghost skin-choice-btn ${getDeviceSkin() === o.id ? 'is-checked' : ''}" data-focusable data-skin="${o.id}" role="radio" aria-checked="${getDeviceSkin() === o.id}" style="flex:1;font-weight:600;${getDeviceSkin() === o.id ? 'border-color:#fff;background:rgba(255,255,255,0.14);' : ''}">${o.label}</button>`).join('')}
-            </div>
-            <button type="button" class="btn-ghost" data-focusable id="btn-skin-waves" style="margin-top:0.5rem;width:100%;">Fondo animado (Android TV): ${getTvWaves() ? 'Sí' : 'No'}</button>
-          </fieldset>
-          <fieldset class="settings-section" style="margin-top:0.4rem;">
-            <legend class="settings-legend">Novedades</legend>
-            <button type="button" class="btn-ghost" data-focusable id="btn-skin-news">Configurar Novedades</button>
-          </fieldset>
-          <fieldset class="settings-section" style="margin-top:0.4rem;">
-            <legend class="settings-legend">Resolución</legend>
-            <label class="ui-scale-setting">
-              <span class="ui-scale-header"><span>Resolución de pantalla (píxeles):</span><strong class="ui-scale-value" id="skin-zoom-label"></strong></span>
-              <input name="pixelZoom" type="range" class="settings-slider" min="0" max="${PIXEL_ZOOM_LEVELS.length - 1}" step="1" value="${device.pixelZoomIndex}" data-focusable>
-              <span class="ui-scale-ticks">${PIXEL_ZOOM_LEVELS.map(level => `<span>${esc(level.tickLabel || level.label)}</span>`).join('')}</span>
-            </label>
-          </fieldset>
-        </div>
-        <div class="skin-settings-col">
-          <fieldset class="settings-section">
-            <legend class="settings-legend">Escalas</legend>
-            <label class="ui-scale-setting">
-              <span class="ui-scale-header"><span>Escala de portadas y letras:</span><strong class="ui-scale-value" id="skin-scale-label"></strong></span>
-              <input name="uiScale" type="range" class="settings-slider" min="0" max="${UI_SCALE_LEVELS.length - 1}" step="1" value="${device.uiScale}" data-focusable>
-              <span class="ui-scale-ticks">${UI_SCALE_LEVELS.map(level => `<span>${esc(level.tickLabel || level.label)}</span>`).join('')}</span>
-            </label>
-            <label class="ui-scale-setting">
-              <span class="ui-scale-header"><span>Escala de Carrusel Portadas:</span><strong class="ui-scale-value" id="skin-posters-label"></strong></span>
-              <input name="carouselPostersScale" type="range" class="settings-slider" min="0" max="${CAROUSEL_POSTERS_SCALE_LEVELS.length - 1}" step="1" value="${device.carouselPostersScale}" data-focusable>
-              <span class="ui-scale-ticks">${CAROUSEL_POSTERS_SCALE_LEVELS.map(level => `<span>${esc(level.tickLabel || level.label)}</span>`).join('')}</span>
-            </label>
-            <label class="ui-scale-setting">
-              <span class="ui-scale-header"><span>Escala Carrusel Logos:</span><strong class="ui-scale-value" id="skin-logos-label"></strong></span>
-              <input name="carouselLogosScale" type="range" class="settings-slider" min="0" max="${CAROUSEL_LOGOS_SCALE_LEVELS.length - 1}" step="1" value="${device.carouselLogosScale}" data-focusable>
-              <span class="ui-scale-ticks">${CAROUSEL_LOGOS_SCALE_LEVELS.map(level => `<span>${esc(level.tickLabel || level.label)}</span>`).join('')}</span>
-            </label>
-          </fieldset>
-        </div>
-      </div>
-      <p class="settings-status" role="status"></p>
-      <div class="settings-actions"><button class="btn" data-focusable type="submit">Guardar en este dispositivo</button></div>
-    </form>
-  `, 'Personaliza la apariencia de este dispositivo');
-  overlay.querySelector('.settings-dialog').classList.add('settings-dialog--fullscreen');
-  overlay.querySelector('#btn-skin-news').onclick = () => showNewsSettings(profile, sync, onChanged);
-  // Con la skin Android TV activa la resolución no se aplica (usa unidades nativas de TV): se oculta
-  if (document.documentElement.classList.contains('skin-androidtv')) overlay.querySelector('input[name="pixelZoom"]')?.closest('fieldset')?.style.setProperty('display', 'none');
-  if (opts.hideNews) overlay.querySelector('#btn-skin-news')?.closest('fieldset')?.style.setProperty('display', 'none');
-  const skinInput = overlay.querySelector('[name="skin"]');
-  overlay.querySelectorAll('.skin-choice-btn').forEach(btn => {
-    btn.onclick = () => {
-      skinInput.value = btn.dataset.skin;
-      overlay.querySelectorAll('.skin-choice-btn').forEach(b => {
-        const on = b === btn;
-        b.setAttribute('aria-checked', String(on));
-        b.classList.toggle('is-checked', on);
-        b.style.borderColor = on ? '#fff' : '';
-        b.style.background = on ? 'rgba(255,255,255,0.14)' : '';
-      });
-    };
-  });
-  const wavesInput = overlay.querySelector('[name="tvWaves"]');
-  const wavesBtn = overlay.querySelector('#btn-skin-waves');
-  wavesBtn.onclick = () => {
-    wavesInput.value = wavesInput.value === '1' ? '0' : '1';
-    wavesBtn.textContent = `Fondo animado (Android TV): ${wavesInput.value === '1' ? 'Sí' : 'No'}`;
-  };
-
-  const controls = [
-    ['uiScale', 'skin-scale-label', UI_SCALE_LEVELS, '--ui-scale'],
-    ['carouselPostersScale', 'skin-posters-label', CAROUSEL_POSTERS_SCALE_LEVELS, '--carousel-posters-scale'],
-    ['carouselLogosScale', 'skin-logos-label', CAROUSEL_LOGOS_SCALE_LEVELS, '--carousel-logos-scale'],
-  ];
-  for (const [name, labelId, levels, cssVar] of controls) {
-    const input = overlay.querySelector(`[name="${name}"]`);
-    const label = overlay.querySelector(`#${labelId}`);
-    const update = () => {
-      const index = normalizeScaleIndex(input.value, 5);
-      label.textContent = levels[index].label;
-      document.documentElement.style.setProperty(cssVar, String(levels[index].scale));
-      if (name === 'uiScale') document.documentElement.setAttribute('data-ui-scale', levels[index].id);
-    };
-    input.addEventListener('input', update);
-    update();
-  }
-  attachSkinFormNav(overlay);
-
-  const zoomInput = overlay.querySelector('[name="pixelZoom"]');
-  const zoomLabel = overlay.querySelector('#skin-zoom-label');
-  const updateZoom = () => {
-    const idx = Math.max(0, Math.min(PIXEL_ZOOM_LEVELS.length - 1, Number(zoomInput.value) || 0));
-    zoomLabel.textContent = PIXEL_ZOOM_LEVELS[idx].label;
-    applyDevicePixelZoom(PIXEL_ZOOM_LEVELS[idx].value);
-  };
-  zoomInput.addEventListener('input', updateZoom);
-  updateZoom();
-
-  overlay.querySelector('form').onsubmit = async event => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const uiScale = normalizeScaleIndex(form.elements.uiScale.value, device.uiScale);
-    const carouselPostersScale = normalizeScaleIndex(form.elements.carouselPostersScale.value, device.carouselPostersScale);
-    const carouselLogosScale = normalizeScaleIndex(form.elements.carouselLogosScale.value, device.carouselLogosScale);
-    const zoomIdx = Math.max(0, Math.min(PIXEL_ZOOM_LEVELS.length - 1, Number(form.elements.pixelZoom.value) || 0));
-    const pixelZoom = PIXEL_ZOOM_LEVELS[zoomIdx].value;
-    const deviceId = getDeviceId();
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('tgvideo_device_scale', String(uiScale));
-      localStorage.setItem('tgvideo_device_carousel_posters_scale', String(carouselPostersScale));
-      localStorage.setItem('tgvideo_device_carousel_logos_scale', String(carouselLogosScale));
-      localStorage.setItem('tgvideo_device_pixel_zoom', String(pixelZoom));
-      localStorage.setItem(`tgvideo_scale_${profile.id}`, String(uiScale));
-    }
-    const skin = form.elements.skin.value === 'androidtv' ? 'androidtv' : 'default';
-    const tvWaves = form.elements.tvWaves.value === '1';
-    const skinChanged = skin !== getDeviceSkin() || tvWaves !== getTvWaves();
-    setDeviceSkin(skin);
-    setTvWaves(tvWaves);
-    const skinPatch = {
-      skin,
-      tv_waves: tvWaves,
-      ui_scale: uiScale,
-      carousel_posters_scale: carouselPostersScale,
-      carousel_logos_scale: carouselLogosScale,
-      pixel_zoom: pixelZoom,
-    };
-    saveDeviceEntry(profile, sync, deviceId, skinPatch, { ui_scale: uiScale }, 'ajustes de Skin');
-    applyDevicePixelZoom(pixelZoom);
-    applyProfileScale(profile);
-    close();
-    if (skinChanged) onChanged?.(); // redibuja la home con la skin elegida
-
-    // Enfocar de forma estable el botón del modal anterior (Ajustes de dispositivo) sin recargar la pantalla detrás
-    const focusPrevModal = () => {
-      const prevForm = document.querySelector('.device-settings-form');
-      const targetBtn = prevForm?.querySelector('button[type="submit"]') || prevForm?.querySelector('#btn-device-skin');
-      if (targetBtn) {
-        targetBtn.focus({ preventScroll: true });
-        targetBtn.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      }
-    };
-    focusPrevModal();
-    setTimeout(focusPrevModal, 50);
-  };
-}
+// Skin: selector y configuración de cada skin en ./skinSettings.js (se reexporta para no romper importaciones)
+export { showSkinSettings, showSkinConfig } from './skinSettings.js';
 
 // 3. Ajustes globales: TMDB y Caché de portadas
 export function globalSettings(sync, onChanged, libraryTitles = [], opts = {}) {
