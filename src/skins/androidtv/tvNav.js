@@ -13,7 +13,7 @@ export function focusTv(el, { smooth = true } = {}) {
   el.focus({ preventScroll: true });
   const behavior = smooth ? 'smooth' : 'auto';
   const scroller = el.closest('.tv-skin');
-  if (el.closest('.tv-home-hero') || el.classList.contains('tv-profile') || el.classList.contains('tv-search-trigger')) {
+  if (el.closest('.tv-home-hero') || el.classList.contains('tv-profile') || el.classList.contains('tv-search-trigger') || el.classList.contains('tv-fav-trigger')) {
     scroller?.scrollTo?.({ top: 0, behavior });
     return;
   }
@@ -96,7 +96,10 @@ export function attachTvNav(root) {
       focusTv(prev || root.querySelector('.tv-menu-btn'));
       return;
     }
-    if ((cur.classList.contains('tv-search-trigger') || cur.classList.contains('tv-profile')) && dir === 'down') {
+    // Fila superior de Inicio: Buscar ⇄ Favoritos (estrella) ⇄ Perfil; abajo, a los botones de categoría
+    const TOP_ORDER = ['.tv-search-trigger', '.tv-fav-trigger', '.tv-profile'];
+    const topIdx = TOP_ORDER.findIndex(sel => cur.matches(sel));
+    if (topIdx >= 0 && dir === 'down') {
       const targetBtn = cur.classList.contains('tv-profile')
         ? (root.querySelector('.tv-menu-btn:last-of-type') || root.querySelector('.tv-menu-btn'))
         : root.querySelector('.tv-menu-btn');
@@ -107,23 +110,20 @@ export function attachTvNav(root) {
         return;
       }
     }
-    if (cur.classList.contains('tv-search-trigger') && dir === 'right') {
-      const profileBtn = root.querySelector('.tv-profile');
-      if (profileBtn) {
-        e.preventDefault();
-        e.stopPropagation();
-        focusTv(profileBtn);
-        return;
+    if (topIdx >= 0 && (dir === 'left' || dir === 'right')) {
+      const step = dir === 'right' ? 1 : -1;
+      for (let i = topIdx + step; i >= 0 && i < TOP_ORDER.length; i += step) {
+        const target = root.querySelector(TOP_ORDER[i]);
+        if (target) {
+          e.preventDefault();
+          e.stopPropagation();
+          focusTv(target);
+          return;
+        }
       }
-    }
-    if (cur.classList.contains('tv-profile') && dir === 'left') {
-      const searchBtn = root.querySelector('.tv-search-trigger');
-      if (searchBtn) {
-        e.preventDefault();
-        e.stopPropagation();
-        focusTv(searchBtn);
-        return;
-      }
+      e.preventDefault();
+      e.stopPropagation();
+      return; // extremos: se queda donde está
     }
 
     // Deportes: orden fijo por filas (En directo → Mis enlaces → Vídeos nuevos), sin adivinar por geometría.
