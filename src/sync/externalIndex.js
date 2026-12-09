@@ -84,10 +84,13 @@ export async function buildExternalPayload(channelId) {
     // Las identificaciones absurdas de versiones anteriores ("Drama", "Comedia"…) no se publican
     if (v && keyBelongs(k, id) && !isGenreOnlyLine(v.name || v.title || '')) meta[k] = v;
   }
-  const { eo, sm, hidden } = await getChannelLocalCorrections(id);
+  const { eo, sm, hidden, hiddenAt } = await getChannelLocalCorrections(id);
   const compact = files.map(compactExternalFile).filter(c => c.m > 0).sort((a, b) => b.m - a.m);
   const top = compact.reduce((m, c) => Math.max(m, c.m), 0);
-  return { v: 1, kind: 'ext', id, channel: channelInfo(src, id), top, files: compact, meta, eo, sm, hidden };
+  // hiddenAt (fecha de cada ocultar/mostrar) solo se incluye si existe: así las copias sin cambios
+  // conservan su hash y no se vuelven a subir. `hidden` se mantiene para equipos con versiones anteriores.
+  const extra = Object.keys(hiddenAt || {}).length ? { hiddenAt } : {};
+  return { v: 1, kind: 'ext', id, channel: channelInfo(src, id), top, files: compact, meta, eo, sm, hidden, ...extra };
 }
 
 export function externalPayloadHash(p) {
@@ -165,7 +168,7 @@ export async function adoptExternalSnapshot(channelRecord, p) {
     if (v && !lib.metadataMap[k] && !isGenreOnlyLine(v.name || v.title || '')) lib.metadataMap[k] = v;
   }
   await kv.set(LIB_KEY, lib).catch(() => {});
-  await mergeChannelLocalCorrections({ eo: p.eo, sm: p.sm, hidden: p.hidden });
+  await mergeChannelLocalCorrections({ eo: p.eo, sm: p.sm, hidden: p.hidden, hiddenAt: p.hiddenAt });
   const st = readState();
   st[id] = { hash: p._hash || externalPayloadHash(p), msgId: p._msgId || 0, at: Date.now() };
   writeState(st);
@@ -184,8 +187,8 @@ const REMOTE_CHECK_GAP_MS = 3 * 60 * 1000;
  *  - vídeos: se añaden los que este equipo no tiene (lo escaneado por otro dispositivo); no se
  *    borra nada de lo local;
  *  - identificaciones automáticas: se añaden las que falten;
- *  - correcciones (episodios, reubicaciones entre series y ocultos): gana la más reciente y los
- *    ocultos se suman, así las series/películas ya ocultadas o gestionadas siguen así.
+ *  - correcciones (episodios, reubicaciones entre series y ocultos): gana la más reciente. En los
+ *    ocultos también cuenta «mostrar»: dejar de ocultar algo en un equipo se aplica en los demás.
  * Una consulta como mucho cada 3 min por canal; sin versión nueva no se descarga nada.
  * @returns {Promise<boolean>} true si ha cambiado algo (hay que reconstruir los títulos).
  */
@@ -224,7 +227,7 @@ export async function refreshExternalFromRemote(channelRecord, { force = false }
     }
     if (added.length || metaAdded) await kv.set(LIB_KEY, lib).catch(() => {});
     const before = JSON.stringify(await getChannelLocalCorrections(id));
-    await mergeChannelLocalCorrections({ eo: p.eo, sm: p.sm, hidden: p.hidden });
+    await mergeChannelLocalCorrections({ eo: p.eo, sm: p.sm, hidden: p.hidden, hiddenAt: p.hiddenAt });
     const corrChanged = before !== JSON.stringify(await getChannelLocalCorrections(id));
 
     st[id] = { hash: p._hash, msgId: p._msgId, at: Date.now() };
