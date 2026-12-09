@@ -22,6 +22,7 @@ import { loadLibrary, restoreLocalLibraryCache, keepKnownChannels } from './libr
 import { buildTitles, scanFiles, mergeMoviesByTmdb, attachAutoCollections, needsTmdbEnrichment } from './library/titles.js';
 import { initLibraryIndex, syncIndexBefore, schedulePublish, markRemovedAll } from './sync/libraryIndex.js';
 import { initExternalIndex } from './sync/externalIndex.js';
+import { initUploadRefresh, channelsForTargets } from './library/uploadRefresh.js';
 import { applyRemoteProfileFields } from './sync/profileFields.js';
 import { initChannelRecheck, pruneTitles } from './sync/channelRecheck.js';
 import { buildHomeRows, posterColor, hasLibraryChanges, smoothUpdateHomeRows, updateHomeContinueWatching } from './ui/home.js';
@@ -233,18 +234,21 @@ async function loadLocalLibraryCache() {
 }
 
 // Lee los canales y solo vuelve a escanear los que han cambiado (o todos si force)
-async function refreshLibrary(tg, { force = false, onProgress } = {}) {
+// targets (Map canal → mensajes publicados): tras una subida/envío propio solo se leen esos mensajes nuevos.
+async function refreshLibrary(tg, { force = false, onProgress, targets = null } = {}) {
   const client = tg.getClient();
-  const channels = await loadLibrary(client);
   // En una actualización completa se invalida el caché de los canales TGStorage,
   // pero se conserva la biblioteca previa para restaurar los canales externos.
   let previousObj = await kv.get(LIB_KEY).catch(() => null);
-  // Si Telegram falló al listar los canales, no perder los que ya se conocían (ni sus versiones).
   const extIds = new Set(((await kv.get('external_sources_v1').catch(() => [])) || []).map(e => String(e.id)));
-  keepKnownChannels(channels, previousObj?.channels || CHANNELS_CACHE, extIds);
+  const quick = force ? null : await channelsForTargets({ client, peerOf: tg.peerOf, known: previousObj?.channels?.length ? previousObj.channels : CHANNELS_CACHE, cache: previousObj?.cache, extIds, targets });
+  const channels = quick || await loadLibrary(client);
+  // Si Telegram falló al listar los canales, no perder los que ya se conocían (ni sus versiones).
+  if (!quick) keepKnownChannels(channels, previousObj?.channels || CHANNELS_CACHE, extIds);
   CHANNELS_CACHE = channels;
   // Lo que otros equipos ya escanearon e identificaron (índice compartido por canal en Telegram)
-  if (!force) previousObj = await syncIndexBefore(previousObj, channels);
+  if (!force && !quick) previousObj = await syncIndexBefore(previousObj, channels);
+  if (quick) perfLog(`[bgLibrary] Actualización rápida tras publicar: ${targets.size} canal(es), sin releer diálogos.`);
   const savedObj = force ? null : previousObj;
   const saved = savedObj?.cache || {};
   const savedMeta = previousObj?.metadataMap || {};
@@ -551,7 +555,7 @@ function updateCardPosterInDom(title, profile = null) {
   }
 }
 
-function startBackgroundLibraryCheck(tg, { force = false } = {}) {
+function startBackgroundLibraryCheck(tg, { force = false, targets = null } = {}) {
   if (BG_LIBRARY_PROMISE) return BG_LIBRARY_PROMISE;
   BG_LIBRARY_DONE = false;
   BG_LIBRARY_STATUS = 'Comprobando nuevos vídeos…';
@@ -561,7 +565,7 @@ function startBackgroundLibraryCheck(tg, { force = false } = {}) {
   BG_LIBRARY_PROMISE = (async () => {
     try {
       const onProgress = (d, n) => updateBackgroundProgress(`Leyendo canales… ${d} de ${n}`, d, n);
-      const refreshed = await refreshLibrary(tg, { force, onProgress });
+      const refreshed = await refreshLibrary(tg, { force, onProgress, targets });
       let titles = attachAutoCollections(mergeMoviesByTmdb(applyOverridesAndUnbundle(refreshed.titles || [])));
       TITLES_CACHE = titles;
       CHECKED = true;
@@ -1483,14 +1487,12 @@ hookConsole();
 initDpad();
 if (typeof document !== 'undefined') {
   registerProfileResync(() => (window.sync && window.currentProfile) ? syncProfileOnly(window.sync, window.currentProfile) : null);
-  let uploadRecheckTimer = null;
-  window.addEventListener('tgvideo:new-upload-completed', () => {
-    clearTimeout(uploadRecheckTimer);
-    uploadRecheckTimer = setTimeout(() => {
-      if (!window.tg) return;
-      const rerun = () => { BG_LIBRARY_PROMISE = null; startBackgroundLibraryCheck(window.tg); };
-      if (BG_LIBRARY_PROMISE && !BG_LIBRARY_DONE) BG_LIBRARY_PROMISE.finally(rerun); else rerun();
-    }, 1500);
+  // Al publicar desde Administrador o enviar desde un canal externo: Novedades al día sin forzar nada (ambas skins)
+  initUploadRefresh(async (targets) => {
+    if (!window.tg) return;
+    if (BG_LIBRARY_PROMISE && !BG_LIBRARY_DONE) await BG_LIBRARY_PROMISE.catch(() => {});
+    BG_LIBRARY_PROMISE = null;
+    return startBackgroundLibraryCheck(window.tg, { targets });
   });
 }
 start();
