@@ -1145,6 +1145,11 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
             await new Promise(r => setTimeout(r, 800));
           } else if (err?.className === "FloodWaitError" || err?.errorMessage === "FLOOD_WAIT") {
             await new Promise(r => setTimeout(r, (err.seconds || 2) * 1000));
+          } else if (typeof navigator !== "undefined" && navigator.onLine === false) {
+            // Sin cobertura: esperar a que vuelva la red sin gastar intentos (no se queda colgado: sigue solo)
+            retries--;
+            await new Promise(r => { const t = setTimeout(r, 15000); window.addEventListener("online", () => { clearTimeout(t); r(); }, { once: true }); });
+            await ensureConnected(client, { forceResetSenders: true });
           } else if (retries < 10) {
             await new Promise(r => setTimeout(r, 700 * Math.min(retries, 4)));
           } else {
@@ -1339,6 +1344,16 @@ async function executeUploadTask({
     updateUploadTask(taskId, { title: `Subiendo: ${finalFilename}`, status, percent: currentPercent });
   };
   setTaskStatus(`Preparando subida a ${targetTitle}…`, 0);
+  // Jellyfin / URL: la lectura del servidor de origen obedece a pausa y cancelación y avisa si hay mala red
+  if (file?.isRemote && typeof file.attachTask === "function") {
+    file.attachTask({
+      taskId,
+      isCancelled: () => isTaskCancelled(taskId),
+      isPaused: () => isTaskPaused(taskId),
+      waitIfPaused: () => waitIfPaused(taskId),
+      onStatus: (msg) => setTaskStatus(msg),
+    });
+  }
   try {
     let peer = null;
     if (tg?.peerOf && typeof targetChannelId === "object") {
@@ -1451,5 +1466,7 @@ async function executeUploadTask({
   } catch (err) {
     console.error("[upload] Error en la subida en segundo plano:", err);
     failUploadTask(taskId, `Error: ${err?.errorMessage || err?.message || "Error en subida"}`);
+  } finally {
+    try { file?.detachTask?.(); } catch (_) {}
   }
 }
