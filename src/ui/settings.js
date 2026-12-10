@@ -14,6 +14,7 @@ import { isFocusableShown } from './visibility.js';
 import { isStreamDiagEnabled, setStreamDiagEnabled, isBenchPending, setBenchPending } from '../player/streamDiag.js';
 import { openSelectPicker } from './tvSelect.js';
 import { showSkinSettings } from './skinSettings.js';
+import { revealInSheet } from './sheetScroll.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -284,8 +285,8 @@ export function modal(title, body, subtitle = '', onClose = null) {
         if (targetIdx >= 0 && targetIdx < gridItems.length) {
           e.preventDefault();
           e.stopPropagation();
-          gridItems[targetIdx].focus();
-          gridItems[targetIdx].scrollIntoView({ block: "nearest", behavior: "smooth" });
+          gridItems[targetIdx].focus({ preventScroll: true });
+          revealInSheet(gridItems[targetIdx], { root: overlay });
           return;
         }
       }
@@ -413,7 +414,7 @@ export function modal(title, body, subtitle = '', onClose = null) {
       e.preventDefault();
       e.stopPropagation();
       best.focus({ preventScroll: true });
-      best.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+      revealInSheet(best, { root: overlay });
     }
   });
 
@@ -424,12 +425,18 @@ export function modal(title, body, subtitle = '', onClose = null) {
     : null;
   const initialFocus = sheetFocus() || overlay.querySelector('input[data-focusable], button[data-focusable]') || overlay.querySelector('button');
   initialFocus?.focus({ preventScroll: true });
+  // La opción marcada puede estar más abajo del hueco visible (p. ej. un reproductor al final)
+  requestAnimationFrame(() => {
+    if (overlay.contains(document.activeElement)) revealInSheet(document.activeElement, { root: overlay, smooth: false });
+  });
   // Quien abre el modal puede ocultar bloques justo después (filterSections): se recoloca el foco
   if (overlay.classList.contains('tv-sheet')) {
     setTimeout(() => {
       const cur = document.activeElement;
       if (overlay.contains(cur) && isFocusableShown(cur)) return;
-      sheetFocus()?.focus({ preventScroll: true });
+      const next = sheetFocus();
+      next?.focus({ preventScroll: true });
+      if (next) revealInSheet(next, { root: overlay, smooth: false });
     }, 0);
   }
   return { overlay, close };
