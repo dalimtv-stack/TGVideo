@@ -14,21 +14,52 @@ const MIME_BY_EXT = {
   avi: 'video/x-msvideo', mov: 'video/quicktime', ts: 'video/mp2t', m2ts: 'video/mp2t', wmv: 'video/x-ms-wmv',
 };
 
-/** Clave API guardada para un servidor (solo en este dispositivo). */
-export function getSavedJellyfinKey(baseUrl) {
+/** Lee el mapa de claves guardadas (servidor normalizado → clave). */
+function readKeyMap() {
   try {
     const map = JSON.parse(localStorage.getItem(KEYS_STORAGE) || '{}');
-    return map[normalizeBase(baseUrl)] || '';
-  } catch (_) { return ''; }
+    return map && typeof map === 'object' ? map : {};
+  } catch (_) { return {}; }
+}
+
+/** Nombre del equipo sin protocolo ni puerto (http/https y :8096 cuentan como el mismo servidor). */
+function hostOf(base) {
+  try { return new URL(String(base || '').trim()).hostname.toLowerCase(); } catch (_) { return ''; }
+}
+
+/**
+ * Clave API guardada para un servidor (solo en este dispositivo).
+ * Busca primero la dirección exacta; si no, la misma máquina con otro protocolo, puerto o subruta
+ * (p. ej. guardada con https://… o :8096 y ahora el enlace llega con http://… sin puerto).
+ */
+export function getSavedJellyfinKey(baseUrl) {
+  const map = readKeyMap();
+  const exact = map[normalizeBase(baseUrl)];
+  if (exact) return exact;
+  const host = hostOf(baseUrl);
+  if (!host) return '';
+  const sameHost = Object.keys(map).filter(k => map[k] && hostOf(k) === host);
+  return sameHost.length ? map[sameHost[sameHost.length - 1]] : '';
 }
 
 export function saveJellyfinKey(baseUrl, key) {
+  const base = normalizeBase(baseUrl);
+  if (!base) return;
   try {
-    const map = JSON.parse(localStorage.getItem(KEYS_STORAGE) || '{}');
-    if (key) map[normalizeBase(baseUrl)] = key;
-    else delete map[normalizeBase(baseUrl)];
+    const map = readKeyMap();
+    const clean = String(key || '').trim();
+    if (clean) {
+      // Una sola clave por máquina: se sustituyen las variantes antiguas (otro protocolo/puerto)
+      const host = hostOf(base);
+      for (const k of Object.keys(map)) if (k !== base && host && hostOf(k) === host) delete map[k];
+      map[base] = clean;
+    } else {
+      delete map[base];
+    }
     localStorage.setItem(KEYS_STORAGE, JSON.stringify(map));
-  } catch (_) {}
+  } catch (err) {
+    console.warn('[jellyfin] No se pudo guardar la clave API en este dispositivo:', err);
+  }
 }
 
 function normalizeBase(baseUrl) {
@@ -175,8 +206,14 @@ async function pickDownloadUrl(baseUrl, itemId, apiKey, sourceId) {
 
 /**
  * Analiza el enlace y devuelve { file: RemoteFile, info } listo para el formulario de subida.
+ * @param {string} rawUrl
+ * @param {string} [apiKeyOverride]  clave escrita en el formulario (gana a la del enlace y a la guardada)
+ * @param {object} [opts]
+ * @param {(baseUrl:string, apiKey:string)=>void} [opts.onKeyAccepted]  se llama en cuanto Jellyfin
+ *        acepta la clave (antes de comprobar la descarga), venga del formulario o del propio enlace,
+ *        para poder recordarla aunque después falle la lectura del archivo (CORS, contenido mixto…).
  */
-export async function resolveJellyfinItem(rawUrl, apiKeyOverride = '') {
+export async function resolveJellyfinItem(rawUrl, apiKeyOverride = '', opts = {}) {
   const { baseUrl, itemId, apiKey: urlKey } = parseJellyfinUrl(rawUrl);
   const apiKey = String(apiKeyOverride || urlKey || getSavedJellyfinKey(baseUrl) || '').trim();
   if (!apiKey) {
@@ -190,6 +227,10 @@ export async function resolveJellyfinItem(rawUrl, apiKeyOverride = '') {
 
   const item = await fetchItem(baseUrl, itemId, apiKey);
   if (!item) throw new Error('Jellyfin no devolvió datos de ese elemento');
+  // La clave funciona: avisar para recordarla (también si venía dentro del enlace)
+  if (typeof opts.onKeyAccepted === 'function') {
+    try { opts.onKeyAccepted(baseUrl, apiKey); } catch (_) {}
+  }
   if (item.Type && !['Movie', 'Episode', 'Video', 'MusicVideo'].includes(item.Type)) {
     throw new Error(`El enlace apunta a "${item.Name}" (${item.Type}), no a un vídeo concreto. Abre la película o el episodio.`);
   }
