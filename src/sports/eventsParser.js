@@ -50,8 +50,19 @@ export function isViewableLink(url) {
 }
 
 /** Quita emojis, banderas, secuencias de país y separadores sobrantes conservando el texto legible. */
+// Notas de compatibilidad que algunos canales ponen en su propia línea o tras el partido:
+// "(IOS compatible)", "[Android]", "iOS compatible", "Compatible con iPhone"… No son parte del nombre.
+// Antes una línea "(IOS compatible)" debajo de "21:00 Equipo A vs Equipo B" pasaba a ser el título del evento.
+const COMPAT_WORDS = 'ios|iphone|ipad|android(?:\\s*tv)?|apple\\s*tv|smart\\s*tv|fire\\s*tv|chromecast|vlc|kodi|pc|m[oó]vil(?:es)?|compatibles?';
+const COMPAT_PAREN_RE = new RegExp(`\\s*[(\\[][^()\\[\\]]{0,40}\\b(?:${COMPAT_WORDS})\\b[^()\\[\\]]{0,40}[)\\]]`, 'gi');
+const COMPAT_BARE_RE = /\b(?:(?:ios|iphone|android|apple\s*tv|smart\s*tv)\s*(?:\/\s*(?:ios|iphone|android|pc))*\s+compatibles?|compatibles?\s+(?:con\s+|with\s+)?(?:ios|iphone|ipad|android|apple\s*tv|smart\s*tv)(?:\s*(?:\/|y|and)\s*(?:ios|iphone|ipad|android|pc))*)\b/gi;
+
+export function stripCompatNotes(text) {
+  return String(text || '').replace(COMPAT_PAREN_RE, ' ').replace(COMPAT_BARE_RE, ' ');
+}
+
 export function cleanEventText(text) {
-  return String(text || '')
+  return stripCompatNotes(text)
     .replace(/🆚|\bvs\.?\b|\bv\.?s\.?\b/giu, ' vs ')
     .replace(EMOJI_CLEAN_RE, ' ')
     .replace(/\s+/g, ' ')
@@ -138,8 +149,16 @@ export function parseEventsFromText(text) {
 
     // 2. Línea de enfrentamiento sin hora (ej: Real Sociedad 🆚 Real Madrid)
     if (isMatchLine(textPart)) {
-      flush();
       const matchTitle = cleanEventText(textPart);
+      // "⚽️21:00🇪🇸 Liga Regional" y debajo "Equipo A 🆚 Equipo B": el partido hereda esa hora.
+      // Antes el bloque de la hora (sin enlaces) se descartaba y el partido se quedaba sin horario.
+      if (cur && cur.time && !cur.title && !cur.links.length && !isMatchLine(cur.label)) {
+        if (cur.label) cur.competition = cur.label;
+        cur.title = matchTitle;
+        cur.links.push(...urls);
+        continue;
+      }
+      flush();
       cur = { time: '', minutes: null, label: matchTitle, title: matchTitle, competition: header, links: [...urls] };
       continue;
     }
@@ -154,7 +173,9 @@ export function parseEventsFromText(text) {
 
     if (cur) {
       if (clean) {
-        if (!cur.title && cur.links.length === 0) {
+        // Si la línea de la hora ya trae el partido ("21:00 A vs B"), una línea suelta antes del enlace
+        // (calidad, idioma, nota…) no sustituye al nombre del partido
+        if (!cur.title && cur.links.length === 0 && !(isMatchLine(cur.label) && !isMatchLine(clean))) {
           cur.title = clean;
         } else if (cur.links.length > 0 && urls.length === 0) {
           // Texto suelto tras los enlaces: cabecera para los eventos siguientes
