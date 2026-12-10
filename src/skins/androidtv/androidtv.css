@@ -329,19 +329,26 @@
   border-radius: var(--tv-radius);
   border: 1px solid var(--tv-glass-border);
   background: var(--tv-glass);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 14px 30px rgba(0, 0, 0, 0.5);
+  /* Sombra ligera y sin animar: con decenas de tarjetas en directo, animar sombras grandes
+     (desenfoque de 30-40 px) repintaba toda la fila en cada pulsación y el mando iba a tirones en Fire TV. */
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 6px 14px rgba(0, 0, 0, 0.45);
   color: #fff;
   text-align: left;
   cursor: pointer;
-  transition: transform 0.22s ease, box-shadow 0.22s ease, border-color 0.22s ease;
+  contain: layout style;
+  transition: transform 0.16s ease-out;
 }
 .tv-event-card:hover,
 .tv-event-card:focus,
-.tv-event-card.dpad-focused { transform: translateY(-5px) scale(1.05); border-color: rgba(255, 255, 255, 0.6); box-shadow: var(--tv-focus-glow), 0 20px 40px rgba(0, 0, 0, 0.6); }
+.tv-event-card.dpad-focused { transform: translateY(-4px) scale(1.04); border-color: rgba(255, 255, 255, 0.75); box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.9), 0 10px 22px rgba(0, 0, 0, 0.55); }
 .tv-event-top { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; }
 .tv-event-time { font-size: clamp(1.1rem, 1.5vw, 1.6rem); font-weight: 800; }
 .tv-live { display: inline-flex; align-items: center; gap: 0.4rem; font-size: clamp(0.65rem, 0.75vw, 0.85rem); font-weight: 800; letter-spacing: 0.06em; color: #ff6b62; }
-.tv-live i { width: 9px; height: 9px; border-radius: 50%; background: #ff3b30; box-shadow: 0 0 10px #ff3b30; animation: tv-live 1.4s ease-in-out infinite; }
+/* Punto rojo fijo; solo parpadea en la tarjeta enfocada (antes parpadeaban todas a la vez: una capa
+   animada por tarjeta, que en equipos con poca memoria ralentizaba el desplazamiento por la fila). */
+.tv-live i { width: 9px; height: 9px; border-radius: 50%; background: #ff3b30; }
+.tv-event-card:focus .tv-live i,
+.tv-event-card.dpad-focused .tv-live i { animation: tv-live 1.4s ease-in-out infinite; }
 @keyframes tv-live { 50% { opacity: 0.35; } }
 .tv-event-title { font-weight: 750; font-size: clamp(0.9rem, 1.15vw, 1.25rem); line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .tv-event-comp { color: rgba(255, 255, 255, 0.55); font-size: clamp(0.72rem, 0.85vw, 0.95rem); }
