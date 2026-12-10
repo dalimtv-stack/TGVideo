@@ -4,6 +4,7 @@
 // y prepara un RemoteFile que se sube a Telegram sin guardarse en el dispositivo.
 import { CapacitorHttp } from '@capacitor/core';
 import { RemoteFile, fetchRange, isNativeAndroid } from './remoteFile.js';
+import { networkErrorFor } from './mixedContent.js';
 
 const KEYS_STORAGE = 'tgvideo_jellyfin_keys';
 const ID_RE = /^[0-9a-f]{32}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -92,7 +93,7 @@ async function getJson(url) {
   try {
     res = await fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' });
   } catch (err) {
-    throw new Error('No se pudo conectar con el servidor Jellyfin. Comprueba que la dirección es accesible desde este equipo y que el servidor permite conexiones desde esta web (CORS).');
+    throw networkErrorFor(url, 'No se pudo conectar con el servidor Jellyfin. Comprueba que la dirección es accesible desde este equipo y que el servidor permite conexiones desde esta web (CORS).', 'El servidor Jellyfin');
   }
   if (!res.ok) throw statusError(res.status);
   return res.json();
@@ -167,7 +168,7 @@ async function pickDownloadUrl(baseUrl, itemId, apiKey, sourceId) {
     }
   }
   if (lastErr && !lastErr.httpStatus && !isNativeAndroid()) {
-    throw new Error('Jellyfin no deja leer el archivo desde esta web (CORS o descargas parciales). Prueba desde la APK o revisa en Jellyfin › Panel › Redes los dominios permitidos (CORS).');
+    throw networkErrorFor(baseUrl, 'Jellyfin no deja leer el archivo desde esta web (CORS o descargas parciales). Prueba desde la APK o revisa en Jellyfin › Panel › Redes los dominios permitidos (CORS).', 'El servidor Jellyfin');
   }
   throw lastErr || new Error('No se pudo acceder al archivo en Jellyfin');
 }
@@ -184,9 +185,8 @@ export async function resolveJellyfinItem(rawUrl, apiKeyOverride = '') {
     e.baseUrl = baseUrl;
     throw e;
   }
-  if (typeof location !== 'undefined' && location.protocol === 'https:' && baseUrl.startsWith('http:') && !isNativeAndroid()) {
-    throw new Error('El servidor Jellyfin usa http:// y esta web https://; el navegador bloquea esa conexión. Usa la dirección https de tu Jellyfin o hazlo desde la APK.');
-  }
+  // http:// desde la web https: ya no se rechaza de antemano. Si el usuario ha permitido el «contenido
+  // no seguro» para esta web funciona; si no, el fallo de conexión explica cómo permitirlo.
 
   const item = await fetchItem(baseUrl, itemId, apiKey);
   if (!item) throw new Error('Jellyfin no devolvió datos de ese elemento');
