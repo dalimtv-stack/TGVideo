@@ -221,6 +221,7 @@ export async function showEventsView({ tg, sync, profile, showHome, force = fals
 
   const main = app.querySelector('#sports-events-main');
   const status = app.querySelector('#sports-refresh');
+  attachEventsListNav(app.querySelector('.sports-events-screen'));
   const rerender = (opts = {}) => showEventsView({ tg, sync, profile, showHome, ...opts });
   const ctx = { tg, sync, profile, showHome, rerender };
   app.querySelector('#sports-back').onclick = goBack;
@@ -276,6 +277,44 @@ export async function showEventsView({ tg, sync, profile, showHome, force = fals
       main.innerHTML = `<div class="sports-empty"><h2>No se pudieron leer los eventos</h2><p>${esc(err?.message || err)}</p></div>`;
     }
   }
+}
+
+// Arriba/abajo por la agenda sin pasar por la navegación espacial general: esta medía la posición de
+// TODAS las tarjetas en cada pulsación y encadenaba desplazamientos suaves; con muchos eventos en directo
+// el foco iba a tirones en Fire TV / Android TV. Aquí se va a la tarjeta anterior/siguiente directamente.
+const LIST_FAST_REPEAT_MS = 260;
+function attachEventsListNav(screen) {
+  if (!screen) return;
+  let lastMoveAt = 0;
+  screen.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    const cur = document.activeElement;
+    if (!cur?.classList?.contains('sports-event-card') || !screen.contains(cur)) return;
+    const cards = [...screen.querySelectorAll('.sports-event-card')];
+    const i = cards.indexOf(cur);
+    const next = e.key === 'ArrowDown' ? cards[i + 1] : cards[i - 1];
+    e.preventDefault();
+    e.stopPropagation();
+    const target = next || (e.key === 'ArrowUp' ? screen.querySelector('#sports-back') : null);
+    if (!target) return;
+    const now = Date.now();
+    const fast = now - lastMoveAt < LIST_FAST_REPEAT_MS || e.repeat;
+    lastMoveAt = now;
+    target.focus({ preventScroll: true });
+    if (target.id === 'sports-back') {
+      (screen.querySelector('.sports-events-header') || target).scrollIntoView({ block: 'start', behavior: fast ? 'auto' : 'smooth' });
+      return;
+    }
+    // Primera tarjeta de un grupo: se enseña también su título ("En directo", "Próximos"…)
+    const group = target.closest('.sports-group');
+    const anchor = group && group.querySelector('.sports-event-card') === target ? group : target;
+    const r = anchor.getBoundingClientRect();
+    const tr = target.getBoundingClientRect();
+    const vh = window.innerHeight || document.documentElement.clientHeight;
+    const margin = Math.round(vh * 0.12);
+    if (r.top >= margin && tr.bottom <= vh - margin) return; // ya se ve: no se desplaza
+    anchor.scrollIntoView({ block: tr.bottom > vh - margin ? 'end' : 'start', behavior: fast ? 'auto' : 'smooth' });
+  }, true);
 }
 
 /** Huella de lo que se ve, para no repintar si una actualización no trae nada nuevo. */
