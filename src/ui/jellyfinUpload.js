@@ -57,18 +57,35 @@ export function showJellyfinUploadPanel({ workspace, openForm, beforeForm = null
   const status = workspace.querySelector('#jf-status');
   const btn = workspace.querySelector('#jf-analyze');
 
+  // La clave rellenada automáticamente se marca para poder sustituirla si se pega un enlace de otro
+  // servidor; lo que escribe el usuario a mano nunca se pisa.
+  let autoFilledKey = '';
+  const setAutoKey = (value) => {
+    keyInput.value = value;
+    autoFilledKey = value;
+  };
   const fillSavedKey = () => {
-    try {
-      const { baseUrl, apiKey } = parseJellyfinUrl(urlInput.value);
-      if (apiKey) { keyInput.placeholder = 'Incluida en el enlace'; return; }
-      const saved = getSavedJellyfinKey(baseUrl);
-      if (saved && !keyInput.value) keyInput.value = saved;
-    } catch (_) {}
+    let parsed;
+    try { parsed = parseJellyfinUrl(urlInput.value); } catch (_) { return; }
+    const { baseUrl, apiKey } = parsed;
+    const typedByUser = keyInput.value && keyInput.value !== autoFilledKey;
+    if (apiKey) {
+      keyInput.placeholder = 'Incluida en el enlace';
+      if (!typedByUser) setAutoKey('');
+      setStatus('El enlace ya incluye la clave API; se recordará para este servidor.');
+      return;
+    }
+    keyInput.placeholder = 'Clave API';
+    const saved = getSavedJellyfinKey(baseUrl);
+    if (typedByUser) return;
+    setAutoKey(saved || '');
+    setStatus(saved ? 'Usando la clave API guardada en este dispositivo para este servidor.' : 'No hay clave guardada para este servidor: escríbela una vez y quedará recordada.');
   };
   if (lastBase) {
     const saved = getSavedJellyfinKey(lastBase);
-    if (saved) keyInput.value = saved;
+    if (saved) setAutoKey(saved);
   }
+  urlInput.addEventListener('input', fillSavedKey);
   urlInput.addEventListener('change', fillSavedKey);
   urlInput.addEventListener('paste', () => setTimeout(fillSavedKey, 0));
   urlInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); btn.click(); } });
@@ -85,9 +102,13 @@ export function showJellyfinUploadPanel({ workspace, openForm, beforeForm = null
     btn.disabled = true;
     setStatus('Consultando Jellyfin…');
     try {
-      const { file, info } = await resolveJellyfinItem(urlInput.value, keyInput.value.trim());
-      try { localStorage.setItem(LAST_URL_KEY, info.baseUrl); } catch (_) {}
-      if (remember.checked && keyInput.value.trim()) saveJellyfinKey(info.baseUrl, keyInput.value.trim());
+      const { file, info } = await resolveJellyfinItem(urlInput.value, keyInput.value.trim(), {
+        // Se guarda en cuanto Jellyfin acepta la clave, venga escrita o dentro del enlace
+        onKeyAccepted: (baseUrl, apiKey) => {
+          try { localStorage.setItem(LAST_URL_KEY, baseUrl); } catch (_) {}
+          if (remember.checked && apiKey) saveJellyfinKey(baseUrl, apiKey);
+        },
+      });
       setStatus(`Encontrado: ${file.name} · ${formatBytes(file.size)}`);
       if (typeof beforeForm === 'function') await beforeForm(file);
       // El formulario se pinta al momento y luego carga los canales: rellenar en cuanto exista
