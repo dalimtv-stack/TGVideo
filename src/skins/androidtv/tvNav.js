@@ -8,10 +8,19 @@ import { findNeighbor } from '../../ui/spatialNav.js';
 const DIRS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
 
 /** Enfoca un elemento y lo deja a la vista (filas horizontales centradas, portada arriba del todo). */
+// Pulsaciones seguidas (flecha mantenida o pulsada deprisa): sin animación de desplazamiento. Cada
+// desplazamiento suave se encadenaba con el anterior y en Fire TV / Android TV con poca memoria el foco
+// iba muy por detrás del mando (p. ej. en la fila "En directo" de Deportes).
+const FAST_REPEAT_MS = 260;
+let lastFocusAt = 0;
+
 export function focusTv(el, { smooth = true } = {}) {
   if (!el) return;
   el.focus({ preventScroll: true });
-  const behavior = smooth ? 'smooth' : 'auto';
+  const now = Date.now();
+  const repeating = now - lastFocusAt < FAST_REPEAT_MS;
+  lastFocusAt = now;
+  const behavior = smooth && !repeating ? 'smooth' : 'auto';
   const scroller = el.closest('.tv-skin');
   if (el.closest('.tv-home-hero') || el.classList.contains('tv-profile') || el.classList.contains('tv-search-trigger') || el.classList.contains('tv-fav-trigger')) {
     scroller?.scrollTo?.({ top: 0, behavior });
@@ -19,19 +28,26 @@ export function focusTv(el, { smooth = true } = {}) {
   }
   const track = el.closest('.tv-row-track');
   if (track) {
-    const left = el.offsetLeft - (track.clientWidth - el.offsetWidth) / 2;
-    track.scrollTo({ left: Math.max(0, left), behavior });
+    const left = Math.max(0, el.offsetLeft - (track.clientWidth - el.offsetWidth) / 2);
+    if (Math.abs(track.scrollLeft - left) > 1) track.scrollTo({ left, behavior });
     const row = el.closest('.tv-row');
     if (row && scroller && row.closest('.tv-home-news')) {
       // Inicio: cada fila ocupa una página entera; se lleva su página arriba del todo
       const top = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
       scroller.scrollTo({ top: Math.max(0, Math.round(top)), behavior });
-    } else {
-      row?.scrollIntoView({ block: 'center', inline: 'nearest', behavior });
+    } else if (row && !rowFullyVisible(row, scroller)) {
+      // Solo si la fila no se ve entera: antes se llamaba en cada flecha izquierda/derecha
+      row.scrollIntoView({ block: 'center', inline: 'nearest', behavior });
     }
     return;
   }
   el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior });
+}
+
+function rowFullyVisible(row, scroller) {
+  const r = row.getBoundingClientRect();
+  const s = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+  return r.top >= s.top - 1 && r.bottom <= s.bottom + 1;
 }
 
 export function attachTvNav(root) {
