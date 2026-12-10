@@ -11,6 +11,7 @@
 import { openEvent } from './eventsView.js';
 import { tryOpenListing } from './webListing.js';
 import { tryOpenPlaylist, playlistIcon } from './playlistImport.js';
+import { addListingToAgenda } from './listingAgenda.js';
 
 export function linkHost(url) {
   try { return new URL(url).hostname.replace(/^www\./, '') || url; } catch (_) { return String(url || ''); }
@@ -47,7 +48,7 @@ export async function openCustomLink(link, ctx = {}) {
     reopening = true;
     try {
       if (view.kind === 'playlist') await tryOpenPlaylist({ url: view.url || link.url, title: link.title || host, host, onPick: openPicked, view });
-      else if (view.kind === 'listing') await tryOpenListing({ url: link.url, title: link.title || host, host, onPick: openMatch, onOpenWeb: () => openAsSingleEvent(link, ctx), view });
+      else if (view.kind === 'listing') await tryOpenListing({ url: link.url, title: link.title || host, host, onPick: openMatch, onOpenWeb: () => openAsSingleEvent(link, ctx), onAddToAgenda: addToAgenda, view });
     } catch (err) {
       console.warn('[customLinks] No se pudo reabrir la lista:', err?.message || err);
     } finally {
@@ -70,6 +71,10 @@ export async function openCustomLink(link, ctx = {}) {
     links: [m.url],
     isManual: true,
   }, listCtx);
+  // "➕ Añadir a la agenda" en el listado de partidos (solo con Telegram conectado: se guarda en el canal central)
+  const addToAgenda = ctx.tg
+    ? (matches, opts = {}) => addListingToAgenda(ctx.tg, { matches, title: link.title || host, host, ...opts })
+    : null;
   const openPicked = (ev) => openEvent({
     title: ev.title,
     time: ev.time || '',
@@ -90,6 +95,7 @@ export async function openCustomLink(link, ctx = {}) {
       host,
       onPick: openMatch,
       onOpenWeb: () => openAsSingleEvent(link, ctx),
+      onAddToAgenda: addToAgenda,
       view,
     });
     if (!handled) view.kind = '';
