@@ -337,6 +337,16 @@ const VIEWER_SCRIPT = String.raw`
       return /player|embed|livestream|live-stream|stream|reproductor/i.test(s) && !isAd(String(el.src || ''));
     } catch(e){ return false; }
   }
+  function hasServersOutside(container, inner){
+    try {
+      var list = container.querySelectorAll(SRV_SEL);
+      for (var i = 0; i < list.length; i++) {
+        var n = list[i];
+        if (!inner.contains(n) && !n.contains(inner) && clickableCount(n) >= 1) return true;
+      }
+    } catch(e){}
+    return false;
+  }
   function findPlayer(){
     var best = null, bestA = 0;
     document.querySelectorAll('video, iframe, object, embed').forEach(function(el){
@@ -353,6 +363,9 @@ const VIEWER_SCRIPT = String.raw`
     while (el.parentElement && el.parentElement !== document.body && el.parentElement !== document.documentElement) {
       var p = el.parentElement, pa = area(p);
       if (pa > a0 * 1.6 || pa <= 0) break;
+      // Si el contenedor de arriba incluye la lista de servidores, no se sube: antes quedaba dentro del
+      // reproductor a pantalla completa, por debajo del vídeo, y no se veía (sobre todo en Android TV).
+      if (hasServersOutside(p, el)) break;
       el = p;
     }
     return el;
@@ -360,10 +373,15 @@ const VIEWER_SCRIPT = String.raw`
   var STYLE = '[data-tgv-player]{position:fixed!important;top:0!important;left:0!important;right:0!important;bottom:var(--tgv-srv-h,0px)!important;width:100vw!important;height:calc(100vh - var(--tgv-srv-h,0px))!important;max-width:none!important;max-height:none!important;min-width:0!important;margin:0!important;padding:0!important;z-index:2147483646!important;transform:none!important;background:#000!important;border:0!important}'
     + '[data-tgv-player] video,[data-tgv-player] iframe{width:100%!important;height:100%!important;max-height:none!important}'
     + '[data-tgv-keep]{transform:none!important;filter:none!important;contain:none!important;will-change:auto!important;perspective:none!important}'
-    + 'html,body{overflow:hidden!important;background:#000!important}'
-    + 'body *:not([data-tgv-keep]):not([data-tgv-player]):not([data-tgv-player] *):not([data-tgv-servers]):not([data-tgv-servers] *){visibility:hidden!important}'
+    + 'html:not([data-tgv-peek]),html:not([data-tgv-peek]) body{overflow:hidden!important;background:#000!important}'
+    + 'html:not([data-tgv-peek]) body *:not([data-tgv-keep]):not([data-tgv-player]):not([data-tgv-player] *):not([data-tgv-servers]):not([data-tgv-servers] *){visibility:hidden!important}'
+    // Sin lista de servidores reconocible: el reproductor ocupa la parte de arriba y debajo se ve el resto
+    // de la web, que se puede desplazar (modo desplazamiento del mando) para elegir la fuente a mano.
+    + 'html[data-tgv-peek],html[data-tgv-peek] body{overflow:auto!important;height:auto!important}'
+    + 'html[data-tgv-peek] body{padding-top:72vh!important;background:#0b0b0f!important}'
+    + 'html[data-tgv-peek] [data-tgv-player]{bottom:auto!important;height:72vh!important}'
     // Zona de servidores / fuentes de la web: barra fija debajo del reproductor, siempre visible y pulsable
-    + '[data-tgv-servers]{position:fixed!important;left:0!important;right:0!important;bottom:0!important;top:auto!important;width:100vw!important;max-width:none!important;height:auto!important;max-height:34vh!important;overflow:auto!important;margin:0!important;padding:6px 10px!important;box-sizing:border-box!important;z-index:2147483647!important;transform:none!important;background:#0b0b0f!important;color:#fff!important;border:0!important;border-top:1px solid #2a2a33!important}'
+    + '[data-tgv-servers]{position:fixed!important;left:0!important;right:0!important;bottom:0!important;top:auto!important;width:100vw!important;max-width:none!important;height:auto!important;max-height:34vh!important;overflow:auto!important;margin:0!important;padding:6px 10px max(8px,3vh) 10px!important;box-sizing:border-box!important;z-index:2147483647!important;transform:none!important;background:#0b0b0f!important;color:#fff!important;border:0!important;border-top:1px solid #2a2a33!important}'
     + '[data-tgv-servers],[data-tgv-servers] *{visibility:visible!important}'
     + '[data-tgv-servers] [class*="list" i]{display:flex!important;flex-wrap:wrap!important;gap:8px!important;align-items:center!important}'
     + '[data-tgv-servers] a[download],[data-tgv-servers] a[href*=".apk"],[data-tgv-servers] a[href*="t.me/"],[data-tgv-servers] a[href*="telegram."],[data-tgv-servers] [class*="apk"],[data-tgv-servers] [class*="tips"]{display:none!important}';
@@ -374,9 +392,12 @@ const VIEWER_SCRIPT = String.raw`
       document.querySelectorAll('[data-tgv-keep],[data-tgv-player],[data-tgv-servers]').forEach(function(n){ n.removeAttribute('data-tgv-keep'); n.removeAttribute('data-tgv-player'); n.removeAttribute('data-tgv-servers'); });
       var st = document.getElementById('tgv-focus-style'); if (st) st.remove();
       document.documentElement.style.removeProperty('--tgv-srv-h');
+      document.documentElement.removeAttribute('data-tgv-peek');
     } catch(e){}
     focused = null;
     servers = null;
+    srvTries = 0;
+    srvLastTry = 0;
   }
 
   // Selector de servidores / fuentes de la propia web ("Servidores", "Server 1", "Opción 2", "Link HD"…).
@@ -430,12 +451,43 @@ const VIEWER_SCRIPT = String.raw`
     outer.sort(function(a, b){ return clickableCount(b) - clickableCount(a); });
     return outer[0];
   }
+  // La búsqueda de servidores recorre toda la página: antes se repetía en cada barrido (cada 200 ms en webs
+  // que cambian sin parar) y en Fire TV / Android TV con poca memoria la web iba muy lenta.
+  var srvTries = 0, srvLastTry = 0;
+  var SRV_MAX_TRIES = 8, SRV_RETRY_MS = 2500;
+  function hasPageAround(player){
+    var n = 0;
+    try {
+      document.querySelectorAll('a[href], button, [role="button"], [onclick], li').forEach(function(c){
+        if (n > 2 || player.contains(c)) return;
+        var t = (c.textContent || '').trim();
+        if (t && t.length <= 60) n++;
+      });
+    } catch(e){}
+    return n > 2;
+  }
+  function setPeek(on){
+    try {
+      if (on) document.documentElement.setAttribute('data-tgv-peek', '');
+      else document.documentElement.removeAttribute('data-tgv-peek');
+    } catch(e){}
+  }
   function applyServers(){
     if (!focused) return;
     if (servers && document.contains(servers) && servers.hasAttribute('data-tgv-servers')) { measureServers(); return; }
     servers = null;
+    var now = Date.now();
+    if (srvTries >= SRV_MAX_TRIES || (srvLastTry && now - srvLastTry < SRV_RETRY_MS)) return;
+    srvTries++;
+    srvLastTry = now;
     var el = findServers(focused);
-    if (!el) { document.documentElement.style.removeProperty('--tgv-srv-h'); return; }
+    if (!el) {
+      document.documentElement.style.removeProperty('--tgv-srv-h');
+      // Tras unos intentos sin encontrarla, si la página tiene más cosas que el reproductor se deja ver debajo
+      if (window === window.top && srvTries >= 2 && hasPageAround(focused)) setPeek(true);
+      return;
+    }
+    setPeek(false);
     el.setAttribute('data-tgv-servers', '');
     for (var p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) p.setAttribute('data-tgv-keep', '');
     servers = el;
@@ -468,9 +520,13 @@ const VIEWER_SCRIPT = String.raw`
       return true;
     } catch(e){ return false; }
   }
+  var focusLastTry = 0;
   function applyFocus(){
     if (!FOCUS || !document.body) return;
     if (focused) { if (document.contains(focused)) { applyServers(); return; } releaseFocus(); }
+    var now = Date.now();
+    if (focusLastTry && now - focusLastTry < 1500) return;
+    focusLastTry = now;
     var el = findPlayer();
     if (!el || !isPlayerPage(el)) return;
     el.setAttribute('data-tgv-player', '');
@@ -479,7 +535,14 @@ const VIEWER_SCRIPT = String.raw`
     focused = el;
     applyServers();
   }
+  // Barrido con freno: si recorrer la página tarda, se espera proporcionalmente más hasta el siguiente.
+  // Antes cualquier cambio de la web (marcadores, contadores, el propio reproductor) lanzaba un barrido
+  // completo cada 200 ms con getComputedStyle de todos los elementos, y en Fire TV la web iba a tirones.
+  var lastSweepAt = 0, sweepCost = 0, sweepTimer = null;
+  function minGap(){ return Math.max(700, Math.min(6000, sweepCost * 10)); }
   function sweep(){
+    var t0 = Date.now();
+    lastSweepAt = t0;
     try {
       document.querySelectorAll('script[src], iframe[src], img, source[srcset], a[href]').forEach(function(n){
         var u = (n.src || n.href || '') + ' ' + (n.getAttribute('srcset') || '') + ' ' + (n.getAttribute('data-src') || '') + ' ' + (n.getAttribute('data-lazy-src') || ''); if (!isAd(u)) return;
@@ -488,15 +551,20 @@ const VIEWER_SCRIPT = String.raw`
       if (document.body) document.body.querySelectorAll('*').forEach(function(el){ if (isOverlay(el)) el.style.setProperty('display', 'none', 'important'); });
       applyFocus();
     } catch(e){}
+    sweepCost = Date.now() - t0;
+  }
+  function requestSweep(){
+    if (sweepTimer) return;
+    var wait = Math.max(200, minGap() - (Date.now() - lastSweepAt));
+    sweepTimer = setTimeout(function(){ sweepTimer = null; sweep(); }, wait);
   }
   var css = '[class*="adsbygoogle"],ins.adsbygoogle,[id^="google_ads"],[id*="taboola"],[class*="taboola"],[id*="outbrain"],[class*="cookie-banner"],[id*="cookie-banner"],[class*="cookie-consent"],[id*="cookie-consent"],[class*="cc-window"],[class*="gdpr"],[id*="gdpr"]{display:none!important}';
   function addBaseCss(){ if (document.getElementById('tgv-base-style')) return; var s = document.createElement('style'); s.id = 'tgv-base-style'; s.textContent = css; (document.head || document.documentElement).appendChild(s); }
   try { addBaseCss(); } catch(e){}
-  var pending = false;
-  try { new MutationObserver(function(){ if (pending) return; pending = true; setTimeout(function(){ pending = false; sweep(); }, 200); }).observe(document.documentElement, { childList: true, subtree: true }); } catch(e){}
+  try { new MutationObserver(requestSweep).observe(document.documentElement, { childList: true, subtree: true }); } catch(e){}
   document.addEventListener('DOMContentLoaded', function(){ addBaseCss(); sweep(); });
-  window.addEventListener('load', function(){ sweep(); setTimeout(sweep, 1500); });
-  setInterval(sweep, 2500);
+  window.addEventListener('load', function(){ sweep(); setTimeout(requestSweep, 1500); });
+  setInterval(function(){ if (Date.now() - lastSweepAt >= minGap()) sweep(); }, 2500);
 })();
 `;
 
