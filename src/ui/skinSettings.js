@@ -16,6 +16,7 @@ import {
 import { applyDevicePixelZoom } from '../core/platform.js';
 import { saveDeviceEntry } from '../settings/profileSync.js';
 import { isFocusableShown } from './visibility.js';
+import { revealInSheet } from './sheetScroll.js';
 import { SKIN_OPTIONS, getDeviceSkin, setDeviceSkin, getTvWaves, setTvWaves } from '../skins/androidtv/tvSkinPrefs.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -93,7 +94,7 @@ function attachFormNav(overlay, formSelector, initial) {
     const target = el === 'skin' ? checkedSkin() : el;
     if (!target) return;
     target.focus({ preventScroll: true });
-    target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    revealInSheet(target, { root: overlay });
   };
   form.addEventListener('keydown', e => {
     const cur = document.activeElement;
