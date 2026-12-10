@@ -853,3 +853,12 @@ html.skin-androidtv .tv-sheet .skin-settings-form .settings-checkbox-label:focus
   background: rgba(255, 255, 255, 0.94) !important;
   transform: scale(1.02);
 }
+/* Barra «Guardar» de los formularios: margen inferior para televisores que recortan el borde (overscan) */
+html.skin-androidtv .tv-sheet .settings-actions { padding-bottom: max(1.4rem, 5vh) !important; }
+html.skin-androidtv .tv-sheet .settings-dialog,
+html.skin-androidtv .tv-sheet .skin-settings-form,
+html.skin-androidtv .tv-sheet .news-settings-form { scroll-padding: 1.5rem 0 calc(7rem + 5vh); }
+/* Formularios que se desplazan por dentro (skin, novedades): aire lateral para que el foco
+   ampliado (scale) del botón «Guardar» y de las filas no quede recortado por el borde */
+html.skin-androidtv .tv-sheet .skin-settings-form,
+html.skin-androidtv .tv-sheet .news-settings-form { padding: 0 1rem !important; margin: 0 -1rem !important; }
