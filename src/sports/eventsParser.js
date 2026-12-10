@@ -49,7 +49,6 @@ export function isViewableLink(url) {
   return Boolean(url) && !isTelegramLink(url);
 }
 
-/** Quita emojis, banderas, secuencias de país y separadores sobrantes conservando el texto legible. */
 // Notas de compatibilidad que algunos canales ponen en su propia línea o tras el partido:
 // "(IOS compatible)", "[Android]", "iOS compatible", "Compatible con iPhone"… No son parte del nombre.
 // Antes una línea "(IOS compatible)" debajo de "21:00 Equipo A vs Equipo B" pasaba a ser el título del evento.
@@ -61,10 +60,41 @@ export function stripCompatNotes(text) {
   return String(text || '').replace(COMPAT_PAREN_RE, ' ').replace(COMPAT_BARE_RE, ' ');
 }
 
+// Flechas que algunos canales ponen al final de la línea del partido: "21:00 - Granada - Tenerife ->"
+const EDGE_ARROW_RE = /^\s*(?:-+>|=+>|→|➡|»|>+)\s*|\s*(?:-+>|=+>|→|➡|»|>+)\s*$/gu;
+
+/**
+ * Limpia un título ya guardado (archivo del día, caché del dispositivo): quita notas de
+ * compatibilidad y flechas finales. Devuelve '' si no queda nombre (p. ej. un evento antiguo cuyo
+ * título era solo "(iOS compatible)"), para poder descartarlo y que se relea de su fuente.
+ */
+export function sanitizeEventTitle(title) {
+  return stripCompatNotes(title)
+    .replace(EDGE_ARROW_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s\-–—|·:•*_~]+|[\s\-–—|·:•*_~]+$/g, '')
+    .trim();
+}
+
+/** Aplica sanitizeEventTitle a una lista y quita los eventos que se quedan sin nombre. */
+export function sanitizeEventList(events) {
+  if (!Array.isArray(events)) return [];
+  const out = [];
+  for (const ev of events) {
+    if (!ev) continue;
+    const title = sanitizeEventTitle(ev.title);
+    if (!title) continue;
+    out.push(title === ev.title ? ev : { ...ev, title });
+  }
+  return out;
+}
+
+/** Quita emojis, banderas, notas de compatibilidad, flechas y separadores sobrantes conservando el texto legible. */
 export function cleanEventText(text) {
   return stripCompatNotes(text)
     .replace(/🆚|\bvs\.?\b|\bv\.?s\.?\b/giu, ' vs ')
     .replace(EMOJI_CLEAN_RE, ' ')
+    .replace(EDGE_ARROW_RE, ' ')
     .replace(/\s+/g, ' ')
     .replace(/^[\s\-–—|·:•*_~]+|[\s\-–—|·:•*_~]+$/g, '')
     .replace(/\s+vs\s+/gi, ' vs ')
