@@ -12,7 +12,7 @@
 
 import { Api } from 'telegram';
 import { createKV } from '../core/kv.js';
-import { expandMessageText, parseEventsFromText, isViewableLink } from './eventsParser.js';
+import { expandMessageText, parseEventsFromText, isViewableLink, sanitizeEventList } from './eventsParser.js';
 import { enrichEventsWithGuide, matchEventTeams } from './telegraphAgenda.js';
 import { normalizeEventTitles } from './teamNames.js';
 import { getGlobalEventSources, refreshGlobalConfigIfStale, saveGlobalEventSources } from '../settings/global.js';
@@ -303,7 +303,7 @@ export async function loadPersistedEvents() {
   const saved = await kv.get(DAY_CACHE_KEY).catch(() => null);
   if (!saved || saved.dayKey !== todayKey() || !Array.isArray(saved.events)) return null;
   if (getCachedEvents()) return getCachedEvents();
-  memoryCache = { dayKey: saved.dayKey, at: Number(saved.at) || 0, events: normalizeEventTitles(saved.events), errors: saved.errors || [], storageChannel: null, persisted: true };
+  memoryCache = { dayKey: saved.dayKey, at: Number(saved.at) || 0, events: normalizeEventTitles(sanitizeEventList(saved.events)), errors: saved.errors || [], storageChannel: null, persisted: true };
   return memoryCache;
 }
 
@@ -610,7 +610,9 @@ function buildDisplay(raw) {
   // Sin enlaces de Telegram (t.me/…): no son opciones de visualización. Si un evento se queda sin
   // ningún enlace, no se muestra.
   // Nombres de equipos normalizados también en lo leído del archivo del día y de las guías
-  const clean = normalizeEventTitles(cloneEvents(raw))
+  // Títulos guardados con versiones anteriores del parser ("(iOS compatible)", "Equipo A - Equipo B ->")
+  // se limpian; si no queda nombre, el evento se descarta (se volverá a leer de su fuente).
+  const clean = normalizeEventTitles(sanitizeEventList(cloneEvents(raw)))
     .map(ev => ({ ...ev, links: ev.links.filter(isViewableLink) }))
     .filter(ev => ev.links.length);
   return sortEvents(mergeDuplicates(clean));
@@ -796,7 +798,8 @@ async function runSync(tg, { onProgress, onPartial } = {}) {
   });
 
   // 3. Lo del archivo que no se ha podido releer ahora (fuente caída o no configurada aquí) se conserva
-  const keptFromFile = agenda.events.filter(ev => !readKeys.has(ev.sourceKey));
+  // (limpiando títulos antiguos para que el archivo del día se reescriba ya corregido)
+  const keptFromFile = sanitizeEventList(agenda.events.filter(ev => !readKeys.has(ev.sourceKey)));
   const stored = [...keptFromFile, ...freshEvents];
 
   // 4. Guías de TV: completan hora, competición y deporte
