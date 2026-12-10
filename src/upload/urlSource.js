@@ -4,6 +4,7 @@
 // sube a Telegram sin guardarse en el dispositivo.
 import { CapacitorHttp } from '@capacitor/core';
 import { RemoteFile, isNativeAndroid } from './remoteFile.js';
+import { networkErrorFor } from './mixedContent.js';
 
 const MIME_BY_EXT = {
   mp4: 'video/mp4', m4v: 'video/mp4', mkv: 'video/x-matroska', webm: 'video/webm',
@@ -152,16 +153,14 @@ async function probeMeta(url) {
  */
 export async function resolveDirectUrl(rawUrl) {
   const url = parseDirectUrl(rawUrl);
-  if (typeof location !== 'undefined' && location.protocol === 'https:' && url.startsWith('http:') && !isNativeAndroid()) {
-    throw new Error('El enlace usa http:// y esta web https://; el navegador bloquea esa conexión. Usa un enlace https o hazlo desde la APK.');
-  }
+  // http:// desde la web https: se intenta; si el navegador lo bloquea se explica cómo permitirlo.
 
   let res;
   try {
     res = await probeRequest(url, 'GET');
   } catch (err) {
     if (!isNativeAndroid()) {
-      throw new Error('El servidor no deja leer el archivo desde esta web (CORS). Prueba desde la APK o permite este dominio en el servidor.');
+      throw networkErrorFor(url, 'El servidor no deja leer el archivo desde esta web (CORS). Prueba desde la APK o permite este dominio en el servidor.', 'El enlace');
     }
     throw new Error(`No se pudo conectar con el servidor: ${err?.message || err}`);
   }
