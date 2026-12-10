@@ -739,3 +739,8 @@ html:not(.skin-androidtv) .settings-overlay.tv-sheet > .settings-dialog.settings
   .tv-sheet .ui-scale-value { white-space: normal; }
   .tv-sheet .ui-scale-ticks { font-size: 0.66rem !important; }
 }
+
+/* Foco con teclado/táctil: que el control enfocado no quede bajo la barra «Guardar» fija */
+.tv-sheet .settings-dialog,
+.tv-sheet .skin-settings-form,
+.tv-sheet .news-settings-form { scroll-padding: 1rem 0 7rem; }
