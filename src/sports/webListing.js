@@ -8,7 +8,7 @@
 // (señal directa → WebView oculto → visor limpio).
 import { isListingReaderAvailable, scrapePageLinks, cancelPageLinks } from './streamSniffer.js';
 import { fetchPageHtml } from './webExtractor.js';
-import { classifyLink } from './eventsParser.js';
+import { classifyLink, cleanEventText } from './eventsParser.js';
 
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const SCRAPE_TIMEOUT_MS = 14000;
@@ -100,7 +100,9 @@ export function matchesFromAnchors(anchors, pageUrl) {
     const fromSlug = slugTitle(u.pathname);
     const fromText = text.replace(time, '').replace(/\b(en directo|live|en vivo|directo)\b/ig, '').replace(/\s+/g, ' ').trim();
     const shortText = fromText.length <= 60 && !/\d+\.\d+/.test(fromText) ? fromText.replace(/\s+(VS|v)\s+/, ' vs ') : '';
-    const title = (/ vs /i.test(` ${fromSlug} `) ? fromSlug : '') || (/ vs /.test(` ${shortText} `) ? shortText : '') || fromSlug || shortText || u.pathname;
+    const rawTitle = (/ vs /i.test(` ${fromSlug} `) ? fromSlug : '') || (/ vs /.test(` ${shortText} `) ? shortText : '') || fromSlug || shortText || u.pathname;
+    // Sin notas tipo "(iOS compatible)" en el nombre del partido
+    const title = cleanEventText(rawTitle) || rawTitle;
     const competition = String(a.group || '').replace(/\s+/g, ' ').replace(/(\s+(1\s*X\s*2|1X2))+\s*$/i, '').replace(/^[:\s]+/, '').replace(/:\s*/, ': ').trim().slice(0, 90) || slugCompetition(u.pathname);
     const sport = sportOf(u.pathname);
     out.push({ url: u.href, title, time, competition, live: Boolean(a.live), icon: SPORT_ICON[sport] || '🏟️' });
@@ -231,7 +233,7 @@ function showLoading(title, host) {
 /**
  * Muestra los partidos encontrados. onPick(match) abre uno; onOpenWeb() abre la web completa.
  */
-export function showListing({ title, host, matches, onPick, onOpenWeb, prevFocus, view = null }) {
+export function showListing({ title, host, matches, onPick, onOpenWeb, onAddToAgenda, prevFocus, view = null }) {
   const liveCount = matches.filter(m => m.live).length;
   const sub = `${matches.length} partidos${liveCount ? ` · ${liveCount} en directo` : ''} · ${host}`;
   const ov = overlayShell(title, sub, `
@@ -246,6 +248,7 @@ export function showListing({ title, host, matches, onPick, onOpenWeb, prevFocus
             <span class="sports-link-host">${m.live ? '<span class="sports-listing-live">● EN DIRECTO</span>' : esc(m.time || '')}</span>
           </button>`).join('')}
       </div>`, `
+      ${onAddToAgenda ? '<button type="button" class="btn-primary" id="sports-listing-add" data-focusable title="Guarda estos partidos y sus horarios en la agenda de hoy (los repetidos se unen al evento que ya existe)">➕ Añadir a la agenda</button>' : ''}
       <button type="button" class="btn-secondary" id="sports-listing-web" data-focusable>Ver la web</button>
       <button type="button" class="btn-secondary" id="sports-links-close" data-focusable>Cerrar</button>`);
   const close = (restore = true) => {
@@ -254,6 +257,35 @@ export function showListing({ title, host, matches, onPick, onOpenWeb, prevFocus
   };
   ov.querySelector('#sports-links-close').onclick = () => { if (view) view.closed = true; close(true); };
   ov.querySelector('#sports-listing-web').onclick = () => { if (view) view.closed = false; close(false); onOpenWeb?.(); };
+  const addBtn = ov.querySelector('#sports-listing-add');
+  if (addBtn) {
+    addBtn.onclick = async () => {
+      if (addBtn.disabled) return;
+      const label = addBtn.textContent;
+      addBtn.disabled = true;
+      addBtn.textContent = '⏳ Añadiendo…';
+      try {
+        const res = await onAddToAgenda(matches, {
+          onProgress: ({ index, total }) => { if (total > 1) addBtn.textContent = `⏳ Añadiendo ${index}/${total}…`; },
+        });
+        const parts = [res.added
+          ? `✓ ${res.added} ${res.added === 1 ? 'partido añadido' : 'partidos añadidos'} a la agenda`
+          : 'No había partidos nuevos que añadir'];
+        if (res.already) parts.push(`${res.already} ya estaban`);
+        if (res.skipped) parts.push(`${res.skipped} sin hora ni equipos`);
+        showNotice(parts.join(' · '));
+        // Tras añadirlos se queda desactivado: así no se duplican al pulsar dos veces
+        addBtn.textContent = res.added ? '✓ Añadidos' : label;
+        if (!res.added) addBtn.disabled = false;
+      } catch (err) {
+        showNotice(`No se pudieron añadir: ${err?.message || err}`);
+        addBtn.textContent = label;
+        addBtn.disabled = false;
+      }
+      // El botón desactivado pierde el foco: se pasa a "Ver la web" para que el mando no se quede sin foco
+      if (addBtn.disabled) ov.querySelector('#sports-listing-web')?.focus();
+    };
+  }
   ov.querySelectorAll('.sports-listing-item').forEach(btn => {
     btn.onclick = () => {
       const m = matches[Number(btn.dataset.idx)];
@@ -274,11 +306,11 @@ export function showListing({ title, host, matches, onPick, onOpenWeb, prevFocus
  * Intenta abrir la URL como listado de partidos. Devuelve true si se ha encargado (lista mostrada
  * o búsqueda cancelada por el usuario) y false si hay que abrirla como una web normal.
  */
-export async function tryOpenListing({ url, title, host, onPick, onOpenWeb, view = null }) {
+export async function tryOpenListing({ url, title, host, onPick, onOpenWeb, onAddToAgenda, view = null }) {
   if (!mayBeListing(url)) return false;
   // Reapertura del mismo listado (volver del reproductor): sin volver a leer la web
   if (view?.matches?.length && view.url === url) {
-    showListing({ title, host, matches: view.matches, onPick, onOpenWeb, prevFocus: document.activeElement, view });
+    showListing({ title, host, matches: view.matches, onPick, onOpenWeb, onAddToAgenda, prevFocus: document.activeElement, view });
     return true;
   }
   const cached = cache.get(url);
@@ -301,6 +333,6 @@ export async function tryOpenListing({ url, title, host, onPick, onOpenWeb, view
     return false;
   }
   if (view) Object.assign(view, { url, matches, item: view.url === url ? view.item : null, closed: false });
-  showListing({ title, host, matches, onPick, onOpenWeb, prevFocus: loading?.prevFocus || document.activeElement, view });
+  showListing({ title, host, matches, onPick, onOpenWeb, onAddToAgenda, prevFocus: loading?.prevFocus || document.activeElement, view });
   return true;
 }
