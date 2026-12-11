@@ -191,6 +191,43 @@ export function matchEventTeams(titleA, titleB) {
   return hasIntersection(t1A, t2B) && hasIntersection(t2A, t1B);
 }
 
+// Parecido "flojo" entre dos palabras (solo para el lado débil de matchEventTeamsLoose): mismas
+// 3 primeras letras y ambas de 4 o más ("qadisiya"/"qadsiah", "amed"/"amedspor", "corum"/"corumspor").
+function looseToken(a, b) {
+  if (sameToken(a, b)) return true;
+  if (a.length < 4 || b.length < 4 || /^\d/.test(a) || /^\d/.test(b)) return false;
+  return a.slice(0, 3) === b.slice(0, 3);
+}
+
+/**
+ * Como matchEventTeams, pero si un equipo coincide del todo basta con que el otro se parezca
+ * (transliteraciones distintas: "Al Qadisiya" / "Al Qadsiah", "Amedspor" / "Amed SFK").
+ * Solo se usa para tomar la hora de una guía cuando no hay ninguna coincidencia exacta; nunca para
+ * fusionar eventos de los canales.
+ */
+export function matchEventTeamsLoose(titleA, titleB) {
+  if (matchEventTeams(titleA, titleB)) return true;
+  const partsA = splitTeams(titleA);
+  const partsB = splitTeams(titleB);
+  if (partsA.length !== 2 || partsB.length !== 2) return false;
+  const [a1, a2] = partsA.map(normalizeTeam);
+  const [b1, b2] = partsB.map(normalizeTeam);
+  const flagsOk = (x, y) => Boolean(x.reserve) === Boolean(y.reserve) && Boolean(x.youth) === Boolean(y.youth)
+    && !(x.citySide && y.citySide && x.citySide !== y.citySide);
+  const strong = (x, y) => {
+    if (!flagsOk(x, y)) return false;
+    for (const i of x) for (const j of y) if (sameToken(i, j)) return true;
+    return false;
+  };
+  const weak = (x, y) => {
+    if (!flagsOk(x, y) || !x.size || !y.size) return false;
+    for (const i of x) for (const j of y) if (looseToken(i, j)) return true;
+    return false;
+  };
+  const pair = (x1, x2, y1, y2) => (strong(x1, y1) && weak(x2, y2)) || (weak(x1, y1) && strong(x2, y2));
+  return pair(a1, a2, b1, b2) || pair(a1, a2, b2, b1);
+}
+
 /** Convierte los nodos JSON de la API de Telegraph en líneas de texto (con los href de los enlaces). */
 function nodesToLines(nodes) {
   const parts = [];
@@ -385,8 +422,14 @@ export function enrichEventsWithGuide(events, guideEvents, usedGuides = null) {
   }
   for (const ev of events) {
     // Si el evento ya tiene hora, solo vale una entrada de la guía a menos de 1 h (mismo partido)
-    const candidates = guideEvents.filter(g => matchEventTeams(ev.title, g.title)
-      && (ev.minutes == null || g.minutes == null || Math.abs(ev.minutes - g.minutes) <= 60));
+    const near = g => ev.minutes == null || g.minutes == null || Math.abs(ev.minutes - g.minutes) <= 60;
+    let candidates = guideEvents.filter(g => near(g) && matchEventTeams(ev.title, g.title));
+    // Sin coincidencia exacta: un equipo igual y el otro escrito parecido ("Al Qadisiya"/"Al Qadsiah").
+    // Solo para eventos sin hora y si hay UNA sola entrada así en la guía (si hay dudas, no se toca).
+    if (!candidates.length && (ev.minutes == null || !ev.time)) {
+      const loose = guideEvents.filter(g => !g.prevDay && near(g) && matchEventTeamsLoose(ev.title, g.title));
+      if (loose.length === 1) candidates = loose;
+    }
     // Sin hora: primero los partidos de hoy y, si no hay, los de la tarde/noche anterior ("Ayer HH:MM")
     const matched = candidates.sort((a, b) => (ev.minutes == null ? (Boolean(a.prevDay) - Boolean(b.prevDay)) : 0)
       || Math.abs((a.minutes ?? 0) - (ev.minutes ?? 0)) - Math.abs((b.minutes ?? 0) - (ev.minutes ?? 0)))[0];

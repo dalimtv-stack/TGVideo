@@ -798,8 +798,9 @@ async function runSync(tg, { onProgress, onPartial } = {}) {
   });
 
   // 3. Lo del archivo que no se ha podido releer ahora (fuente caída o no configurada aquí) se conserva
-  // (limpiando títulos antiguos para que el archivo del día se reescriba ya corregido)
-  const keptFromFile = sanitizeEventList(agenda.events.filter(ev => !readKeys.has(ev.sourceKey)));
+  // (limpiando títulos antiguos para que el archivo del día se reescriba ya corregido
+  // y con los nombres de equipos corregidos, para que casen con la guía y se guarden ya bien)
+  const keptFromFile = normalizeEventTitles(sanitizeEventList(agenda.events.filter(ev => !readKeys.has(ev.sourceKey))));
   const stored = [...keptFromFile, ...freshEvents];
 
   // 4. Guías de TV: completan hora, competición y deporte

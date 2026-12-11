@@ -21,13 +21,13 @@ const US_TEAMS = {
     ['Charlotte Hornets', ['charlotte'], ['hornets', 'avispones', 'avispas']],
     ['Chicago Bulls', ['chicago'], ['bulls', 'toros']],
     ['Cleveland Cavaliers', ['cleveland'], ['cavaliers', 'cavs', 'caballeros', 'caballeria']],
-    ['Dallas Mavericks', ['dallas'], ['mavericks', 'mavs', 'inconformistas', 'disidentes', 'independientes']],
+    ['Dallas Mavericks', ['dallas'], ['mavericks', 'mavs', 'inconformistas', 'disidentes', 'independientes', 'aventureros', 'rebeldes', 'vaqueros independientes']],
     ['Denver Nuggets', ['denver'], ['nuggets', 'pepitas']],
     ['Detroit Pistons', ['detroit'], ['pistons', 'pistones']],
     ['Golden State Warriors', ['golden state', 'estado dorado'], ['warriors', 'guerreros']],
     ['Houston Rockets', ['houston'], ['rockets', 'cohetes']],
     ['Indiana Pacers', ['indiana'], ['pacers', 'marcapasos']],
-    ['LA Clippers', ['los angeles', 'la', 'l a'], ['clippers', 'cortadoras', 'recortadoras', 'cortaunas', 'tijeras']],
+    ['LA Clippers', ['los angeles', 'la', 'l a'], ['clippers', 'clipers', 'cliper', 'clipper', 'cortadoras', 'recortadoras', 'cortaunas', 'tijeras', 'veleros']],
     ['Los Angeles Lakers', ['los angeles', 'la', 'l a'], ['lakers', 'laguneros']],
     ['Memphis Grizzlies', ['memphis', 'menfis'], ['grizzlies', 'osos grizzly', 'osos grizzlies', 'osos pardos', 'osos grises']],
     ['Miami Heat', ['miami'], ['heat', 'calor']],
@@ -37,7 +37,7 @@ const US_TEAMS = {
     ['New York Knicks', ['new york', 'nueva york'], ['knicks', 'knickerbockers']],
     ['Oklahoma City Thunder', ['oklahoma city', 'ciudad de oklahoma', 'oklahoma'], ['thunder', 'trueno', 'truenos']],
     ['Orlando Magic', ['orlando'], ['magic', 'magia']],
-    ['Philadelphia 76ers', ['philadelphia', 'filadelfia'], ['76ers', 'sixers', 'setenta y seis']],
+    ['Philadelphia 76ers', ['philadelphia', 'filadelfia'], ['76ers', '76', 'sixers', 'setenta y seis', 'setentaiseis']],
     ['Phoenix Suns', ['phoenix', 'fenix'], ['suns', 'soles']],
     ['Portland Trail Blazers', ['portland'], ['trail blazers', 'blazers', 'pioneros', 'senderistas']],
     ['Sacramento Kings', ['sacramento'], ['kings', 'reyes']],
@@ -155,6 +155,8 @@ function norm(s) {
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const alt = list => list.map(x => esc(x).replace(/ /g, '\\s+')).join('|');
 const ART = '(?:(?:los|las|el|la|the)\\s+)?';
+// "Los del 76 de Filadelfia": artículo + "del"/"de" delante del apodo
+const ART_NICK = '(?:(?:los|las|el|la|the)\\s+)?(?:(?:del|de)\\s+)?';
 
 // Por cada equipo: patrones "apodo de ciudad" ("calor de miami", "lakers de los angeles")
 // y "ciudad apodo" ("miami calor", "miami heat").
@@ -166,9 +168,38 @@ for (const [league, teams] of Object.entries(US_TEAMS)) {
     US_PATTERNS.push({
       league,
       name,
-      re: new RegExp(`^${ART}(?:${n})\\s+(?:de|del|of)\\s+${ART}(?:${c})$|^${ART}(?:${c})\\s+(?:${n})$`),
+      re: new RegExp(`^${ART_NICK}(?:${n})\\s+(?:de|del|of)\\s+${ART}(?:${c})$|^${ART}(?:${c})\\s+(?:${n})$`),
     });
   }
+}
+
+// Ciudad → equipos de cada liga, para el último recurso (ver cityCandidates)
+const CITY_TEAMS = {};
+for (const [league, teams] of Object.entries(US_TEAMS)) {
+  for (const [name, cities] of teams) {
+    for (const c of cities) {
+      const key = `${league}|${c}`;
+      (CITY_TEAMS[key] ||= []).push({ league, name });
+    }
+  }
+}
+
+/**
+ * Último recurso, solo cuando ya se sabe la liga (competición "NBA"/"NFL" o el otro equipo):
+ * traducciones nuevas que no están en la tabla ("Aventureros de Dallas") se resuelven por la
+ * ciudad si en esa liga solo hay un equipo de esa ciudad. Con dos (Los Ángeles, Nueva York) no se toca.
+ * Solo la forma "Apodo de Ciudad" con un apodo de 1 a 3 palabras, y solo con la liga segura
+ * (competición que dice NBA/NFL o el otro equipo ya reconocido), nunca por un genérico "Baloncesto".
+ */
+function cityCandidates(side, league) {
+  if (!league) return [];
+  const key = norm(side);
+  const words = '[a-z0-9]+(?:\\s+[a-z0-9]+){0,2}';
+  // Solo la forma traducida "Apodo de Ciudad": "Ciudad Apodo" puede ser otro equipo real ("Dallas Wings")
+  const m = key.match(new RegExp(`^${ART_NICK}${words}\\s+(?:de|del|of)\\s+${ART}(.+)$`));
+  if (!m) return [];
+  const hit = CITY_TEAMS[`${league}|${m[1]}`];
+  return hit && hit.length === 1 ? hit : [];
 }
 
 /** Equipos de EE. UU. que encajan con un lado del enfrentamiento: [{ league, name }]. */
@@ -182,6 +213,13 @@ function leagueHint(ctx) {
   const t = norm(`${ctx?.competition || ''} ${ctx?.sport || ''}`);
   if (/\b(nba|basket|basketball|baloncesto|basquet)\b/.test(t)) return 'nba';
   if (/\b(nfl|football americano|futbol americano|american football|football)\b/.test(t)) return 'nfl';
+  return '';
+}
+
+function strictLeagueHint(ctx) {
+  const t = norm(ctx?.competition || '');
+  if (/\bnba\b/.test(t)) return 'nba';
+  if (/\bnfl\b/.test(t)) return 'nfl';
   return '';
 }
 
@@ -230,6 +268,8 @@ export function normalizeEventTitle(title, ctx = {}) {
   const candA = usCandidates(nameA);
   const candB = usCandidates(nameB);
   let league = leagueHint(ctx);
+  // Liga segura para el último recurso por ciudad: competición NBA/NFL explícita o el otro equipo reconocido
+  let strictLeague = strictLeagueHint(ctx);
   if (!league) {
     const shared = candA.map(c => c.league).filter(l => candB.some(c => c.league === l));
     if (shared.length === 1 || new Set(shared).size === 1) league = shared[0] || '';
@@ -237,8 +277,14 @@ export function normalizeEventTitle(title, ctx = {}) {
     else if (candB.length === 1) league = candB[0].league;
   }
 
+  if (!strictLeague) {
+    const a = pickUs(candA, league);
+    const b = pickUs(candB, league);
+    strictLeague = (a && !candB.length && a.league) || (b && !candA.length && b.league) || '';
+  }
+
   const fix = (name, cands) => {
-    const us = pickUs(cands, league);
+    const us = pickUs(cands, league) || (cands.length ? null : pickUs(cityCandidates(name, strictLeague), strictLeague));
     if (us) return us.name;
     const es = SPANISH_TEAMS[norm(name)];
     return es || name;
