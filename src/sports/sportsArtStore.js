@@ -220,7 +220,47 @@ export function setArtDownloader(fn) { downloader = typeof fn === 'function' ? f
 export function rememberArtImage(url, dataUrl) {
   if (!url || !dataUrl) return;
   imgMem.set(url, dataUrl);
-  imgKV.set(url, { dataUrl, at: Date.now() }).catch(() => {});
+  imgKV.set(url, { dataUrl, at: Date.now(), size: Math.round(dataUrl.length * 0.75) }).catch(() => {});
+  try { window.dispatchEvent(new CustomEvent('tgvideo:art-image-saved')); } catch (_) {}
+}
+
+// ── Caché de imágenes de deportes dentro de la caché de portadas (Ajustes › Caché) ──
+// posterCache.js las suma al uso, las borra con «Vaciar caché», quita las huérfanas al optimizar
+// y las incluye en el límite de MB (LRU), igual que las portadas de películas y series.
+const artSize = (v) => Number(v?.size) || Math.round(String(v?.dataUrl || '').length * 0.75);
+
+/** [[url, { size, lastUsed }]] de las imágenes de deportes guardadas en este equipo. */
+export async function artImageEntries() {
+  const list = await imgKV.entries().catch(() => []);
+  return list.map(([k, v]) => [k, { size: artSize(v), lastUsed: Number(v?.lastUsed || v?.at) || 0 }]);
+}
+
+export async function deleteArtImage(url) {
+  imgMem.delete(url);
+  await imgKV.del(url).catch(() => {});
+}
+
+export async function clearArtImages() {
+  imgMem.clear();
+  await imgKV.clear().catch(() => {});
+}
+
+/**
+ * Borra las imágenes que ya no usa ninguna portada vigente (cambiadas o quitadas).
+ * Las vigentes son las URL tgart: actuales de todas las entradas, más las que se pasen.
+ */
+export async function pruneArtImages(activeUrls = []) {
+  const keep = new Set(activeUrls.filter(Boolean));
+  for (const e of Object.values(state.items)) { const u = artUrlOf(e); if (u) keep.add(u); }
+  let deleted = 0, freedBytes = 0;
+  for (const [k, v] of await imgKV.entries().catch(() => [])) {
+    if (keep.has(k)) continue;
+    imgMem.delete(k);
+    await imgKV.del(k).catch(() => {});
+    deleted++;
+    freedBytes += artSize(v);
+  }
+  return { deleted, freedBytes };
 }
 
 /** Imagen tgart: ya en memoria de este equipo ('' si no); no lee IndexedDB ni descarga. */
