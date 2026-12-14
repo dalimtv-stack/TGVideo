@@ -15,6 +15,8 @@ import { searchTmdbManual, cleanSearchName, extractTitleAndYear, parseTmdbId } f
 import { createKV } from '../core/kv.js';
 import { showJellyfinUploadPanel } from './jellyfinUpload.js';
 import { showUrlUploadPanel } from './urlUpload.js';
+import { trackUploadJob, lostPartsInfo, fileIdFromString } from '../upload/uploadJobs.js';
+import { renderPendingUploads } from './uploadResume.js';
 import {
   startUploadTask,
   updateUploadTask,
@@ -176,6 +178,7 @@ export async function renderUploadTab({ mainPanel, client, tg, sync = null }) {
         <button class="btn-secondary" data-focusable id="btn-direct-url">Subir desde URL</button>
       </div>
     </div>
+    <div id="admin-upload-pending"></div>
     <div id="admin-upload-workspace">
       <p style="color:#aaa;">Selecciona uno o varios archivos de vídeo de tu disco para configurar su ficha técnica y canal de destino.</p>
     </div>
@@ -209,6 +212,8 @@ export async function renderUploadTab({ mainPanel, client, tg, sync = null }) {
   };
   document.getElementById('btn-jellyfin-url')?.addEventListener('click', () => openRemotePanel(showJellyfinUploadPanel));
   document.getElementById('btn-direct-url')?.addEventListener('click', () => openRemotePanel(showUrlUploadPanel));
+  // Subidas de Jellyfin / URL cortadas en este o en otro equipo: se retoman sin volver a pegar el enlace
+  renderPendingUploads({ container: document.getElementById('admin-upload-pending'), client, tg, startBackgroundUpload });
   fileInput?.addEventListener('change', async (e) => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
@@ -925,7 +930,7 @@ function enqueueBatchUpload({
  * provocado por GramJS al intentar leer archivos grandes (> 2 GB) con Response.arrayBuffer().
  * Soporta archivos de hasta 4 GB para usuarios con Telegram Premium.
  */
-async function uploadFileChunked(client, { file, name, onProgress, isCancelled, isPaused, waitIfPaused, isRestartRequested, workers }) {
+async function uploadFileChunked(client, { file, name, onProgress, isCancelled, isPaused, waitIfPaused, isRestartRequested, workers, resume = null, onCheckpoint = null }) {
   const size = file.size;
   const fileName = name || file.name || "video.mp4";
   const LARGE_FILE_THRESHOLD = 10 * 1024 * 1024;
@@ -944,6 +949,17 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
     }
     fileId = id;
   }
+  // Reanudación (también desde otro equipo): mismo identificador de archivo y se sigue por el primer
+  // bloque que no estaba confirmado. Si Telegram ya no los guarda, avisará al publicar (FILE_PART_X_MISSING).
+  let resumeFrom = 0;
+  if (isLarge && resume?.fileId && Number(resume.parts) === partCount && Number(resume.done) > 0) {
+    try {
+      fileId = fileIdFromString(resume.fileId);
+      resumeFrom = Math.min(partCount, Math.floor(Number(resume.done)));
+    } catch (_) { resumeFrom = 0; }
+  }
+  const doneParts = new Set();
+  let donePrefix = resumeFrom;
   await ensureConnected(client);
   // Concurrencia óptima: en MTProto sobre WebSocket, entre 3 y 4 workers saturan la conexión
   // sin provocar saturación de búfer (bufferbloat), cuellos de botella ni cuelgues del socket.
@@ -953,8 +969,8 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
     4,
     partCount
   ));
-  let nextPartIndex = 0;
-  let uploadedBytes = 0;
+  let nextPartIndex = resumeFrom;
+  let uploadedBytes = Math.min(size, resumeFrom * partSize);
   let activeError = null;
   let isAborted = false;
   let abortReason = null;
@@ -979,7 +995,7 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
   // Medición de velocidad y tiempo restante con suavizado EWMA (evita oscilaciones bruscas)
   const startTime = Date.now();
   let lastSpeedCalcTime = startTime;
-  let lastCalcBytes = 0;
+  let lastCalcBytes = uploadedBytes;
   let smoothedSpeed = 0;
   let currentSpeedStr = "";
   let currentEtaStr = "";
@@ -1098,6 +1114,11 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
       }
       if (isAborted) break;
       uploadedBytes += (end - start);
+      if (typeof onCheckpoint === "function") {
+        doneParts.add(j);
+        while (doneParts.has(donePrefix)) { doneParts.delete(donePrefix); donePrefix++; }
+        try { onCheckpoint({ name: fileName, size, fileId: fileId.toString(), parts: partCount, done: donePrefix }); } catch (_) {}
+      }
       if (typeof isPaused === "function" && isPaused()) {
         // Bloque que ya iba en camino al pulsar Pausar: cuenta, pero no se anuncia velocidad
         resetSpeedAfterPause();
@@ -1184,6 +1205,7 @@ async function publishMediaSafe({
         sentAsVideo = true;
       } catch (thumbOrVideoErr) {
         checkAbort();
+        if (lostPartsInfo(thumbOrVideoErr)) throw thumbOrVideoErr;
         console.warn("[upload] Envío con vídeo/miniatura falló o excedió tiempo, reintentando sin miniatura:", thumbOrVideoErr?.message || thumbOrVideoErr);
         delete opts.thumb;
         await ensureConnected(client);
@@ -1197,6 +1219,7 @@ async function publishMediaSafe({
       }
     } catch (e) {
       checkAbort();
+      if (lostPartsInfo(e)) throw e; // reintentar como documento no sirve: faltan bloques
       console.warn("[upload] Falló publicación como vídeo, reintentando como documento plano:", e?.message || e);
       setTaskStatus("Reintentando publicación como documento en Telegram…", 100);
     }
@@ -1270,7 +1293,8 @@ async function executeUploadTask({
   targetTitle,
   videoAsDocument = false,
   client,
-  tg
+  tg,
+  resumeJob = null,
 }) {
   if (!client) {
     if (tg?.getClient) client = tg.getClient();
@@ -1281,10 +1305,14 @@ async function executeUploadTask({
     return;
   }
   let currentPercent = 0;
+  // Jellyfin / URL: ficha compartida en Telegram para poder retomarla en cualquier equipo (uploadJobs.js)
+  const tracker = trackUploadJob({ file, resumeJob, finalFilename, caption, targetChannelId, targetTitle, videoAsDocument });
   const setTaskStatus = (status, percent = currentPercent) => {
     currentPercent = Math.max(0, Math.min(100, Number(percent) || 0));
     updateUploadTask(taskId, { title: `Subiendo: ${finalFilename}`, status, percent: currentPercent });
+    tracker?.progress(currentPercent);
   };
+  const chunkedUpload = (c, opts) => uploadFileChunked(c, { ...opts, ...(tracker?.chunkOptions(opts?.name, opts?.file?.size) || {}) });
   setTaskStatus(`Preparando subida a ${targetTitle}…`, 0);
   // Jellyfin / URL: la lectura del servidor de origen obedece a pausa y cancelación y avisa si hay mala red
   if (file?.isRemote && typeof file.attachTask === "function") {
@@ -1319,6 +1347,7 @@ async function executeUploadTask({
     while (!uploadSuccess) {
       if (isTaskCancelled(taskId)) {
         failUploadTask(taskId, "Subida cancelada por el usuario");
+        await tracker?.finished();
         return;
       }
       clearTaskRestart(taskId);
@@ -1345,11 +1374,11 @@ async function executeUploadTask({
             isPaused: () => isTaskPaused(taskId),
             waitIfPaused: () => waitIfPaused(taskId),
             isRestartRequested: () => isTaskRestartRequested(taskId),
-            uploadFileChunkedFn: uploadFileChunked,
+            uploadFileChunkedFn: chunkedUpload,
             sendFileSafeFn: sendFileSafe,
           });
         } else {
-          const inputFile = await uploadFileChunked(client, {
+          const inputFile = await chunkedUpload(client, {
             file,
             name: finalFilename,
             isCancelled: () => isTaskCancelled(taskId),
@@ -1387,6 +1416,7 @@ async function executeUploadTask({
           throw new Error("Telegram no devolvió el identificador del mensaje; no se puede confirmar que el archivo se publicara en el canal");
         }
         finishUploadTask(taskId, `✅ Subida completada con éxito en ${targetTitle}`);
+        await tracker?.finished();
         console.log("[upload] Subida finalizada:", { finalFilename, messageId, targetTitle });
         try { window.dispatchEvent(new CustomEvent('tgvideo:new-upload-completed', { detail: { channelId: targetChannelId, title: targetTitle, messageId } })); } catch (_) {}
         // No borrar LIB_KEY: preserva la caché de la biblioteca para arranque en 0 ms.
@@ -1394,20 +1424,28 @@ async function executeUploadTask({
       } catch (err) {
         if (err?.message === "RESTART_REQUESTED" || isTaskRestartRequested(taskId)) {
           clearTaskRestart(taskId);
+          if (tracker) tracker.job.chunk = null;
           setTaskStatus("🔄 Reiniciando subida desde el 0%…", 0);
           await new Promise(r => setTimeout(r, 600));
           continue;
         }
         if (isTaskCancelled(taskId) || err?.message === "Subida cancelada por el usuario") {
           failUploadTask(taskId, "Subida cancelada por el usuario");
+          await tracker?.finished();
           return;
+        }
+        if (tracker && lostPartsInfo(err)) {
+          setTaskStatus(tracker.partsLost(err));
+          await new Promise(r => setTimeout(r, 600));
+          continue;
         }
         throw err;
       }
     }
   } catch (err) {
     console.error("[upload] Error en la subida en segundo plano:", err);
-    failUploadTask(taskId, `Error: ${err?.errorMessage || err?.message || "Error en subida"}`);
+    failUploadTask(taskId, `Error: ${err?.errorMessage || err?.message || "Error en subida"}${tracker ? " · Puedes retomarla desde cualquier equipo en Administración › Subir archivos" : ""}`);
+    await tracker?.interrupted(err);
   } finally {
     try { file?.detachTask?.(); } catch (_) {}
   }
