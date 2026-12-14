@@ -2,12 +2,17 @@
 // Gestor de caché de portadas en IndexedDB con compresión WebP, redimensionado a 480px y política LRU.
 // Portadas de deportes: las "tgart:" se guardan en sports/sportsArtStore.js (IndexedDB propio) y aquí
 // se precargan y se sirven igual que las de películas; las https externas (TheSportsDB…) usan esta
-// misma caché y, en el APK, se descargan con CapacitorHttp si la web no permite CORS.
+// misma caché. Si la web de la imagen no permite CORS: en el APK se descarga con CapacitorHttp y en
+// la versión web con la función propia de Vercel /api/poster-image. Las portadas de deportes cuentan
+// en el uso, el límite de MB, «Optimizar» y «Vaciar caché» de Ajustes.
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { createKV } from '../core/kv.js';
 import { getCacheMaxMb } from '../settings/global.js';
 import { getDevicePosterSize, getDevicePosterQuality, DEFAULT_POSTER_SIZE, DEFAULT_POSTER_QUALITY } from '../settings/device.js';
-import { resolveArtImage, peekArtImage, warmArtImages } from '../sports/sportsArtStore.js';
+import {
+  resolveArtImage, peekArtImage, warmArtImages,
+  artImageEntries, deleteArtImage, clearArtImages, pruneArtImages,
+} from '../sports/sportsArtStore.js';
 
 const posterKV = createKV('tgvideo_posters', 'posters');
 export const MAX_MEMORY_POSTERS = 60;
@@ -92,6 +97,8 @@ export async function optimizeImageTo800px(blob, maxEdge = getDevicePosterSize()
   cv.height = 0;
   return dataUrl;
 }
+
+if (typeof window !== 'undefined') window.addEventListener('tgvideo:art-image-saved', () => scheduleQuotaCheck());
 
 const isArtUrl = (u) => typeof u === 'string' && u.startsWith('tgart:');
 
@@ -277,7 +284,8 @@ export async function fetchPosterBlob(url) {
   } catch (_) {}
   let native = false;
   try { native = Capacitor.isNativePlatform?.() && Capacitor.getPlatform?.() === 'android'; } catch (_) {}
-  if (!native || !CapacitorHttp?.request) return null;
+  if (!native) return fetchViaOwnProxy(url);
+  if (!CapacitorHttp?.request) return null;
   try {
     const r = await CapacitorHttp.request({ method: 'GET', url, responseType: 'blob', connectTimeout: 15000, readTimeout: 20000 });
     if (!r || r.status >= 400 || typeof r.data !== 'string' || !r.data) return null;
@@ -289,6 +297,23 @@ export async function fetchPosterBlob(url) {
     return bytes.length ? new Blob([bytes], { type: /^image\//i.test(type) ? type : 'image/jpeg' }) : null;
   } catch (_) {
     return null;
+  }
+}
+
+/** Versión web: la imagen la descarga la función de Vercel /api/poster-image (sin CORS). */
+async function fetchViaOwnProxy(url) {
+  if (typeof window === 'undefined' || !/^https?:$/.test(window.location?.protocol || '')) return null;
+  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), 20000) : null;
+  try {
+    const res = await fetch(`/api/poster-image?url=${encodeURIComponent(url)}`, { credentials: 'omit', signal: ctl?.signal });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return blob?.size && /^image\//i.test(blob.type || '') ? blob : null;
+  } catch (_) {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -323,17 +348,20 @@ async function cachePosterInBackground(url) {
 
 async function enforceQuota(newBytes, maxBytes) {
   try {
-    const entries = await posterKV.entries();
-    let totalBytes = entries.reduce((acc, [, item]) => acc + (item?.size || 0), 0);
+    const posters = (await posterKV.entries()).map(([k, v]) => ({ k, size: v?.size || 0, at: v?.lastUsed || v?.createdAt || 0, art: false }));
+    const arts = (await artImageEntries().catch(() => [])).map(([k, v]) => ({ k, size: v.size, at: v.lastUsed, art: true }));
+    const entries = posters.concat(arts);
+    let totalBytes = entries.reduce((acc, e) => acc + e.size, 0);
     if (totalBytes + newBytes <= maxBytes) return;
 
-    entries.sort(([, a], [, b]) => (a?.lastUsed || a?.createdAt || 0) - (b?.lastUsed || b?.createdAt || 0));
+    entries.sort((a, b) => a.at - b.at);
 
-    for (const [key, item] of entries) {
+    for (const e of entries) {
       if (totalBytes + newBytes <= maxBytes) break;
-      await posterKV.del(key);
-      memoryCache.delete(key);
-      totalBytes -= (item?.size || 0);
+      if (e.art) await deleteArtImage(e.k);
+      else await posterKV.del(e.k);
+      memoryCache.delete(e.k);
+      totalBytes -= e.size;
     }
   } catch (err) {
     console.warn('[posterCache] Error al aplicar cuota LRU', err);
@@ -343,8 +371,10 @@ async function enforceQuota(newBytes, maxBytes) {
 export async function getPosterCacheStats() {
   try {
     const entries = await posterKV.entries();
-    const count = entries.length;
-    const bytes = entries.reduce((acc, [, item]) => acc + (item?.size || 0), 0);
+    const arts = await artImageEntries().catch(() => []);
+    const count = entries.length + arts.length;
+    const bytes = entries.reduce((acc, [, item]) => acc + (item?.size || 0), 0)
+      + arts.reduce((acc, [, v]) => acc + (v.size || 0), 0);
     const mb = (bytes / (1024 * 1024)).toFixed(1);
     const maxMb = getCacheMaxMb() || 100;
     return { count, bytes, mb, maxMb };
@@ -370,6 +400,11 @@ export async function optimizePosterCache(activeUrls = []) {
       }
     }
 
+    // Deportes: fuera las imágenes de portadas cambiadas o quitadas
+    const art = await pruneArtImages([...activeSet]).catch(() => ({ deleted: 0, freedBytes: 0 }));
+    deleted += art.deleted;
+    freedBytes += art.freedBytes;
+
     const maxBytes = (getCacheMaxMb() || 100) * 1024 * 1024;
     await enforceQuota(0, maxBytes);
     const freedMb = (freedBytes / (1024 * 1024)).toFixed(1);
@@ -383,6 +418,7 @@ export async function clearPosterCache() {
   try {
     memoryCache.clear();
     await posterKV.clear();
+    await clearArtImages(); // portadas de deportes: se vuelven a bajar de Telegram al verlas
     return true;
   } catch (err) {
     return false;
