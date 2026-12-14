@@ -8,6 +8,7 @@ import { normalizeMovieKey, seriesNameFromFile } from '../library/titles.js';
 import { getOverride, getOverrideByTmdbId } from '../metadata/overrides.js';
 import { EXT_CHANNEL_TITLES_CACHE, getEpisodeSeriesMove, filterSeriesFilesByMoves } from './externalTitlesCache.js';
 import { startUploadTask, updateUploadTask, isTaskCancelled } from './uploadTasks.js';
+import { locateVideoMessage } from '../core/telegram.js';
 import { notifyLibraryUpload, sentMessageIds } from '../library/uploadRefresh.js';
 import { groupEpisodeCopies, renderCopiesSection, bindCopiesSection, applyCopySelection } from './episodeCopies.js';
 import { esc, formatBytes, isGenericSeriesName, isGenericCategory, detectSeriesName, extractYear, knownKindOf, isSeriesTitle, formatSuggestedFileName } from './forwardHelpers.js';
@@ -30,6 +31,44 @@ function buildVideoAttributes(fileName) {
     }));
   }
   return attrs;
+}
+
+// Sin límites, si la conexión con Telegram se quedaba muerta el envío se paraba en «Conectando con canal
+// destino…» (15 %) para siempre. Ahora cada paso tiene un límite y, si Telegram no contesta, se rehace la
+// conexión y se reintenta una vez (como al reproducir); si tampoco, se muestra el error en la barra.
+const PEER_TIMEOUT_MS = 15000;
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+function resolvePeerSafe(client, tg, target, what = 'el canal') {
+  return withTimeout(resolvePeer(client, tg, target), PEER_TIMEOUT_MS, `Telegram no responde al buscar ${what}. Vuelve a intentarlo en unos segundos.`);
+}
+/** Mensaje original del archivo, con límite de tiempo y un reintento reconectando. Devuelve { peer, msg }. */
+async function findSourceMessage(client, tg, source, messageId) {
+  const raw = String(typeof source === 'object' ? (source?.tgChannelId || source?.channelId || source?.id || '') : (source || '')).split('_top_')[0].trim();
+  const num = raw.replace(/^ext-/, '').replace(/^-?100/, '').replace(/^-/, '');
+  // Lo normal: responde al momento. Solo si no contesta en 15 s se pasa a reconectar y reintentar.
+  try {
+    const peer = await resolvePeerSafe(client, tg, source, 'el canal de origen');
+    const res = await withTimeout(client.getMessages(peer, { ids: [messageId] }), PEER_TIMEOUT_MS, 'Timeout: mensaje');
+    return { peer, msg: res?.[0] || null };
+  } catch (err) {
+    if (!/Telegram no responde|^Timeout/.test(err?.message || '')) throw err;
+    console.warn('[forwardModal] Telegram no responde al buscar el archivo original; se reconecta y se reintenta.');
+  }
+  try {
+    return await locateVideoMessage(client, {
+      targetChannel: source,
+      realChannelId: num ? `-100${num}` : raw,
+      messageId,
+      peerOf: (ch) => resolvePeer(client, tg, ch),
+    });
+  } catch (err) {
+    if (/Telegram no responde/.test(err?.message || '')) throw new Error('Telegram no responde al buscar el archivo original. Vuelve a intentarlo en unos segundos.');
+    throw err;
+  }
 }
 
 async function resolvePeer(client, tg, target) {
@@ -866,7 +905,7 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
 
       const sentIds = []; // lo ya publicado, para que Novedades lo incorpore al terminar (aunque falle a medias)
       try {
-        const targetPeer = await resolvePeer(client, tg, targetChannel || targetChannelId);
+        const targetPeer = await resolvePeerSafe(client, tg, targetChannel || targetChannelId, 'el canal destino');
 
         for (let i = 0; i < count; i++) {
           if (isTaskCancelled(taskId)) throw new Error('Envío cancelado por el usuario.');
@@ -891,14 +930,18 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
             percent: pct,
           });
 
-          const fileSourcePeer = curFile.peer || (await resolvePeer(client, tg, curFile.channel || curFile.channelId || effectiveTitle?.channel || file.channel));
+          let fileSourcePeer = curFile.peer || null;
           let msg = curFile.msg;
           if (!msg) {
             const curMsgId = Number(curFile.messageId || curFile.id);
-            if (fileSourcePeer && curMsgId) {
-              const res = await client.getMessages(fileSourcePeer, { ids: [curMsgId] });
-              msg = res?.[0];
+            const curSource = curFile.channel || curFile.channelId || effectiveTitle?.channel || file.channel;
+            if (curMsgId) {
+              const found = await findSourceMessage(client, tg, curFile.peer || curSource, curMsgId);
+              fileSourcePeer = fileSourcePeer || found.peer;
+              msg = found.msg;
             }
+          } else if (!fileSourcePeer && deleteSourceAfter) {
+            fileSourcePeer = await resolvePeerSafe(client, tg, curFile.channel || curFile.channelId || effectiveTitle?.channel || file.channel, 'el canal de origen');
           }
           if (!msg || !msg.media) continue;
 
@@ -1044,13 +1087,17 @@ export async function showForwardModal(client, tg, file, getChannels, titleData 
         if (isTaskCancelled(taskId)) throw new Error('Envío cancelado por el usuario.');
         const curTargetFile = filesToSend[0] || file;
         const sourceCandidate = curTargetFile.channel || curTargetFile.channelId || effectiveTitle?.channel || effectiveTitle?.origen?.channelId || file.channel || file.channelId;
-        const sourcePeer = await resolvePeer(client, tg, sourceCandidate);
-        const targetPeer = await resolvePeer(client, tg, targetChannel || targetChannelId);
-
         const msgId = Number(curTargetFile.messageId || file.messageId);
         if (!msgId) throw new Error('ID de mensaje no válido para el archivo');
 
-        const [msg] = await client.getMessages(sourcePeer, { ids: [msgId] });
+        setProgressBar(bar, {
+          id: taskId,
+          title: `${isFastUpload ? '⚡ Subida rápida' : '🔄 Resubida completa'}: ${filename}`,
+          status: 'Buscando el archivo original…',
+          percent: 25,
+        });
+        const { peer: sourcePeer, msg } = await findSourceMessage(client, tg, sourceCandidate, msgId);
+        const targetPeer = await resolvePeerSafe(client, tg, targetChannel || targetChannelId, 'el canal destino');
         if (!msg || !msg.media) {
           throw new Error('No se pudo encontrar el mensaje original en Telegram.');
         }
