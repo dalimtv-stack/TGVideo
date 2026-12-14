@@ -278,6 +278,9 @@ export async function resolveJellyfinItem(rawUrl, apiKeyOverride = '', opts = {}
     },
   });
 
+  // Lo necesario para retomar la subida en otro equipo sin volver a pegar el enlace (uploadJobs.js)
+  file.resumeSource = { kind: 'jellyfin', baseUrl, itemId, apiKey };
+
   const info = {
     baseUrl,
     apiKey,
