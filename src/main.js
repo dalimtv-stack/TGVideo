@@ -20,7 +20,8 @@ import { createTelegramClient } from './core/telegram.js';
 import { createTelegramSync, getCachedProfiles } from './sync/telegramSync.js';
 import { loadLibrary, restoreLocalLibraryCache, keepKnownChannels } from './library/channels.js';
 import { buildTitles, scanFiles, mergeMoviesByTmdb, attachAutoCollections, needsTmdbEnrichment } from './library/titles.js';
-import { initLibraryIndex, syncIndexBefore, schedulePublish, markRemovedAll } from './sync/libraryIndex.js';
+import { initLibraryIndex, syncIndexBefore, schedulePublish, markRemovedAll, isPublishPending } from './sync/libraryIndex.js';
+import { detectLibraryDelta, noteFullDialogScan } from './library/startupDelta.js';
 import { initExternalIndex } from './sync/externalIndex.js';
 import { initUploadRefresh, channelsForTargets } from './library/uploadRefresh.js';
 import { applyRemoteProfileFields } from './sync/profileFields.js';
@@ -199,20 +200,22 @@ async function loadLocalLibraryCache() {
 
 // Lee los canales y solo vuelve a escanear los que han cambiado (o todos si force)
 // targets (Map canal → mensajes publicados): tras una subida/envío propio solo se leen esos mensajes nuevos.
-async function refreshLibrary(tg, { force = false, onProgress, targets = null } = {}) {
+// quickChannels (startupDelta.js): canales conocidos con su último mensaje al día, sin releer los diálogos.
+async function refreshLibrary(tg, { force = false, onProgress, targets = null, quickChannels = null } = {}) {
   const client = tg.getClient();
   // En una actualización completa se invalida el caché de los canales TGStorage,
   // pero se conserva la biblioteca previa para restaurar los canales externos.
   let previousObj = await kv.get(LIB_KEY).catch(() => null);
   const extIds = new Set(((await kv.get('external_sources_v1').catch(() => [])) || []).map(e => String(e.id)));
-  const quick = force ? null : await channelsForTargets({ client, peerOf: tg.peerOf, known: previousObj?.channels?.length ? previousObj.channels : CHANNELS_CACHE, cache: previousObj?.cache, extIds, targets });
+  const quick = force ? null : quickChannels || await channelsForTargets({ client, peerOf: tg.peerOf, known: previousObj?.channels?.length ? previousObj.channels : CHANNELS_CACHE, cache: previousObj?.cache, extIds, targets });
   const channels = quick || await loadLibrary(client);
   // Si Telegram falló al listar los canales, no perder los que ya se conocían (ni sus versiones).
   if (!quick) keepKnownChannels(channels, previousObj?.channels || CHANNELS_CACHE, extIds);
   CHANNELS_CACHE = channels;
   // Lo que otros equipos ya escanearon e identificaron (índice compartido por canal en Telegram)
-  if (!force && !quick) previousObj = await syncIndexBefore(previousObj, channels);
-  if (quick) perfLog(`[bgLibrary] Actualización rápida tras publicar: ${targets.size} canal(es), sin releer diálogos.`);
+  if (!force && (!quick || quickChannels)) previousObj = await syncIndexBefore(previousObj, channels);
+  if (!quick && !channels.incomplete) noteFullDialogScan(channels).catch(() => {});
+  if (quick && targets) perfLog(`[bgLibrary] Actualización rápida tras publicar: ${targets.size} canal(es), sin releer diálogos.`);
   const savedObj = force ? null : previousObj;
   const saved = savedObj?.cache || {};
   const savedMeta = previousObj?.metadataMap || {};
@@ -519,7 +522,8 @@ function updateCardPosterInDom(title, profile = null) {
   }
 }
 
-function startBackgroundLibraryCheck(tg, { force = false, targets = null } = {}) {
+// fullDialogs: releer todos los diálogos aunque la lectura completa sea reciente («Actualización rápida»).
+function startBackgroundLibraryCheck(tg, { force = false, targets = null, fullDialogs = false } = {}) {
   if (BG_LIBRARY_PROMISE) return BG_LIBRARY_PROMISE;
   BG_LIBRARY_DONE = false;
   BG_LIBRARY_STATUS = 'Comprobando nuevos vídeos…';
@@ -529,8 +533,21 @@ function startBackgroundLibraryCheck(tg, { force = false, targets = null } = {})
   BG_LIBRARY_PROMISE = (async () => {
     try {
       const onProgress = (d, n) => updateBackgroundProgress(`Leyendo canales… ${d} de ${n}`, d, n);
-      const refreshed = await refreshLibrary(tg, { force, onProgress, targets });
-      let titles = attachAutoCollections(mergeMoviesByTmdb(applyOverridesAndUnbundle(refreshed.titles || [])));
+      // Arranque por diferencias: con todo guardado, solo se lee lo que ha cambiado (startupDelta.js)
+      let delta = null;
+      if (!force && !targets && !fullDialogs && TITLES_CACHE?.length) {
+        const extIds = new Set(((await kv.get('external_sources_v1').catch(() => [])) || []).map(e => String(e.id)));
+        delta = await detectLibraryDelta({ client: tg.getClient(), channels: CHANNELS_CACHE, extIds });
+        perfLog(`[bgLibrary] Arranque por diferencias: ${delta.mode}${delta.reason ? ` (${delta.reason})` : ''}${delta.changed ? `, ${delta.changed} canal(es)` : ''}.`);
+      }
+      let titles;
+      if (delta?.mode === 'unchanged') {
+        titles = TITLES_CACHE; // ni se lee ni se reescribe la biblioteca: la Home sigue tal cual
+        if (isPublishPending()) schedulePublish();
+      } else {
+        const refreshed = await refreshLibrary(tg, { force, onProgress, targets, quickChannels: delta?.mode === 'quick' ? delta.channels : null });
+        titles = attachAutoCollections(mergeMoviesByTmdb(applyOverridesAndUnbundle(refreshed.titles || [])));
+      }
       TITLES_CACHE = titles;
       CHECKED = true;
       scanReady(); // quien espera en pantalla ya puede abrir la Home; lo demás sigue en segundo plano
@@ -734,7 +751,7 @@ async function loadAndSyncAll(tg, sync, profile, { force = false } = {}) {
   if (force && BG_LIBRARY_PROMISE && !BG_LIBRARY_DONE) { metadataController?.abort(); await BG_LIBRARY_PROMISE.catch(() => {}); }
   if (force || !BG_LIBRARY_PROMISE || BG_LIBRARY_DONE) {
     BG_LIBRARY_PROMISE = null;
-    startBackgroundLibraryCheck(tg, { force });
+    startBackgroundLibraryCheck(tg, { force, fullDialogs: true });
   }
   await BG_SCAN_PROMISE;
   WAITING_USER_SCREEN = false;
