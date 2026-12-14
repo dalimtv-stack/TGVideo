@@ -2,7 +2,8 @@
 // Deportes en la skin Android TV: fila de eventos en directo (tarjetas apaisadas con hora, equipos
 // y punto rojo; al pulsar se reproduce directamente), fila de URLs personalizadas (Fuentes URL,
 // sincronizadas entre dispositivos) y, debajo, una fila por deporte con sus competiciones
-// («Fútbol»: Mundial 2026, LaLiga…), ordenadas por los vídeos más recientes.
+// («Fútbol»: Mundial 2026, LaLiga…) en tarjetas verticales (portada 2:3), ordenadas por los
+// vídeos más recientes.
 // Reutiliza la agenda de "Eventos::Deportes::tgstorage" y el lanzador de eventos de sports/.
 import { getCachedEvents, fetchTodayEvents, loadEventLinks, loadPersistedEvents } from '../../sports/eventsSources.js';
 import { openCustomLink, linkHost, linkIcon } from '../../sports/customLinks.js';
@@ -70,7 +71,7 @@ export function renderTvSports(app, ctx, sportTitles = []) {
         ? groups.map(g => `
       <section class="tv-row" data-row-id="sport-${esc(g.slug)}">
         <h2 class="tv-row-title">${esc(g.sport)}</h2>
-        <div class="tv-row-track">${g.items.map(t => tvCardHtml(t, { rowId: `sport-${g.slug}`, wide: true })).join('')}</div>
+        <div class="tv-row-track">${g.items.map(t => tvCardHtml(t, { rowId: `sport-${g.slug}` })).join('')}</div>
       </section>`).join('')
         : `<section class="tv-row" data-row-id="sport-videos">
         <h2 class="tv-row-title">Vídeos</h2>
