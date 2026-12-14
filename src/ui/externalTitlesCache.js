@@ -245,6 +245,72 @@ export function applyEpisodeOverrides(files) {
  * Guarda localmente la corrección de temporada/episodio de un archivo.
  * Persiste en localStorage, IndexedDB (kv), library_v2, ext_files_* y en memoria.
  */
+/** Claves con las que se guarda la corrección de un episodio (mismas que saveEpisodeOverride). */
+function episodeOverrideKeys(title, file) {
+  const keys = new Set();
+  if (file?.key) keys.add(String(file.key).trim());
+  const chId = String(file?.channelId || file?.channel?.id || title?.channel?.id || title?.origen?.channelId || "").trim();
+  const msgId = String(file?.messageId || "").trim();
+  if (chId && msgId) {
+    keys.add(`${chId}:${msgId}`);
+    const rawCh = chId.replace(/^ext-/, "");
+    if (rawCh) {
+      keys.add(`${rawCh}:${msgId}`);
+      keys.add(`ext-${rawCh}:${msgId}`);
+    }
+  }
+  const titleId = String(title?.id || "").trim();
+  if (titleId && msgId) {
+    keys.add(`${titleId}:${msgId}`);
+    const rawT = titleId.replace(/^ext-/, "");
+    if (rawT) keys.add(`${rawT}:${msgId}`);
+  }
+  return keys;
+}
+
+/**
+ * Guarda de una vez las correcciones de muchos episodios de canales PROPIOS (al guardar la
+ * biblioteca). Solo escribe las que han cambiado y lo hace con UNA escritura en localStorage y UNA
+ * en IndexedDB. No toca library_v2 (quien llama ya guarda ahí sus episodeOverrides).
+ * Antes se llamaba a saveEpisodeOverride por cada episodio: cientos de lecturas/escrituras
+ * síncronas de localStorage y cientos de copias de library_v2 a la vez, que dejaban colgada la
+ * app en Fire TV mientras se actualizaba la biblioteca.
+ * @param {Array<{title, file, season, episode, name}>} entries
+ * @returns {Promise<number>} cuántas claves cambiaron
+ */
+export async function saveEpisodeOverridesBulk(entries = []) {
+  if (!Array.isArray(entries) || !entries.length) return 0;
+  getEpisodeOverride("__init__"); // carga el mapa desde localStorage si aún no se había leído
+  const changed = {};
+  let count = 0;
+  for (const { title, file, season, episode, name = null } of entries) {
+    const s = Number(season);
+    const ep = Number(episode);
+    const nm = name ? String(name).trim() : null;
+    for (const k of episodeOverrideKeys(title, file)) {
+      const prev = episodeOverridesMap.get(k);
+      if (prev && Number(prev.season) === s && Number(prev.episode) === ep && (prev.name || null) === nm) continue;
+      const data = { season: s, episode: ep, name: nm, updated_at: Date.now() };
+      episodeOverridesMap.set(k, data);
+      changed[k] = data;
+      count++;
+    }
+  }
+  if (!count) return 0;
+  try {
+    const raw = localStorage.getItem(EPISODE_OVERRIDES_KEY);
+    const stored = raw ? JSON.parse(raw) : {};
+    Object.assign(stored, changed);
+    localStorage.setItem(EPISODE_OVERRIDES_KEY, JSON.stringify(stored));
+  } catch (_) {}
+  try {
+    const kvStored = (await kv.get(EPISODE_OVERRIDES_KEY).catch(() => ({}))) || {};
+    Object.assign(kvStored, changed);
+    await kv.set(EPISODE_OVERRIDES_KEY, kvStored).catch(() => {});
+  } catch (_) {}
+  return count;
+}
+
 export async function saveEpisodeOverride({ title, file, season, episode, name = null }) {
   const s = Number(season);
   const ep = Number(episode);
