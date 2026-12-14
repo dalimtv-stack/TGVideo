@@ -1,3 +1,4 @@
+// src/main.js
 import { watchProgressiveLoad } from './ui/progressiveLoad.js';
 import { checkForUpdate } from './core/updateCheck.js';
 import { initContextMenu } from './ui/contextMenu.js';
@@ -633,8 +634,10 @@ function startBackgroundLibraryCheck(tg, { force = false, targets = null, fullDi
       if (curProfile) {
         const bgSync = typeof window !== 'undefined' ? window.sync : null;
         if (bgSync) syncProfileOnly(bgSync, curProfile);
+        // Mismo filtro de edad que el resto de ramas (antes la Home recibía también títulos no permitidos)
+        const smoothTitles = titles.filter(t => isTitleAllowedByProfileAge(t, curProfile));
         const smoothOk = smoothUpdateHomeRows({
-          titles,
+          titles: smoothTitles,
           progress: loadProgress(curProfile.id),
           newsPrefs: getNewsPrefs(curProfile),
           libraryViews,
@@ -645,8 +648,9 @@ function startBackgroundLibraryCheck(tg, { force = false, targets = null, fullDi
           cardHtml,
         });
         if (smoothOk) {
-          HOME_RENDERED_SNAPSHOT = titles.map(t => ({ id: t.id, poster: t.metadata?.poster || null, metaId: t.metadata?.id || null, name: t.metadata?.name || t.nombre, filesCount: t.archivos?.length || 0, date: t.ultimoMensajeFecha || 0 }));
-          HOME_PROCESSED = { ref: titles, profileId: curProfile.id };
+          HOME_RENDERED_SNAPSHOT = smoothTitles.map(t => ({ id: t.id, poster: t.metadata?.poster || null, metaId: t.metadata?.id || null, name: t.metadata?.name || t.nombre, filesCount: t.archivos?.length || 0, date: t.ultimoMensajeFecha || 0 }));
+          TITLES_CACHE = smoothTitles;
+          HOME_PROCESSED = { ref: smoothTitles, profileId: curProfile.id };
           perfLog('[bgLibrary] Novedades incorporadas suavemente con animación en la Home.');
         } else {
           // Los títulos ya vienen procesados: solo falta el filtro de edad (como en la rama de otra vista).
