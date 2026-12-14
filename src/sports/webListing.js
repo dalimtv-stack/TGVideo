@@ -9,6 +9,7 @@
 import { isListingReaderAvailable, scrapePageLinks, cancelPageLinks } from './streamSniffer.js';
 import { fetchPageHtml } from './webExtractor.js';
 import { classifyLink, cleanEventText } from './eventsParser.js';
+import { normalizeEventTitle } from './teamNames.js';
 
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const SCRAPE_TIMEOUT_MS = 14000;
@@ -102,9 +103,11 @@ export function matchesFromAnchors(anchors, pageUrl) {
     const shortText = fromText.length <= 60 && !/\d+\.\d+/.test(fromText) ? fromText.replace(/\s+(VS|v)\s+/, ' vs ') : '';
     const rawTitle = (/ vs /i.test(` ${fromSlug} `) ? fromSlug : '') || (/ vs /.test(` ${shortText} `) ? shortText : '') || fromSlug || shortText || u.pathname;
     // Sin notas tipo "(iOS compatible)" en el nombre del partido
-    const title = cleanEventText(rawTitle) || rawTitle;
+    const cleanTitle = cleanEventText(rawTitle) || rawTitle;
     const competition = String(a.group || '').replace(/\s+/g, ' ').replace(/(\s+(1\s*X\s*2|1X2))+\s*$/i, '').replace(/^[:\s]+/, '').replace(/:\s*/, ': ').trim().slice(0, 90) || slugCompetition(u.pathname);
     const sport = sportOf(u.pathname);
+    // Nombres de equipos corregidos como en la agenda ("Royal Espanyol" → "Espanyol", "Calor de Miami" → "Miami Heat")
+    const title = normalizeEventTitle(cleanTitle, { competition, sport }) || cleanTitle;
     out.push({ url: u.href, title, time, competition, live: Boolean(a.live), icon: SPORT_ICON[sport] || '🏟️' });
   }
   // En directo primero, manteniendo el orden de la web
@@ -179,8 +182,8 @@ export async function readListing(url) {
   return { matches, reason };
 }
 
-/** Aviso breve en pantalla (abajo) */
-function showNotice(text) {
+/** Aviso breve en pantalla (abajo). También lo usa la lista de ZicoTV (zicoListing.js). */
+export function showNotice(text) {
   let el = document.getElementById('sports-listing-notice');
   if (!el) {
     el = document.createElement('div');
@@ -213,7 +216,7 @@ function overlayShell(title, subtitle, bodyHtml, actionsHtml) {
 }
 
 /** Pantalla de espera "Buscando partidos…" con Cancelar (también con Atrás). Devuelve { close, cancelled }. */
-function showLoading(title, host) {
+export function showLoading(title, host) {
   const prevFocus = document.activeElement;
   const state = { cancelled: false };
   const ov = overlayShell(title, `Buscando partidos en ${host}…`,

@@ -30,6 +30,7 @@ export const GUIDE_TYPE_LABELS = {
   wheresthematch: "Where's the Match",
   telegraph: 'Telegra.ph (La Flotilla)',
   espn: 'ESPN (internacional)',
+  zico: 'ZicoTV (API con enlaces)',
   auto: 'Genérica (schema.org)',
 };
 
@@ -41,6 +42,8 @@ export function detectGuideType(url) {
   if (host.endsWith('marca.com')) return 'marca';
   if (host.includes('wheresthematch')) return 'wheresthematch';
   if (host.endsWith('telegra.ph')) return 'telegraph';
+  // ZicoTV: su web se monta con JavaScript; se lee su API pública (zicoApi.js)
+  if (/(^|\.)zicotv(hd)?\.[a-z]{2,}$/.test(host)) return 'zico';
   if (host === 'site.api.espn.com' || host === 'site.web.api.espn.com') return 'espn';
   return 'auto';
 }

@@ -176,7 +176,32 @@ function unionSources(a, b) {
  * Gana la lista más reciente entre la local y la guardada en la configuración global (Telegram).
  * Las listas antiguas solo locales (sin fecha) se fusionan con la remota y se suben una vez.
  */
+// ZicoTV (API con partidos y enlaces) se añade una vez a las Fuentes Guía TV ya configuradas.
+// Si después se quita a mano, no se vuelve a añadir en este dispositivo.
+const ZICO_GUIDE_ADDED_KEY = 'sports_events_guides_zico_added_v1';
+
+async function ensureZicoGuideOnce(sources) {
+  if (await kv.get(ZICO_GUIDE_ADDED_KEY).catch(() => null)) return sources;
+  await kv.set(ZICO_GUIDE_ADDED_KEY, Date.now()).catch(() => {});
+  const raw = await kv.get(EVENTS_GUIDES_KEY).catch(() => null);
+  if (!Array.isArray(raw)) return sources; // sin configurar: las predeterminadas ya la incluyen
+  const guides = normalizeGuides(raw);
+  if (guides.some(g => /zicotv/i.test(g.url))) return sources;
+  const zico = DEFAULT_GUIDES.find(g => g.id === 'gd_zicotv');
+  if (!zico) return sources;
+  try {
+    return await saveEventSources(sources, undefined, [...guides, zico]);
+  } catch (e) {
+    console.warn('[eventos] No se pudo añadir ZicoTV a las Fuentes Guía TV', e);
+    return sources;
+  }
+}
+
 export async function loadEventSources() {
+  return ensureZicoGuideOnce(await loadEventSourcesSynced());
+}
+
+async function loadEventSourcesSynced() {
   const local = normalizeSources(await kv.get(EVENTS_SOURCES_KEY).catch(() => null));
   const links = await localLinks();
   const localAt = Number(await kv.get(EVENTS_SOURCES_AT_KEY).catch(() => 0)) || 0;
@@ -643,6 +668,7 @@ function guideEventsWithLinks(guideEvents, usedGuides, events) {
       links,
       sourceKey: `guide_${normGuideTitle(g.guideSource || 'guia')}`,
       sourceTitle: g.guideSource || 'Guía',
+      ...(g.linkNames ? { linkNames: g.linkNames } : {}),
       fromGuide: true,
     });
   }

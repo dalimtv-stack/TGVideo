@@ -11,6 +11,7 @@ import { CapacitorHttp } from '@capacitor/core';
 import { fetchPageHtml } from './webExtractor.js';
 import { fetchDailyTelegraphAgenda, matchEventTeams } from './telegraphAgenda.js';
 import { detectGuideType, parseGuideHtml, parseEspnScoreboard } from './guideParsers.js';
+import { readZicoGuideItems } from './zicoApi.js';
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 10000;
@@ -20,6 +21,7 @@ export const DEFAULT_GUIDES = [
   { id: 'gd_futbolenlatv', title: 'Fútbol en la TV · todos los deportes', url: 'https://www.futbolenlatv.es/deporte', enabled: true, offset: 0 },
   { id: 'gd_marca', title: 'Marca · Guía TV', url: 'https://www.marca.com/programacion-tv.html', enabled: true, offset: 0 },
   { id: 'gd_telegraph', title: 'Agenda La Flotilla (Telegra.ph)', url: 'https://telegra.ph/Agenda-deportiva-la-flotilla', enabled: true, offset: 0 },
+  { id: 'gd_zicotv', title: 'ZicoTV · partidos con enlaces (API)', url: 'https://zicotvhd.xyz/calendar', enabled: true, offset: 0 },
   { id: 'gd_espn', title: 'ESPN · ligas internacionales', url: 'https://site.api.espn.com/apis/site/v2/sports', enabled: true, offset: 0 },
   { id: 'gd_wheresthematch', title: "Where's the Match (Reino Unido)", url: 'https://www.wheresthematch.com/', enabled: false, offset: 0 },
 ];
@@ -165,7 +167,8 @@ function toLocalEvent(item, guide, bounds) {
     prevDay,
     competition: item.competition || '',
     sport: item.sport || '',
-    links: [],
+    links: Array.isArray(item.links) ? item.links : [],
+    ...(item.linkNames ? { linkNames: item.linkNames } : {}),
     guideSource: guide.title,
   };
 }
@@ -241,6 +244,8 @@ async function readEspnItems(guide, range) {
 async function readGuideItems(guide, range) {
   const type = detectGuideType(guide.url);
   if (type === 'espn') return { type, items: await readEspnItems(guide, range) };
+  // ZicoTV: API JSON con hora exacta (con su zona) y enlaces listos para reproducir
+  if (type === 'zico') return { type, items: await readZicoGuideItems(guide.url) };
   if (type === 'telegraph') {
     const date = range?.startSec ? new Date(range.startSec * 1000) : new Date();
     // Base de la dirección configurada (sin la fecha): https://telegra.ph/Agenda-deportiva-la-flotilla[-12-03]
@@ -304,6 +309,7 @@ export async function fetchGuideEvents(guides, range) {
       const prev = events.find(p => Boolean(p.prevDay) === Boolean(ev.prevDay) && sameGuideEvent(p, ev));
       if (!prev) { events.push(ev); continue; }
       if (ev.links?.length) prev.links = [...new Set([...(prev.links || []), ...ev.links])];
+      if (ev.linkNames) prev.linkNames = { ...ev.linkNames, ...(prev.linkNames || {}) };
       if (!prev.competition && ev.competition) prev.competition = ev.competition;
       if (!prev.sport && ev.sport) prev.sport = ev.sport;
     }

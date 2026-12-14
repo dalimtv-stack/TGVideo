@@ -399,7 +399,12 @@ function renderList(main, data, ctx) {
 
 export function openEvent(ev, ctx, opts = {}) {
   // Directos (m3u8/mp4) → AceStream → webs (sin enlaces de Telegram: no son señales)
-  const links = sortEventLinks(ev.links);
+  // Nombre de cada servidor cuando la fuente lo trae (API de ZicoTV: "ZicoTV · DAZN LaLiga · HD"…)
+  const names = ev.linkNames && typeof ev.linkNames === 'object' ? ev.linkNames : null;
+  const links = sortEventLinks(ev.links).map(l => {
+    const name = names && (names[l.rawUrl] || names[l.url]);
+    return name ? { ...l, label: name } : l;
+  });
   if (!links.length) {
     showNotice('Este evento no tiene enlaces para ver');
     return;

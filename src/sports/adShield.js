@@ -347,6 +347,22 @@ const VIEWER_SCRIPT = String.raw`
     } catch(e){}
     return false;
   }
+  // Botones / enlaces cortos dentro de "container" pero fuera del reproductor (servidores sin clase reconocible:
+  // "HD 1", "Opción 2"…). No cuentan los controles del propio reproductor (vjs, jw, plyr, clappr, controls).
+  var CTRL_SEL = '[class*="control" i],[class*="vjs" i],[class*="jw-" i],[class*="plyr" i],[class*="clappr" i],[class*="player" i],[id*="player" i]';
+  function controlsOutside(container, inner){
+    var n = 0;
+    try {
+      container.querySelectorAll('a[href], button, [role="button"], [onclick], li').forEach(function(c){
+        if (n >= 2 || inner.contains(c) || c.contains(inner)) return;
+        var cc = c.closest(CTRL_SEL);
+        if (cc && cc !== container && container.contains(cc) && !cc.contains(inner)) return;
+        var t = (c.textContent || '').replace(/\s+/g, ' ').trim();
+        if (t && t.length <= 40) n++;
+      });
+    } catch(e){}
+    return n >= 2;
+  }
   function findPlayer(){
     var best = null, bestA = 0;
     document.querySelectorAll('video, iframe, object, embed').forEach(function(el){
@@ -366,6 +382,9 @@ const VIEWER_SCRIPT = String.raw`
       // Si el contenedor de arriba incluye la lista de servidores, no se sube: antes quedaba dentro del
       // reproductor a pantalla completa, por debajo del vídeo, y no se veía (sobre todo en Android TV).
       if (hasServersOutside(p, el)) break;
+      // Igual con botones de servidores sin clase reconocible: antes quedaban dentro del reproductor
+      // maximizado, tapados por el vídeo, y no se podía cambiar de servidor.
+      if (controlsOutside(p, el)) break;
       el = p;
     }
     return el;
@@ -384,18 +403,56 @@ const VIEWER_SCRIPT = String.raw`
     + '[data-tgv-servers]{position:fixed!important;left:0!important;right:0!important;bottom:0!important;top:auto!important;width:100vw!important;max-width:none!important;height:auto!important;max-height:34vh!important;overflow:auto!important;margin:0!important;padding:6px 10px max(8px,3vh) 10px!important;box-sizing:border-box!important;z-index:2147483647!important;transform:none!important;background:#0b0b0f!important;color:#fff!important;border:0!important;border-top:1px solid #2a2a33!important}'
     + '[data-tgv-servers],[data-tgv-servers] *{visibility:visible!important}'
     + '[data-tgv-servers] [class*="list" i]{display:flex!important;flex-wrap:wrap!important;gap:8px!important;align-items:center!important}'
+    // Maximizado (botón ⛶): solo el reproductor, sin servidores ni web debajo
+    + 'html[data-tgv-max] [data-tgv-player]{bottom:0!important;height:100vh!important}'
+    + 'html[data-tgv-max] [data-tgv-servers]{display:none!important}'
+    + '#tgv-max-btn{position:fixed!important;top:10px!important;right:10px!important;z-index:2147483647!important;visibility:visible!important;display:block!important;margin:0!important;padding:8px 14px!important;border:1px solid rgba(255,255,255,.35)!important;border-radius:999px!important;background:rgba(0,0,0,.62)!important;color:#fff!important;font:600 15px/1.2 system-ui,sans-serif!important;cursor:pointer!important;opacity:.85!important}'
+    + '#tgv-max-btn:focus,#tgv-max-btn:hover{opacity:1!important;background:rgba(56,189,248,.85)!important;outline:none!important}'
     + '[data-tgv-servers] a[download],[data-tgv-servers] a[href*=".apk"],[data-tgv-servers] a[href*="t.me/"],[data-tgv-servers] a[href*="telegram."],[data-tgv-servers] [class*="apk"],[data-tgv-servers] [class*="tips"]{display:none!important}';
   var focused = null;
   var servers = null;
+  // Vista previa (al cargar): reproductor arriba y, debajo, los servidores o el resto de la web.
+  // El botón ⛶ Maximizar deja solo el reproductor; "☰ Servidores" vuelve a la vista previa.
+  var maxed = false, wantPeek = false, origTop = 0, peekScrolled = false;
+  function maxBtn(){ return document.getElementById('tgv-max-btn'); }
+  function updateMaxBtn(){
+    if (window !== window.top) return;
+    var btn = maxBtn();
+    var reveal = !!focused && (!!servers || wantPeek);
+    if (!reveal) { if (btn) btn.remove(); return; }
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = 'tgv-max-btn';
+      btn.type = 'button';
+      btn.setAttribute('data-tgv-keep', '');
+      btn.addEventListener('click', function(ev){ ev.preventDefault(); ev.stopPropagation(); setMaxed(!maxed); }, true);
+      document.documentElement.appendChild(btn);
+    }
+    btn.textContent = maxed ? '☰ Servidores' : '⛶ Maximizar';
+  }
+  function setMaxed(on){
+    maxed = !!on;
+    try {
+      if (maxed) document.documentElement.setAttribute('data-tgv-max', '');
+      else document.documentElement.removeAttribute('data-tgv-max');
+    } catch(e){}
+    applyPeek();
+    updateMaxBtn();
+  }
   function releaseFocus(){
     try {
       document.querySelectorAll('[data-tgv-keep],[data-tgv-player],[data-tgv-servers]').forEach(function(n){ n.removeAttribute('data-tgv-keep'); n.removeAttribute('data-tgv-player'); n.removeAttribute('data-tgv-servers'); });
       var st = document.getElementById('tgv-focus-style'); if (st) st.remove();
       document.documentElement.style.removeProperty('--tgv-srv-h');
       document.documentElement.removeAttribute('data-tgv-peek');
+      document.documentElement.removeAttribute('data-tgv-max');
+      var b = maxBtn(); if (b) b.remove();
     } catch(e){}
     focused = null;
     servers = null;
+    maxed = false;
+    wantPeek = false;
+    peekScrolled = false;
     srvTries = 0;
     srvLastTry = 0;
   }
@@ -467,9 +524,18 @@ const VIEWER_SCRIPT = String.raw`
     return n > 2;
   }
   function setPeek(on){
+    wantPeek = !!on;
+    applyPeek();
+    updateMaxBtn();
+  }
+  function applyPeek(){
+    var on = wantPeek && !maxed;
     try {
       if (on) document.documentElement.setAttribute('data-tgv-peek', '');
       else document.documentElement.removeAttribute('data-tgv-peek');
+      // Debajo del reproductor se ve primero lo que en la web estaba justo debajo de él (los servidores
+      // suelen estar ahí), no la cabecera de la página.
+      if (on && !peekScrolled) { peekScrolled = true; window.scrollTo(0, Math.max(0, origTop)); }
     } catch(e){}
   }
   function applyServers(){
@@ -484,13 +550,14 @@ const VIEWER_SCRIPT = String.raw`
     if (!el) {
       document.documentElement.style.removeProperty('--tgv-srv-h');
       // Tras unos intentos sin encontrarla, si la página tiene más cosas que el reproductor se deja ver debajo
-      if (window === window.top && srvTries >= 2 && hasPageAround(focused)) setPeek(true);
+      if (window === window.top && srvTries >= 1 && hasPageAround(focused)) setPeek(true);
+      else updateMaxBtn();
       return;
     }
-    setPeek(false);
     el.setAttribute('data-tgv-servers', '');
     for (var p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) p.setAttribute('data-tgv-keep', '');
     servers = el;
+    setPeek(false);
     measureServers();
   }
   function measureServers(){
@@ -529,6 +596,7 @@ const VIEWER_SCRIPT = String.raw`
     focusLastTry = now;
     var el = findPlayer();
     if (!el || !isPlayerPage(el)) return;
+    try { origTop = el.getBoundingClientRect().top + (window.scrollY || window.pageYOffset || 0); } catch(e){ origTop = 0; }
     el.setAttribute('data-tgv-player', '');
     for (var p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) p.setAttribute('data-tgv-keep', '');
     if (!document.getElementById('tgv-focus-style')) { var st = document.createElement('style'); st.id = 'tgv-focus-style'; st.textContent = STYLE; (document.head || document.documentElement).appendChild(st); }

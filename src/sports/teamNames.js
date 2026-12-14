@@ -138,10 +138,64 @@ const SPANISH_TEAMS = {
   'burgos cf': 'Burgos',
   'rcd mallorca': 'Mallorca',
   'rcd espanyol': 'Espanyol',
+  'espanyol barcelona': 'Espanyol',
+  'rcd espanyol barcelona': 'Espanyol',
+  'rcd espanyol de barcelona': 'Espanyol',
+  'real club deportivo espanyol': 'Espanyol',
+  'rcd mallorca palma': 'Mallorca',
+  'real betis balompie': 'Real Betis',
+  'betis': 'Real Betis',
+  'athletic de bilbao': 'Athletic Club',
+  'celta de vigo': 'Celta de Vigo',
+  'rayo vallecano de madrid': 'Rayo Vallecano',
   'unicaja malaga': 'Unicaja Málaga',
 };
 
 // ---------------------------------------------------------------------------
+// Traducción automática de "Real" / "RCD" al inglés: "Royal Espanyol", "Royal Madrid", "Royal Society"…
+// Clave = lo que queda tras quitar "Royal" (o "Royal Club Deportivo", "Royal Sports Club"…).
+// ---------------------------------------------------------------------------
+const ROYAL_TEAMS = {
+  'espanyol': 'Espanyol',
+  'espanyol barcelona': 'Espanyol',
+  'espanyol de barcelona': 'Espanyol',
+  'madrid': 'Real Madrid',
+  'betis': 'Real Betis',
+  'betis balompie': 'Real Betis',
+  'sociedad': 'Real Sociedad',
+  'society': 'Real Sociedad',
+  'valladolid': 'Real Valladolid',
+  'oviedo': 'Real Oviedo',
+  'zaragoza': 'Real Zaragoza',
+  'mallorca': 'Mallorca',
+  'murcia': 'Real Murcia',
+  'sporting': 'Sporting de Gijón',
+  'sporting gijon': 'Sporting de Gijón',
+  'racing': 'Racing de Santander',
+  'racing santander': 'Racing de Santander',
+  'santander racing': 'Racing de Santander',
+  'union': 'Real Unión',
+  'jaen': 'Real Jaén',
+  'aviles': 'Real Avilés',
+  'celta': 'Celta de Vigo',
+  'celta vigo': 'Celta de Vigo',
+  'deportivo': 'Deportivo de La Coruña',
+  'deportivo la coruna': 'Deportivo de La Coruña',
+};
+// "Royal", "Royal Club", "Royal Club Deportivo", "Royal Sports Club", "Royal Football Club"… delante del nombre
+const ROYAL_PREFIX_RE = /^(?:the\s+)?royal\s+(?:(?:club|sports?|sporting\s+club|football|soccer|deportivo|deportive|deportiva)\s+)*(?:club\s+)?/;
+
+function royalTeam(key) {
+  if (!/^(?:the\s+)?royal\s/.test(key)) return '';
+  const rest = key.replace(ROYAL_PREFIX_RE, '').trim();
+  return ROYAL_TEAMS[rest] || SPANISH_TEAMS[rest] || '';
+}
+
+/** Equipo español escrito en inglés o traducido ("Royal Espanyol") → nombre en castellano, o '' si no se conoce. */
+function spanishTeam(name) {
+  const key = norm(name);
+  return SPANISH_TEAMS[key] || royalTeam(key) || '';
+}
 
 function norm(s) {
   return String(s || '')
@@ -286,8 +340,7 @@ export function normalizeEventTitle(title, ctx = {}) {
   const fix = (name, cands) => {
     const us = pickUs(cands, league) || (cands.length ? null : pickUs(cityCandidates(name, strictLeague), strictLeague));
     if (us) return us.name;
-    const es = SPANISH_TEAMS[norm(name)];
-    return es || name;
+    return spanishTeam(name) || name;
   };
 
   const outA = fix(nameA, candA);

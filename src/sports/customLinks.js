@@ -2,6 +2,8 @@
 // URLs personalizadas de Eventos (Deportes): utilidades compartidas por todas las skins.
 // Se guardan junto a las fuentes de Telegram (eventsSources.js) y se sincronizan entre dispositivos.
 // Al pulsar una tarjeta:
+//  - Si la URL es de ZicoTV, se piden los partidos a su API pública (zicoListing.js) y cada partido se
+//    abre con todos sus servidores, con su nombre.
 //  - Si la URL es una lista JSON o M3U (canales/eventos), se descarga y se muestra como lista propia
 //    (playlistImport.js); cada entrada se abre con sus señales y cabeceras.
 //  - Si la URL es una portada con varios partidos (p. ej. una web de directos), se leen los partidos
@@ -12,6 +14,8 @@ import { openEvent } from './eventsView.js';
 import { tryOpenListing } from './webListing.js';
 import { tryOpenPlaylist, playlistIcon } from './playlistImport.js';
 import { addListingToAgenda } from './listingAgenda.js';
+import { isZicoUrl } from './zicoApi.js';
+import { tryOpenZicoListing } from './zicoListing.js';
 
 export function linkHost(url) {
   try { return new URL(url).hostname.replace(/^www\./, '') || url; } catch (_) { return String(url || ''); }
@@ -48,6 +52,7 @@ export async function openCustomLink(link, ctx = {}) {
     reopening = true;
     try {
       if (view.kind === 'playlist') await tryOpenPlaylist({ url: view.url || link.url, title: link.title || host, host, onPick: openPicked, view });
+      else if (view.kind === 'zico') await tryOpenZicoListing({ url: link.url, title: link.title || host, host, onPick: openZicoMatch, onOpenWeb: () => openAsSingleEvent(link, ctx), onAddToAgenda: addToAgenda, view });
       else if (view.kind === 'listing') await tryOpenListing({ url: link.url, title: link.title || host, host, onPick: openMatch, onOpenWeb: () => openAsSingleEvent(link, ctx), onAddToAgenda: addToAgenda, view });
     } catch (err) {
       console.warn('[customLinks] No se pudo reabrir la lista:', err?.message || err);
@@ -71,6 +76,15 @@ export async function openCustomLink(link, ctx = {}) {
     links: [m.url],
     isManual: true,
   }, listCtx);
+  // Partido de ZicoTV: todos sus servidores, con el nombre que trae la API
+  const openZicoMatch = (m, { links, linkNames } = {}) => openEvent({
+    title: m.title,
+    time: m.time || '',
+    competition: m.competition || host,
+    links: links?.length ? links : [m.url],
+    linkNames,
+    isManual: true,
+  }, listCtx);
   // "➕ Añadir a la agenda" en el listado de partidos (solo con Telegram conectado: se guarda en el canal central)
   const addToAgenda = ctx.tg
     ? (matches, opts = {}) => addListingToAgenda(ctx.tg, { matches, title: link.title || host, host, ...opts })
@@ -84,6 +98,14 @@ export async function openCustomLink(link, ctx = {}) {
     isManual: true,
   }, listCtx);
   try {
+    // 0. ZicoTV: su API (la web no se puede leer como listado)
+    if (isZicoUrl(link.url)) {
+      view.kind = 'zico';
+      if (await tryOpenZicoListing({ url: link.url, title: link.title || host, host, onPick: openZicoMatch, onOpenWeb: () => openAsSingleEvent(link, ctx), onAddToAgenda: addToAgenda, view })) return;
+      view.kind = '';
+      openAsSingleEvent(link, ctx);
+      return;
+    }
     // 1. Lista JSON / M3U
     view.kind = 'playlist';
     if (await tryOpenPlaylist({ url: link.url, title: link.title || host, host, onPick: openPicked, view })) return;
