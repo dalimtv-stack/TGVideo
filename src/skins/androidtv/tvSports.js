@@ -1,7 +1,8 @@
 // src/skins/androidtv/tvSports.js
 // Deportes en la skin Android TV: fila de eventos en directo (tarjetas apaisadas con hora, equipos
 // y punto rojo; al pulsar se reproduce directamente), fila de URLs personalizadas (Fuentes URL,
-// sincronizadas entre dispositivos) y, debajo, fila de vídeos nuevos de deportes.
+// sincronizadas entre dispositivos) y, debajo, una fila por deporte con sus competiciones
+// («Fútbol»: Mundial 2026, LaLiga…), ordenadas por los vídeos más recientes.
 // Reutiliza la agenda de "Eventos::Deportes::tgstorage" y el lanzador de eventos de sports/.
 import { getCachedEvents, fetchTodayEvents, loadEventLinks, loadPersistedEvents } from '../../sports/eventsSources.js';
 import { openCustomLink, linkHost, linkIcon } from '../../sports/customLinks.js';
@@ -10,6 +11,7 @@ import { openEvent, showEventsView } from '../../sports/eventsView.js';
 import { markSectionSeen, uploadMs } from './tvSkinPrefs.js';
 import { esc, wavesHtml, tvCardHtml, hydrateCards, bindCards } from './tvShared.js';
 import { attachTvNav, focusTv } from './tvNav.js';
+import { groupSportsTitles } from '../../sports/sportsGroups.js';
 
 function liveFrom(data) {
   const now = new Date();
@@ -46,6 +48,7 @@ function linkCardsHtml(links) {
 export function renderTvSports(app, ctx, sportTitles = []) {
   const { profile, tg, sync, showHome } = ctx;
   const videos = [...sportTitles].sort((a, b) => uploadMs(b) - uploadMs(a));
+  const groups = groupSportsTitles(videos);
   let live = liveFrom(getCachedEvents());
 
   app.innerHTML = `
@@ -63,12 +66,16 @@ export function renderTvSports(app, ctx, sportTitles = []) {
         <h2 class="tv-row-title">Mis enlaces</h2>
         <div class="tv-row-track tv-links-track"></div>
       </section>
-      <section class="tv-row" data-row-id="sport-videos">
-        <h2 class="tv-row-title">Vídeos nuevos</h2>
-        ${videos.length
-          ? `<div class="tv-row-track">${videos.map(t => tvCardHtml(t, { rowId: 'sport-videos', wide: true })).join('')}</div>`
-          : '<div class="tv-event-empty">Aún no tienes vídeos de deportes en tus canales.</div>'}
-      </section>
+      ${groups.length
+        ? groups.map(g => `
+      <section class="tv-row" data-row-id="sport-${esc(g.slug)}">
+        <h2 class="tv-row-title">${esc(g.sport)}</h2>
+        <div class="tv-row-track">${g.items.map(t => tvCardHtml(t, { rowId: `sport-${g.slug}`, wide: true })).join('')}</div>
+      </section>`).join('')
+        : `<section class="tv-row" data-row-id="sport-videos">
+        <h2 class="tv-row-title">Vídeos</h2>
+        <div class="tv-event-empty">Aún no tienes vídeos de deportes en tus canales.</div>
+      </section>`}
     </div>`;
 
   const root = app.querySelector('.tv-skin');
