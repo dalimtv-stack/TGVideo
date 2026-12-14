@@ -35,7 +35,7 @@ import { loadProgress, loadFavorites, saveFavorites, mergeFavorites, writeFullPr
 import { playFile } from './player/player.js';
 import { createKV } from './core/kv.js';
 import { enrichTitles, enrichTitle, fetchSeasonEpisodes } from './metadata/tmdb.js';
-import { loadPoster, prewarmPosterCache, memoryCache } from './metadata/posterCache.js';
+import { loadPoster, prewarmPosterCache, memoryCache, cachedPosterSrc } from './metadata/posterCache.js';
 import { prettyEpisodeName } from './library/parse.js';
 import { showMetadataModal } from './ui/metadataModal.js';
 import { pickAvatar } from './ui/avatarCarousel.js';
@@ -146,7 +146,7 @@ function cardHtml(t, progress) {
   const displayName = t.metadata?.name || t.metadata?.title || t.nombre;
   const metaBadge = t.tipo === 'serie' ? `${t.archivos.length} ep.` : t.isSaga ? `${t.archivos.length} películas` : t.tipo === 'deporte' ? 'Deporte' : t.tipo === 'musica' ? 'Música' : t.archivos.length > 1 ? `${t.archivos.length} vers.` : 'Película';
   const posterUrl = t.metadata?.poster;
-  const localPoster = posterUrl ? (memoryCache.get(posterUrl) || posterUrl) : '';
+  const localPoster = posterUrl ? (cachedPosterSrc(posterUrl) || posterUrl) : '';
   return `
     <div class="lib-card" tabindex="0" data-focusable data-title="${esc(t.id)}">
       <div class="lib-card-poster ${posterUrl ? 'has-poster' : ''}" style="--pc:${posterColor(t.grupo + t.nombre)}">
