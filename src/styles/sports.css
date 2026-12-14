@@ -519,3 +519,13 @@ body.exoplayer-active .live-player { background: transparent; }
 .sports-art-status { min-height: 1.2em; color: #fbbf24; font-size: 0.85rem; margin: 0; }
 .sports-art-actions { display: flex; gap: 0.6rem; flex-wrap: wrap; justify-content: flex-end; }
 .ep .sports-match-thumb { flex: 0 0 auto; width: 7.5rem; aspect-ratio: 16 / 9; border-radius: 6px; object-fit: cover; background: rgba(255,255,255,0.06); }
+
+/* ── Competición deportiva: carrusel/cuadrícula de partidos (src/ui/sportsCompetitionView.js) ── */
+.sports-comp-header { display: flex; align-items: center; gap: 0.9rem; flex-wrap: wrap; }
+.sports-comp-heading { display: flex; align-items: baseline; gap: 0.6rem; flex: 1 1 auto; min-width: 0; }
+.sports-comp-heading h1 { margin: 0; font-size: 1.5rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sports-comp-count { color: var(--theme-text-muted, #aaa); font-size: 0.9rem; font-weight: 500; }
+.sports-comp-screen .category-view--grid { padding: 1rem 1.2rem; }
+/* Los partidos no tienen tráiler de TMDB */
+.sports-comp-screen .carousel-trailer-action,
+.sports-comp-screen .carousel-trailer { display: none !important; }
