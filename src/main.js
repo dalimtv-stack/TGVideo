@@ -52,7 +52,8 @@ import { resolveTitleAgeRating } from './ui/ageRating.js';
 import { adjacentSeason, firstUncompleted, centerSeason } from './ui/seasons.js';
 import { mountCarousel, destroyCarousel } from './ui/carouselView.js';
 import { createLibraryViews } from './ui/libraryViews.js';
-import { getEpisodeOverride, saveEpisodeOverride } from './ui/externalTitlesCache.js';
+import { getEpisodeOverride } from './ui/externalTitlesCache.js';
+import { createMetadataPersister } from './library/persistMetadata.js';
 import { setupTvPlatform, isAndroidApp } from './core/platform.js';
 import { promptUI, promptPhoneUI, promptCodeUI, promptApiCredentialsUI } from './ui/authPrompts.js';
 import { isTvSkinActive, mergeRemoteSeen } from './skins/androidtv/tvSkinPrefs.js';
@@ -158,47 +159,10 @@ function cardHtml(t, progress) {
 
 // Guarda en la caché local los metadatos de todos los títulos SIN las imágenes elegidas por el perfil
 // (esas viajan en image_prefs y se reaplican al cargar; así "Restaurar original" siempre funciona).
-async function persistTitlesMetadata() {
-  try {
-    const saved = await kv.get(LIB_KEY).catch(() => null);
-    if (!saved) return;
-    saved.metadataMap = saved.metadataMap || {};
-    saved.episodeOverrides = saved.episodeOverrides || {};
-    for (const t of (TITLES_CACHE || [])) {
-      // Los canales externos NO se guardan desde aquí: su copia en TITLES_CACHE puede ser antigua
-      // y volvía a escribir identificaciones y episodios ya corregidos (externalChannelStore.js).
-      if (isExternalTitle(t)) continue;
-      if (t.tipo === 'serie' && Array.isArray(t.archivos)) {
-        for (const f of t.archivos) {
-          if (!f.episodeOverride) continue;
-          const fKey = f.key || `${t.channel?.id || t.id}:${f.messageId}`;
-          const s = Number.isInteger(f.season) ? f.season : (Number(f.season) || 1);
-          const ep = Number.isInteger(f.episode) ? f.episode : (Number(f.episode) || 1);
-          saved.episodeOverrides[fKey] = { season: s, episode: ep, name: f.episodeOverride.name || null };
-          saveEpisodeOverride({ title: t, file: f, season: s, episode: ep, name: f.episodeOverride.name || null });
-        }
-      }
-      const meta = metadataForPersist(t);
-      if (meta) { saved.metadataMap[t.id] = meta; if (t.tmdbId) saved.metadataMap['tmdb:' + t.tmdbId] = meta; }
-      if (Array.isArray(t.archivos) && (t.isSaga || (t.tipo === 'pelicula' && t.archivos.length > 1))) {
-        for (const f of t.archivos) {
-          if (f.metadata) {
-            const fKey = f.key || `${t.channel?.id || t.id}:${f.messageId}`;
-            saved.metadataMap[fKey] = metadataForPersist(f);
-          }
-        }
-      }
-    }
-    if (Array.isArray(TITLES_CACHE) && TITLES_CACHE.length > 0) {
-      saved.titles = TITLES_CACHE.filter(t => !isExternalTitle(t)).map(t => ({
-        ...t,
-        channel: t.channel ? { id: t.channel.id, name: t.channel.name, title: t.channel.title, category: t.channel.category, group: t.channel.group } : null,
-      }));
-    }
-    await kv.set(LIB_KEY, saved);
-    schedulePublish();
-  } catch (_) {}
-}
+// Guardado de fichas y correcciones en library_v2: sin solapes y sin bloquear el mando (persistMetadata.js)
+const persistTitlesMetadata = createMetadataPersister({
+  kv, libKey: LIB_KEY, getTitles: () => TITLES_CACHE, isExternalTitle, metadataForPersist, schedulePublish,
+});
 const libraryViews = createLibraryViews({
   applyProfileScale, setBackHandler, getTitles: () => TITLES_CACHE, setTitles: value => { TITLES_CACHE = value; },
   loadProgress, titleState, formatPlayButtonLabel, esc, posterColor, memoryCache, showScreen, cardHtml,
