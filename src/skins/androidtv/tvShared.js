@@ -1,6 +1,6 @@
 // src/skins/androidtv/tvShared.js
 // Piezas comunes de la skin Android TV: escape HTML, fondo de ondas, tarjetas y carátulas.
-import { memoryCache, loadPoster } from '../../metadata/posterCache.js';
+import { cachedPosterSrc, loadPoster } from '../../metadata/posterCache.js';
 import { getTvWaves } from './tvSkinPrefs.js';
 import { titleState } from '../../player/progress.js';
 
@@ -41,7 +41,7 @@ export function tvCardHtml(t, { rowId = '', wide = false, progress = null } = {}
   const url = wide ? (t?.metadata?.backdrop || t?.metadata?.poster) : t?.metadata?.poster;
   const name = titleName(t);
   // Solo se pone la imagen ya si está en memoria; el resto la pide hydrateCards cuando la tarjeta se acerca a la pantalla
-  const src = url ? (memoryCache.get(url) || '') : '';
+  const src = url ? cachedPosterSrc(url) : '';
   let sub = cardSubtitle(t);
   let progressPct = 0;
 
