@@ -276,6 +276,51 @@ export function hasLibraryChanges(prevTitles, newTitles) {
  * Inserta suavemente nuevas tarjetas o filas en la Home activa sin destruir el DOM,
  * sin reajustar el scroll, sin perder el foco del mando a distancia y sin parpadeos.
  */
+// Coloca las tarjetas de una fila en el orden de row.items, quita las que sobran y conserva el foco
+// y el desplazamiento horizontal. Devuelve true si ha movido o quitado alguna tarjeta.
+function reorderRowTrack(trackEl, row, { libraryViews, tg, sync, profile } = {}) {
+  const items = row.items || [];
+  const cards = Array.from(trackEl.querySelectorAll(".lib-card[data-title]"));
+  const byId = new Map();
+  for (const c of cards) {
+    const id = String(c.dataset.title);
+    if (byId.has(id)) { c.remove(); continue; } // tarjeta duplicada
+    byId.set(id, c);
+  }
+  const wanted = items.map(it => byId.get(String(it.id))).filter(Boolean);
+  const current = Array.from(trackEl.querySelectorAll(".lib-card[data-title]"));
+  const sameOrder = current.length === wanted.length && current.every((c, i) => c === wanted[i]);
+  if (sameOrder) return current.length !== cards.length;
+
+  const active = document.activeElement;
+  const hadFocus = active && trackEl.contains(active);
+  const scrollLeft = trackEl.scrollLeft;
+  const keep = new Set(wanted);
+  for (const c of current) if (!keep.has(c)) c.remove();
+
+  const expandBtn = trackEl.querySelector(".row-expand-card");
+  let anchor = expandBtn || null;
+  for (const card of wanted) {
+    const next = anchor ? anchor.nextElementSibling : trackEl.firstElementChild;
+    if (next !== card) trackEl.insertBefore(card, next);
+    anchor = card;
+  }
+  wanted.forEach((card, idx) => {
+    const t = items.find(it => String(it.id) === String(card.dataset.title));
+    if (!t) return;
+    card._titleData = t;
+    card.onclick = () => libraryViews?.showDetail?.(tg, sync, profile, t, { fromRowId: row.id, fromCardIndex: idx + 1 });
+  });
+  if (expandBtn) expandBtn.onclick = () => libraryViews?.showGroupGrid?.(tg, sync, profile, row);
+
+  trackEl.scrollLeft = scrollLeft;
+  if (hadFocus && document.activeElement !== active) {
+    const target = (active.isConnected && trackEl.contains(active)) ? active : (wanted[0] || expandBtn);
+    target?.focus?.({ preventScroll: true });
+  }
+  return true;
+}
+
 export function smoothUpdateHomeRows({
   titles,
   progress = {},
@@ -373,6 +418,11 @@ export function smoothUpdateHomeRows({
           }
         }
       }
+
+      // Dejar la fila exactamente en el orden calculado (antes las tarjetas nuevas se colaban al
+      // principio y las que ya no tocaban se quedaban: tras «Actualización rápida» «Seguir viendo»
+      // salía desordenado hasta cambiar de pestaña).
+      if (reorderRowTrack(trackEl, newRow, { libraryViews, tg, sync, profile })) anyUpdated = true;
     } else {
       anyUpdated = true;
       const rowSection = document.createElement("section");
