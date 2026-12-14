@@ -43,9 +43,19 @@ const REPORT_MS = 5000;
 
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
+// iPhone / iPad (Safari web): iOS cierra la pestaña sin avisar (pantalla en blanco) si la página usa
+// demasiada memoria, y Safari ya guarda su propio búfer del vídeo. Allí la reserva es la mitad:
+// ~20 MB por delante y ~28 MB en memoria como máximo por archivo.
+const IOS_DEFAULTS = { aheadChunks: 40, maxCached: 56 };
+function isIOSWeb() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
 function tune() {
-  let t = {};
-  try { t = JSON.parse(localStorage.getItem('tgvideo_tune') || '{}') || {}; } catch (_) { /* sin localStorage */ }
+  let t = isIOSWeb() ? { ...IOS_DEFAULTS } : {};
+  try { t = { ...t, ...(JSON.parse(localStorage.getItem('tgvideo_tune') || '{}') || {}) }; } catch (_) { /* sin localStorage */ }
   if (typeof window !== 'undefined' && window.__tgTune) t = { ...t, ...window.__tgTune };
   const out = { ...DEFAULTS };
   for (const k of Object.keys(DEFAULTS)) {
