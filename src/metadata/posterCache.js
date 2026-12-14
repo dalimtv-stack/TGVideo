@@ -3,6 +3,7 @@
 import { createKV } from '../core/kv.js';
 import { getCacheMaxMb } from '../settings/global.js';
 import { getDevicePosterSize, getDevicePosterQuality, DEFAULT_POSTER_SIZE, DEFAULT_POSTER_QUALITY } from '../settings/device.js';
+import { resolveArtImage } from '../sports/sportsArtStore.js';
 
 const posterKV = createKV('tgvideo_posters', 'posters');
 export const MAX_MEMORY_POSTERS = 60;
@@ -163,7 +164,28 @@ export async function getCachedPosterUrl(url) {
  * Carga una carátula en un elemento <img> de manera segura, usando la caché
  * o descargándola de la red con fallback garantizado.
  */
+const BLANK_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+/**
+ * Portadas de deportes guardadas en Telegram ("tgart:<clave>@<ts>", sports/sportsArtStore.js):
+ * se muestran desde este equipo o se descargan una vez de Telegram y quedan guardadas.
+ */
+function loadArtPoster(img, url) {
+  const cached = memoryCache.get(url);
+  if (cached) { if (img.src !== cached) img.src = cached; return; }
+  img.onerror = null;
+  if (!img.src || !img.src.startsWith('data:')) img.src = BLANK_GIF; // evita el icono de imagen rota mientras llega
+  img.dataset.artUrl = url;
+  resolveArtImage(url).then((dataUrl) => {
+    if (!dataUrl) { if (img.dataset.artUrl === url && img.src === BLANK_GIF) img.remove(); return; }
+    setMemoryPoster(url, dataUrl);
+    if (img.isConnected && img.dataset.artUrl === url) img.src = dataUrl;
+  }).catch(() => {});
+}
+
 export function loadPoster(img, url) {
+  if (img && typeof url === 'string' && url.startsWith('tgart:')) { loadArtPoster(img, url); return; }
+  if (img && typeof url === 'string' && url.startsWith('data:')) { if (img.src !== url) img.src = url; return; }
   if (!img || !url || typeof url !== 'string' || !url.startsWith('http')) return;
 
   const targetUrl = url;
