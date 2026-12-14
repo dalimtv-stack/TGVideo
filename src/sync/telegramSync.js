@@ -693,10 +693,36 @@ export function createTelegramSync({ getClient, peerOf }) {
     } catch (_) { return null; }
   }
 
+  // Subidas de perfil agrupadas: como mucho UNA en curso y UNA esperando. Si llegan más mientras
+  // tanto, la que espera se queda con los datos más nuevos (cada subida ya incluye el progreso,
+  // favoritos e imágenes guardados en este equipo). Antes cada aviso del reproductor (cada ~8 s)
+  // añadía otra subida a la cola; con mala red o FloodWait la cola crecía sin fin, gastaba memoria y
+  // red y competía con el vídeo (iPhone: pantalla en blanco al cabo de unos minutos).
+  let waitingPush = null; // { key, snapshot, promise }
+  let lastPushStart = 0;
+  const profileKeyOf = (d) => String(d?.profile?.id || d?.profile?.name || d?.id || d?.name || '');
+
   function pushProfile(profileData) {
     listFilesCache = null;
     const snapshot = structuredClone(profileData);
-    const task = profileQueue.catch(() => {}).then(async () => {
+    const key = profileKeyOf(snapshot);
+    if (waitingPush && waitingPush.key === key) {
+      waitingPush.snapshot = snapshot;
+      return waitingPush.promise;
+    }
+    const entry = { key, snapshot, promise: null };
+    entry.promise = profileQueue.catch(() => {}).then(() => {
+      if (waitingPush === entry) waitingPush = null;
+      lastPushStart = Date.now();
+      return uploadProfileSnapshot(entry.snapshot);
+    });
+    waitingPush = entry;
+    profileQueue = entry.promise;
+    return entry.promise;
+  }
+
+  function uploadProfileSnapshot(snapshot) {
+    return (async () => {
       const client = await getClient();
       const ch = await findOrCreateSyncChannel();
       if (!ch) return;
@@ -836,9 +862,7 @@ export function createTelegramSync({ getClient, peerOf }) {
           }
         }
       }
-    });
-    profileQueue = task;
-    return task;
+    })();
   }
 
   const imagePrefsSync = createImagePrefsSync({
@@ -869,11 +893,17 @@ export function createTelegramSync({ getClient, peerOf }) {
     return out;
   }
 
+  // Subidas programadas (progreso durante la reproducción, favoritos, imágenes…): como mucho una cada
+  // MIN_SCHEDULED_GAP_MS. El progreso se sigue guardando en el equipo al momento; a Telegram llega el
+  // último. delayMs = 0 (cerrar el reproductor) sube en cuanto termine la subida en curso.
+  const MIN_SCHEDULED_GAP_MS = 30000;
   function schedulePush(profileData, delayMs = 1500) {
     if (pushTimer) clearTimeout(pushTimer);
+    const wait = delayMs === 0 ? 0 : Math.max(delayMs, lastPushStart + MIN_SCHEDULED_GAP_MS - Date.now());
     pushTimer = setTimeout(() => {
-      pushProfile(profileData);
-    }, delayMs);
+      pushTimer = null;
+      pushProfile(profileData).catch((err) => console.warn('[sync] Subida de perfil fallida:', err?.message || err));
+    }, wait);
   }
 
   return {
