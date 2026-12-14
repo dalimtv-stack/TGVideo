@@ -43,6 +43,7 @@ import { showImagePicker } from './ui/imagePickerModal.js';
 import { getAutoLogo } from './metadata/autoLogo.js';
 import { applyImagePrefs, restoreOriginalImage, syncImagePrefsWithRemote, metadataForPersist } from './metadata/imagePrefs.js';
 import { hookConsole, isDevLogEnabled, startDevLogging } from './utils/devLogger.js';
+import { groupSportsTitles } from './sports/sportsGroups.js';
 import { loadGlobalConfig, globalConfigLocalReady } from './settings/global.js';
 import { loadTmdbMisses, isRecentTmdbMiss, saveTmdbMisses } from './metadata/tmdbMisses.js';
 import { loadOverrides, getOverride, getOverrideByTmdbId } from './metadata/overrides.js';
@@ -898,9 +899,13 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
         const currentOrder = getSectionSortOrder(profile.id, selectedSection, currentSort);
         const sortedItems = sortTitles(activeSection?.items || [], currentSort, currentOrder);
         const initialChunk = isCarousel ? sortedItems : sortedItems.slice(0, 80);
+        // Deportes: competiciones agrupadas por deporte (todas de una vez; son pocas fichas)
+        const gridHtml = selectedSection === 'deportes'
+          ? groupSportsTitles(sortedItems).map(g => `<h3 class="category-grid-heading">${esc(g.sport)}</h3>${g.items.map(t => cardHtml(t, progress)).join('')}`).join('')
+          : initialChunk.map(t => cardHtml(t, progress)).join('');
         return `
       <section class="category-view ${isCarousel ? 'category-view--carousel' : 'category-view--grid'}" aria-label="${esc(activeSection?.label || '')}">
-        ${isCarousel ? `<div class="carousel-host" id="carousel-host"></div>` : `<div class="category-grid">${initialChunk.map(t => cardHtml(t, progress)).join('')}</div>`}
+        ${isCarousel ? `<div class="carousel-host" id="carousel-host"></div>` : `<div class="category-grid">${gridHtml}</div>`}
       </section>`;
       })()
     : rows.map(r => `
