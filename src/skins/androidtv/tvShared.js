@@ -189,6 +189,7 @@ export function updateTvCardPoster(title) {
     if (titleEl && name) titleEl.textContent = name;
     const fallback = card.querySelector('.tv-card-fallback');
     if (fallback && name) fallback.textContent = name;
+    if (!url && title.tipo === 'deporte') { card.querySelector('.tv-card-poster img.tv-card-img')?.remove(); return; } // portada quitada
     if (!url || card.classList.contains('tv-card--wide')) return;
     const poster = card.querySelector('.tv-card-poster');
     if (!poster) return;
