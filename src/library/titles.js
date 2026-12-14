@@ -28,6 +28,8 @@ import { isVideoMessage, parseEpisode, prettyEpisodeName, detectTrailingSeriesMa
 import { buildFileRecord, rawFromMessage, applyNumberedSeries } from './fileRecord.js';
 import { applySeriesMoves } from '../ui/externalTitlesCache.js';
 import { splitBySection } from './macro.js';
+import { sportsCaptionDate } from '../upload/sportsCaption.js';
+import { noteSportsArtMessage } from '../sports/sportsArtStore.js';
 import { parseChannelTitle } from './channels.js';
 import { extractTitleAndYear, extractTitlesFromCaption } from '../metadata/tmdb.js';
 
@@ -40,7 +42,11 @@ export async function scanFiles(client, peer, ch, prevTop = 0) {
         // Parada anticipada: ya alcanzamos mensajes existentes en la caché previa
         break;
       }
-      if (!isVideoMessage(msg)) continue;
+      if (!isVideoMessage(msg)) {
+        // Fotos «#TGVideoPortada» de un canal propio de deportes = portadas de competición / partido
+        if (ch.category === 'Deportes' && msg.photo) noteSportsArtMessage(ch, msg);
+        continue;
+      }
       files.push(buildFileRecord(ch, rawFromMessage(msg)));
     }
   } catch (err) {
@@ -52,6 +58,12 @@ export async function scanFiles(client, peer, ch, prevTop = 0) {
 }
 
 function sortFiles(files, tipo) {
+  if (tipo === 'deporte') {
+    // Partidos por su fecha ("Fecha:" del caption) y, dentro de cada partido, sus partes en el orden
+    // en que se subieron (1ª parte, 2ª parte, resumen…). Sin fecha en el caption cuenta la de subida.
+    const matchDay = (f) => sportsCaptionDate(f.rawCaption || f.caption || '') || ((f.date || 0) * 1000);
+    return files.sort((a, b) => (matchDay(a) - matchDay(b)) || ((a.date || 0) - (b.date || 0)) || ((Number(a.messageId) || 0) - (Number(b.messageId) || 0)));
+  }
   if (tipo === 'pelicula') {
     return files.sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0) || (b.date || 0) - (a.date || 0));
   }
@@ -59,9 +71,11 @@ function sortFiles(files, tipo) {
 }
 
 function makeTitle({ id, ch, name, origen, seccion, files }) {
+  // Deportes y Música nunca se convierten en serie/película por números del nombre ("2x1", "T3"…)
+  const fixedKind = ch.category === 'Deportes' || ch.category === 'Música';
   const allMovieByCaption = Array.isArray(files) && files.length > 0 && files.every(f => f.mediaType === 'movie');
   const allTvByCaption = Array.isArray(files) && files.length > 0 && files.every(f => f.mediaType === 'tv');
-  const hasSeriesFiles = !allMovieByCaption && (allTvByCaption || (files && files.some(f => f.mediaType !== 'movie' && (
+  const hasSeriesFiles = !fixedKind && !allMovieByCaption && (allTvByCaption || (files && files.some(f => f.mediaType !== 'movie' && (
     (Number(f.season) > 0 || Number(f.episode) > 0) ||
     f.captionEpisodeOverride ||
     parseEpisode(f.captionFileName || f.fileName || f.label)?.season > 0 ||
