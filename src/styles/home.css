@@ -1275,3 +1275,7 @@ html.is-tv .settings-dialog {
   animation: rowEnterSmooth 0.5s cubic-bezier(0.16, 1, 0.3, 1) backwards;
   will-change: transform, opacity;
 }
+
+/* Deportes: nombre del deporte encima de sus competiciones (Fútbol → Mundial 2026, LaLiga…) */
+.category-grid .category-grid-heading { grid-column: 1 / -1; justify-self: start; margin: 0.6rem 0 -0.6rem; font-size: 1.25rem; font-weight: 700; color: #e2e8f0; }
+.category-grid .category-grid-heading:first-child { margin-top: 0; }
