@@ -30,6 +30,9 @@ const LEGACY_VERIFY_KEY = 'tgvideo_index_verify_v1';
 const GONE_MAX = 2000;
 const FILE_RE = /^idx_(-?\d+)_(\d+)_([0-9a-f]{8})\.json(\.gz)?$/;
 const UPLOAD_PAUSE_MS = 1500;
+// Publicación pendiente: si la app se cierra antes de publicar (en la TV es habitual cerrar a los pocos
+// segundos), el siguiente arranque sin novedades la retoma sin volver a montar la biblioteca.
+const PUBLISH_PENDING_KEY = 'tgvideo_index_publish_pending_v1';
 
 let deps = null; // { getClient, peerOf, kv, libKey }
 let indexChannel = readJSON(CH_KEY, null);
@@ -377,9 +380,40 @@ export async function syncIndexBefore(previousObj, channels, { timeoutMs = 12000
   return obj;
 }
 
+/** ¿Quedó una publicación del índice sin terminar (app cerrada, error de red…)? */
+export function isPublishPending() {
+  try { return localStorage.getItem(PUBLISH_PENDING_KEY) === '1'; } catch (_) { return false; }
+}
+
+/**
+ * Comprobación ligera para el arranque (library/startupDelta.js): con un solo listado del canal del
+ * índice, sin descargar nada, dice si otro equipo publicó cambios de algún canal conocido y qué
+ * canales publicados no conoce este equipo (posible canal nuevo).
+ * Devuelve null si no se puede saber (sin canal del índice o error): quien llama hace lo de siempre.
+ */
+export async function indexDelta(knownIds) {
+  if (!deps || !indexChannel) return { changed: [], unknown: [], available: false };
+  const remote = await withTimeout(listRemote({ force: true }), 8000);
+  const synced = readJSON(STATE_KEY, {});
+  const changed = [];
+  const unknown = [];
+  for (const [chId, r] of remote) {
+    if (!knownIds.has(chId)) unknown.push(chId);
+    else if (synced[chId] !== r.hash) changed.push(chId);
+  }
+  return { changed, unknown, available: true };
+}
+
+/** Ids de canal con índice publicado (del último listado, sin pedir nada nuevo si es reciente). */
+export async function remoteIndexIds() {
+  if (!deps || !indexChannel) return [];
+  try { return [...(await listRemote()).keys()]; } catch (_) { return []; }
+}
+
 // ───────────────────────── publicar ─────────────────────────
 /** Publica (agrupado) los canales que han cambiado en este equipo. */
 export function schedulePublish(delayMs = 20000) {
+  try { localStorage.setItem(PUBLISH_PENDING_KEY, '1'); } catch (_) {}
   clearTimeout(publishTimer);
   publishTimer = setTimeout(() => { publishNow().catch(e => console.warn('[index] publicar falló', e)); }, delayMs);
 }
@@ -406,7 +440,7 @@ export function publishNow() {
     const client = await deps.getClient();
     if (!client) return;
     const obj = await deps.kv.get(deps.libKey).catch(() => null);
-    if (!obj?.cache) return;
+    if (!obj?.cache) { try { localStorage.removeItem(PUBLISH_PENDING_KEY); } catch (_) {} return; }
     if (!(await ensureIndexChannel(client))) return;
     const peer = deps.peerOf(indexChannel);
     const remote = await listRemote({ force: true });
@@ -444,6 +478,7 @@ export function publishNow() {
     }
     writeJSON(STATE_KEY, synced);
     remoteCache = null;
+    try { localStorage.removeItem(PUBLISH_PENDING_KEY); } catch (_) {}
     if (uploaded) console.info(`[index] Publicados ${uploaded} índices de canal.`);
   })().finally(() => { publishing = null; });
   return publishing;
