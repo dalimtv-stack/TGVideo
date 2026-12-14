@@ -20,6 +20,9 @@ import { renderAgeBadgeHtml } from './ageRating.js';
 import { getTitleTrailers, openFullscreenTrailer } from './carouselView.js';
 import { fetchTmdbAgeRating, fetchImdbRating, fetchExternalIds } from '../metadata/tmdb.js';
 import { watchProgressiveLoad } from './progressiveLoad.js';
+import { sportsVideoLabel } from '../upload/sportsCaption.js';
+import { showSportsArtModal, setSportsDetailRefresher } from './sportsArtModal.js';
+import { matchArtUrl } from '../sports/sportsArtStore.js';
 
 // Pantallas de biblioteca: fichas y cuadrículas separadas del orquestador.
 export function createLibraryViews(deps) {
@@ -763,6 +766,8 @@ function applyDetailMetadata(t, profile) {
       if (image.src !== metadata.poster) image.src = metadata.poster;
     };
     loadPoster(image, metadata.poster);
+  } else if (poster && t.tipo === 'deporte') {
+    poster.querySelector('img.poster-image')?.remove(); // portada de la competición quitada
   }
   const synopsis = detail.querySelector('.detail-syn');
   const toggle = detail.querySelector('.btn-syn-toggle');
@@ -934,7 +939,7 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
   };
   const canAddToCollection = t.tipo === 'pelicula' && !t.isSaga && !t.isVirtualSaga && !!t.metadata?.id;
 
-  document.getElementById('d-images').onclick = () => {
+  const openProfileImages = () => {
     showImagePicker(t, profile, {
       sync,
       onChanged: (kind, url) => {
@@ -950,6 +955,10 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
       } : undefined,
     });
   };
+  // Deportes: portada compartida de la competición (para todos); el perfil puede poner la suya encima
+  document.getElementById('d-images').onclick = t.tipo === 'deporte'
+    ? () => showSportsArtModal({ title: t, onProfileImage: openProfileImages })
+    : openProfileImages;
 
   document.getElementById('d-fix-meta').onclick = () => {
     showMetadataModal(t, (updatedMeta) => {
@@ -1008,7 +1017,11 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
       const epDisplayTitle = rawEpTitle || prettyEpisodeName(f.captionFileName || f.fileName || f.label, normalizedMovieName, f.episode);
       const filmTitle = t.isSaga
         ? (f.metadata?.name || f.sagaName || f.label)
-        : t.tipo === 'serie'
+        : t.tipo === 'deporte'
+          ? (/^\s*tipo:\s*deporte\s*$/im.test(f.rawCaption || f.caption || '')
+            ? (sportsVideoLabel(f.captionFileName || f.fileName, t.nombre) || f.episodeTitle || f.label) // "España vs Argentina (19/07/2026) Final - 1ª parte"
+            : (f.episodeTitle || f.label))
+          : t.tipo === 'serie'
           ? epDisplayTitle
           : (t.archivos.length > 1 ? (f.label || `Versión ${files.indexOf(f) + 1}`) : (f.metadata?.name || normalizedMovieName || f.sagaName || f.label));
       // En series se muestra la fecha oficial de emisión de TMDB si está disponible.
@@ -1029,13 +1042,14 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
       const epOverviewDisplay = (!isSeriesSyn && f.metadata?.overview) ? f.metadata.overview : "";
       const synopsis = epOverviewDisplay ? `<div class="saga-film-synopsis">${esc(epOverviewDisplay)}</div>` : '';
       return `<div class="ep ${t.isSaga ? 'saga-film' : ''}" tabindex="0" data-focusable data-key="${esc(f.key)}">
-        ${t.isSaga ? poster : `<div class="ep-num">${ep || '•'}</div>`}
+        ${t.isSaga ? poster : (t.tipo === 'deporte' && matchArtUrl(f)) ? `<img class="sports-match-thumb" alt="" data-art="${esc(matchArtUrl(f))}">` : `<div class="ep-num">${ep || '•'}</div>`}
         <div class="ep-info"><div class="ep-name">${esc(filmTitle)}</div>
           <div class="ep-meta">${(t.tipo === 'serie' ? [durStr, fmtSize(f.size), episodeDate] : [filmYear, durStr, fmtSize(f.size)]).filter(Boolean).join(' · ')}</div>
           ${synopsis}${pct ? `<div class="poster-progress"><i style="width:${pct}%"></i></div>` : ''}</div>
         <div class="ep-state">
           ${p?.is_completed ? '<span class="ep-visto-badge">✓ Visto</span>' : pct ? Math.round(pct) + '%' : ''}
           ${t.tipo === 'serie' ? `<button class="btn-icon-circle episode-move-btn" data-focusable type="button" data-key="${esc(f.key)}" title="Mover a otra serie" aria-label="Mover episodio a otra serie">⇄</button><button class="btn-icon-circle episode-identification-btn" data-focusable type="button" data-key="${esc(f.key)}" title="Corregir temporada y episodio" aria-label="Corregir identificación del episodio">✎</button>` : ''}
+          ${t.tipo === 'deporte' ? `<button class="btn-icon-circle sports-match-art-btn" data-focusable type="button" data-key="${esc(f.key)}" title="Imagen del partido" aria-label="Imagen del partido">🖼</button>` : ''}
           ${(t.isSaga || (t.tipo === 'pelicula' && t.archivos.length > 1)) ? `<button class="btn-icon-circle saga-film-btn-meta" data-focusable type="button" data-key="${esc(f.key)}" title="Corregir identificación (TMDB)" aria-label="Identificación TMDB">ⓘ</button>` : ''}
         </div>
       </div>`;
@@ -1043,6 +1057,16 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
     container.querySelectorAll('.ep').forEach(el => {
       el.onclick = () => { const f = t.archivos.find(x => x.key === el.dataset.key); if (f) play(f); };
     });
+    if (t.tipo === 'deporte') {
+      container.querySelectorAll('img.sports-match-thumb').forEach(img => loadPoster(img, img.dataset.art));
+      container.querySelectorAll('.sports-match-art-btn').forEach(btn => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          const f = t.archivos.find(x => x.key === btn.dataset.key);
+          if (f) showSportsArtModal({ title: t, file: f });
+        };
+      });
+    }
     if (t.tipo === 'serie') {
       container.querySelectorAll('.episode-move-btn').forEach(moveBtn => {
         moveBtn.onclick = (e) => {
@@ -1214,6 +1238,15 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
     if (hasSeasons) document.getElementById('d-list-title').textContent = `Temporada ${seasonNum} (${files.length} ep.)`;
   };
   renderEpisodes(currentSeason);
+  // Portadas de deportes cambiadas aquí o en otro equipo: repinta cabecera y partidos si la ficha sigue abierta
+  setSportsDetailRefresher(t.tipo !== 'deporte' ? null : () => {
+    const d = document.querySelector('.detail');
+    if (!d || String(d.dataset.title) !== String(t.id)) return;
+    applyDetailMetadata(t, profile);
+    const focusedKey = document.activeElement?.closest?.('.ep')?.dataset.key;
+    renderEpisodes(currentSeason);
+    if (focusedKey) document.querySelector(`.ep[data-key="${CSS.escape(focusedKey)}"]`)?.focus({ preventScroll: true });
+  });
 
   // Enriquecer nombres/sinopsis de episodios desde TMDB (cada temporada al abrirla)
   let loadSeasonMeta = () => {};
