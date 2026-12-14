@@ -25,6 +25,8 @@ import { showSportsArtModal, setSportsDetailRefresher } from './sportsArtModal.j
 import { showSportsInfoModal } from './sportsInfoModal.js';
 import { matchArtUrl } from '../sports/sportsArtStore.js';
 import { captionFields, isoDate } from '../sports/sportsArtKeys.js';
+import { showCompetitionView } from './sportsCompetitionView.js';
+import { buildMatchTitles } from '../sports/sportsMatches.js';
 
 // Pantallas de biblioteca: fichas y cuadrículas separadas del orquestador.
 export function createLibraryViews(deps) {
@@ -814,7 +816,7 @@ function applyDetailMetadata(t, profile) {
   }
 }
 
-function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = null, fromGrid = null, savedSearch = null } = {}) {
+function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = null, fromGrid = null, savedSearch = null, onBack = null, allVideos = false } = {}) {
   lastOpenedTitleId = t.id;
   if (t.isSaga && Array.isArray(t.archivos)) {
     const allTitles = getTitles() || [];
@@ -835,13 +837,17 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
       }
     }
   }
-  const back = () => {
+  const back = onBack || (() => {
     if (fromGrid) {
       showGroupGrid(tg, sync, profile, fromGrid, { focusTitleId: t.id, initialSearch: savedSearch || fromGrid._savedSearch });
     } else {
       showHome(tg, sync, profile, { fast: true, focusTitleId: t.id, focusRowId: fromRowId, focusCardIndex: fromCardIndex });
     }
-  };
+  });
+  // Competición deportiva («Mundial 2026»): primero el carrusel de sus partidos (sportsCompetitionView.js)
+  if (t.tipo === 'deporte' && !t.isSportsMatch && !allVideos && showCompetitionView({ deps, profile, title: t, back,
+    openMatch: (m, reopen) => showDetail(tg, sync, profile, m, { onBack: reopen }),
+    openAll: (reopen) => showDetail(tg, sync, profile, t, { allVideos: true, onBack: reopen }) })) return;
   setBackHandler(back);
   if (fromGrid && isExternalRow(fromGrid)) rememberExternalDetail(profile, fromGrid, t);
   const progress = loadProgress(profile.id);
@@ -966,7 +972,11 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
   document.getElementById('d-fix-meta').onclick = t.tipo === 'deporte' ? () => {
     showSportsInfoModal({ title: t, tg, onSaved: () => {
       persistMetadata?.();
-      if (document.getElementById('d-fix-meta')) showDetail(tg, sync, profile, t, { fromRowId, fromCardIndex, fromGrid, savedSearch });
+      // Partido: se rehace con los captions nuevos (nombre, fecha, imagen)
+      const comp = t.isSportsMatch && (getTitles() || []).find(x => String(x.id) === String(t.competitionId));
+      const again = (comp && buildMatchTitles(comp).find(m => m.archivos.some(f => t.archivos.some(a => a.key === f.key)))) || t;
+      if (again !== t) applyImagePrefs(again, profile);
+      if (document.getElementById('d-fix-meta')) showDetail(tg, sync, profile, again, { fromRowId, fromCardIndex, fromGrid, savedSearch, onBack, allVideos });
     } });
   } : () => {
     showMetadataModal(t, (updatedMeta) => {
@@ -979,7 +989,7 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
       const attachFn = attachAutoCollections || (x => x);
       if (getTitles()) setTitles(attachFn(mergeMoviesByTmdb(getTitles())));
       applyDetailMetadata(t, profile);
-      showDetail(tg, sync, profile, t, { fromRowId, fromCardIndex, fromGrid, savedSearch });
+      showDetail(tg, sync, profile, t, { fromRowId, fromCardIndex, fromGrid, savedSearch, onBack, allVideos });
     }, { client: tg?.getClient?.(), peerOf: tg?.peerOf, profile, sync });
   };
 
@@ -992,7 +1002,7 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
     playFile({
       client: tg.getClient(), peerOf: tg.peerOf, file: f, title: targetTitle, profile,
       resumeAt: p && !p.is_completed ? p.current_time : 0, mount: app,
-      onClose: () => showDetail(tg, sync, profile, targetTitle, { fromRowId, fromCardIndex, fromGrid, savedSearch }),
+      onClose: () => showDetail(tg, sync, profile, targetTitle, { fromRowId, fromCardIndex, fromGrid, savedSearch, onBack }),
       sync,
       nextFile,
       onNext: (nf) => play(nf, nextTitle),
