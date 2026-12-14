@@ -1,9 +1,13 @@
 // src/metadata/posterCache.js
-// Gestor de caché de portadas en IndexedDB con compresión WebP, redimensionado a 480px y política LRU
+// Gestor de caché de portadas en IndexedDB con compresión WebP, redimensionado a 480px y política LRU.
+// Portadas de deportes: las "tgart:" se guardan en sports/sportsArtStore.js (IndexedDB propio) y aquí
+// se precargan y se sirven igual que las de películas; las https externas (TheSportsDB…) usan esta
+// misma caché y, en el APK, se descargan con CapacitorHttp si la web no permite CORS.
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { createKV } from '../core/kv.js';
 import { getCacheMaxMb } from '../settings/global.js';
 import { getDevicePosterSize, getDevicePosterQuality, DEFAULT_POSTER_SIZE, DEFAULT_POSTER_QUALITY } from '../settings/device.js';
-import { resolveArtImage } from '../sports/sportsArtStore.js';
+import { resolveArtImage, peekArtImage, warmArtImages } from '../sports/sportsArtStore.js';
 
 const posterKV = createKV('tgvideo_posters', 'posters');
 export const MAX_MEMORY_POSTERS = 60;
@@ -89,6 +93,17 @@ export async function optimizeImageTo800px(blob, maxEdge = getDevicePosterSize()
   return dataUrl;
 }
 
+const isArtUrl = (u) => typeof u === 'string' && u.startsWith('tgart:');
+
+/**
+ * Fuente local ya disponible para una portada ('' si aún no está en memoria). Sirve para pintar las
+ * tarjetas con la imagen desde el primer momento, también las portadas de deportes "tgart:".
+ */
+export function cachedPosterSrc(url) {
+  if (!url || typeof url !== 'string') return '';
+  return memoryCache.get(url) || (isArtUrl(url) ? peekArtImage(url) : '');
+}
+
 function scheduleQuotaCheck() {
   clearTimeout(quotaTimer);
   quotaTimer = setTimeout(() => {
@@ -101,24 +116,24 @@ function scheduleQuotaCheck() {
  * Precarga en memoria las carátulas cacheadas en IndexedDB para los títulos prioritarios.
  * Se limita a MAX_MEMORY_POSTERS para no sobrecargar el montículo de memoria en TV.
  */
+const MAX_ART_PREWARM = 400; // portadas de deportes guardadas (data URL WebP de ~20 KB cada una)
+
 export async function prewarmPosterCache(titles = []) {
   const urls = [];
+  const artUrls = new Set();
+  const add = (u) => {
+    if (!u || typeof u !== 'string') return;
+    if (isArtUrl(u)) { if (artUrls.size < MAX_ART_PREWARM) artUrls.add(u); return; }
+    if (urls.length < MAX_MEMORY_POSTERS && !memoryCache.has(u) && !urls.includes(u)) urls.push(u);
+  };
   for (const t of titles) {
-    if (urls.length >= MAX_MEMORY_POSTERS) break;
-    if (t.metadata?.poster && !memoryCache.has(t.metadata.poster)) {
-      urls.push(t.metadata.poster);
-    }
-    if (t.archivos && urls.length < MAX_MEMORY_POSTERS) {
-      for (const f of t.archivos) {
-        if (f.metadata?.poster && !memoryCache.has(f.metadata.poster)) {
-          urls.push(f.metadata.poster);
-          if (urls.length >= MAX_MEMORY_POSTERS) break;
-        }
-      }
-    }
+    add(t.metadata?.poster);
+    for (const f of (t.archivos || [])) add(f.metadata?.poster);
   }
 
-  if (!urls.length) return;
+  // Deportes: todas las portadas tgart: guardadas en este equipo, sin gastar el cupo de 60 de la RAM
+  const artWarm = artUrls.size ? warmArtImages([...artUrls]).catch(() => 0) : null;
+  if (!urls.length) { await artWarm; return; }
 
   await Promise.all(urls.map(async (url) => {
     try {
@@ -129,6 +144,7 @@ export async function prewarmPosterCache(titles = []) {
       }
     } catch (_) {}
   }));
+  await artWarm;
 }
 
 /**
@@ -171,7 +187,7 @@ const BLANK_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAA
  * se muestran desde este equipo o se descargan una vez de Telegram y quedan guardadas.
  */
 function loadArtPoster(img, url) {
-  const cached = memoryCache.get(url);
+  const cached = memoryCache.get(url) || peekArtImage(url);
   if (cached) { if (img.src !== cached) img.src = cached; return; }
   img.onerror = null;
   if (!img.src || !img.src.startsWith('data:')) img.src = BLANK_GIF; // evita el icono de imagen rota mientras llega
@@ -240,15 +256,50 @@ export function loadPoster(img, url) {
   });
 }
 
+function headerOf(headers, name) {
+  if (!headers) return '';
+  const k = Object.keys(headers).find(h => h.toLowerCase() === name);
+  return k ? String(headers[k] || '') : '';
+}
+
+/**
+ * Descarga una imagen externa. Primero fetch (CORS); si la web no lo permite y estamos en el APK,
+ * con CapacitorHttp (nativo, sin CORS). Así también se guardan en local las portadas de
+ * TheSportsDB y de enlaces puestos a mano. null si no se puede.
+ */
+export async function fetchPosterBlob(url) {
+  try {
+    const res = await fetch(url, { mode: 'cors' });
+    if (res.ok) {
+      const blob = await res.blob();
+      if (blob?.size) return blob;
+    }
+  } catch (_) {}
+  let native = false;
+  try { native = Capacitor.isNativePlatform?.() && Capacitor.getPlatform?.() === 'android'; } catch (_) {}
+  if (!native || !CapacitorHttp?.request) return null;
+  try {
+    const r = await CapacitorHttp.request({ method: 'GET', url, responseType: 'blob', connectTimeout: 15000, readTimeout: 20000 });
+    if (!r || r.status >= 400 || typeof r.data !== 'string' || !r.data) return null;
+    const type = headerOf(r.headers, 'content-type').split(';')[0] || 'image/jpeg';
+    if (!/^image\//i.test(type) && !/octet-stream/i.test(type)) return null;
+    const bin = atob(r.data.replace(/^data:[^,]*,/, '').replace(/\s+/g, ''));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.length ? new Blob([bytes], { type: /^image\//i.test(type) ? type : 'image/jpeg' }) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 async function cachePosterInBackground(url) {
   if (!url || typeof url !== 'string' || !url.startsWith('http')) return null;
   if (memoryCache.has(url) || inFlight.has(url)) return memoryCache.get(url) || null;
 
   inFlight.add(url);
   try {
-    const res = await fetch(url, { mode: 'cors' });
-    if (!res.ok) return null;
-    const blob = await res.blob();
+    const blob = await fetchPosterBlob(url);
+    if (!blob) return null;
 
     // Redimensionar al tamaño y calidad configurados para este dispositivo (por defecto 480px y 0.72)
     const targetEdge = getDevicePosterSize();
