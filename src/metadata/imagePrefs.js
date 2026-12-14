@@ -13,6 +13,7 @@
 // Claves (alias) con las que se guarda un título: su id y `tmdb:<tipo>:<id>`.
 // Se siguen LEYENDO las claves antiguas (`<tmdbId>`, `tmdb:<id>`, `canal:mensaje`) por compatibilidad.
 import { loadProgress, loadFavorites } from '../player/progress.js';
+import { sharedArtFor } from '../sports/sportsArtStore.js';
 
 export const IMAGE_KINDS = { poster: 'Cartel', backdrop: 'Fondo', logo: 'Logo' };
 const KINDS = Object.keys(IMAGE_KINDS);
@@ -284,7 +285,11 @@ function clearCustomFields(t, kind) {
  */
 function applyToOne(t, profile) {
   if (!t || !profile) return false;
-  const prefs = getImagePrefs(profile, t);
+  // Deportes: portada compartida de la competición (todos los perfiles y equipos) por debajo de la
+  // elección del perfil. Las fichas deportivas no usan TMDB y pueden no tener metadatos.
+  const shared = sharedArtFor(t);
+  const prefs = shared ? { ...shared, ...getImagePrefs(profile, t) } : getImagePrefs(profile, t);
+  if (shared && !t.metadata) t.metadata = { name: t.nombre, title: t.nombre };
   if (!prefs || !Object.keys(prefs).length) {
     if (!t._origImages || !Object.keys(t._origImages).length) return false;
   }
