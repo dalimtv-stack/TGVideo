@@ -40,6 +40,15 @@ let publishTimer = null;
 let publishing = null;
 const pendingEdits = new Map();
 let editTimer = null;
+// Portadas de deportes (sports/sportsArtSync.js): su JSON vive en este mismo canal y se detecta con
+// el listado que ya se hace aquí, sin peticiones nuevas en el arranque.
+const SPORTS_ART_RE = /^portadas_deportes_(\d+)\.json$/;
+let sportsArtListener = null;
+let lastSportsArt = null;
+export function setSportsArtFileListener(fn) {
+  sportsArtListener = typeof fn === 'function' ? fn : null;
+  if (sportsArtListener && lastSportsArt) sportsArtListener(lastSportsArt);
+}
 
 // ───────────────────────── utilidades ─────────────────────────
 function readJSON(key, def) {
@@ -253,6 +262,8 @@ export async function getIndexTarget() {
   if (!ch) return null;
   return { client, peer: deps.peerOf(ch), kv: deps.kv, libKey: deps.libKey };
 }
+/** Cliente y peerOf (los usan las portadas de deportes para leer los canales propios de deportes). */
+export function getIndexDeps() { return deps; }
 export { gzip as gzipText, gunzip as gunzipBytes, floodSeconds, stableStringify, fnv8 };
 
 function forgetIndexChannelIfInvalid(err) {
@@ -278,6 +289,10 @@ export async function listRemote({ force = false } = {}) {
       for (const msg of msgs) {
         const doc = msg.media?.document;
         const name = doc?.attributes?.find(a => a.className === 'DocumentAttributeFilename')?.fileName;
+        if (name && SPORTS_ART_RE.test(name)) {
+          if (!lastSportsArt || msg.id > lastSportsArt.msgId) lastSportsArt = { msgId: msg.id, media: msg.media };
+          continue;
+        }
         const m = name && FILE_RE.exec(name);
         if (!m) continue;
         const rec = { chId: m[1], top: Number(m[2]), hash: m[3], gz: !!m[4], msgId: msg.id, media: msg.media, dupes: [] };
@@ -295,6 +310,7 @@ export async function listRemote({ force = false } = {}) {
   }
   remoteCache = map;
   remoteCacheAt = Date.now();
+  if (lastSportsArt) try { sportsArtListener?.(lastSportsArt); } catch (_) {}
   return map;
 }
 
