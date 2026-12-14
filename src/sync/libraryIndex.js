@@ -516,9 +516,29 @@ async function flushEdits() {
       rec.season = old.season; rec.episode = old.episode;
     }
     entry.files[idx] = rec;
+    patchSavedTitles(obj.titles, ed.chId, ed.m, rec);
     changed++;
   }
   if (!changed) return;
   await deps.kv.set(deps.libKey, obj).catch(() => {});
   schedulePublish(15000);
+}
+
+// Fichas guardadas para el arranque rápido: el vídeo editado lleva su caption nuevo (antes, tras
+// reiniciar sin novedades, volvía a verse el nombre antiguo hasta una actualización completa).
+const CAPTION_FIELDS = ['caption', 'rawCaption', 'captionFileName', 'label', 'section', 'episodeTitle', 'synopsis', 'captionSynopsis', 'part', 'editDate'];
+function patchSavedTitles(titles, chId, messageId, rec) {
+  if (!Array.isArray(titles)) return;
+  for (const t of titles) {
+    const files = t?.archivos;
+    if (!Array.isArray(files)) continue;
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (Number(f?.messageId) !== messageId) continue;
+      if (String(f.channelId || f.channel?.id || t.channel?.id || '') !== chId) continue;
+      const next = { ...f };
+      for (const k of CAPTION_FIELDS) if (k in rec) next[k] = rec[k];
+      files[i] = next;
+    }
+  }
 }
