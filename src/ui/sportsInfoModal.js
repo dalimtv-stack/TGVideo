@@ -287,7 +287,8 @@ export function showSportsInfoModal({ title: t, file = null, tg = null, onSaved 
     if (ev.home && ev.away) { $('si-home').value = ev.home; $('si-away').value = ev.away; $('si-event').value = ''; }
     else if (ev.eventName) $('si-event').value = ev.eventName;
     if (ev.date) $('si-date').value = ev.date;
-    if (ev.round && Number(ev.round) > 0 && Number(ev.round) <= 60 && !$('si-round').value.trim()) $('si-round').value = ev.round;
+    // Ronda ya traducida por sportsDb.js («Final», «Octavos de final» o el número de jornada)
+    if (ev.round && !$('si-round').value.trim()) $('si-round').value = ev.round;
     if (ev.result) $('si-result').value = ev.result;
     if (ev.sport && !sportValue()) setSport(ev.sport);
     if (ev.seasonLabel && !$('si-season').value.trim()) $('si-season').value = ev.seasonLabel;
@@ -308,9 +309,12 @@ export function showSportsInfoModal({ title: t, file = null, tg = null, onSaved 
     results.textContent = 'Buscando en TheSportsDB…';
     dbBusy(true);
     try {
-      const list = await searchMatch({ home: own.home, away: own.away, eventName: own.eventName, date: own.date });
+      const list = await searchMatch(
+        { home: own.home, away: own.away, eventName: own.eventName, date: own.date, round: own.round, competition: common().competition },
+        (msg) => { results.textContent = msg; },
+      );
       if (!list.length) {
-        results.innerHTML = 'No lo encuentro. La versión gratuita solo busca nombres exactos en inglés (p. ej. «Atletico Madrid», «Bayern Munich»). Prueba con «Comprobar equipos» o rellénalo a mano.';
+        results.innerHTML = 'No lo encuentro. Prueba con la competición y la ronda (p. ej. «Mundial 2026» y «Final»), revisa la fecha o usa «Comprobar equipos». Si es un equipo poco conocido, rellénalo a mano.';
         return;
       }
       results.innerHTML = list.map((ev, i) => `<button type="button" class="btn btn-secondary si-db-pick" data-focusable data-idx="${i}" style="text-align:left;display:flex;gap:0.55rem;align-items:center;padding:0.35rem 0.6rem;">
