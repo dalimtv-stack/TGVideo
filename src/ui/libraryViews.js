@@ -22,6 +22,7 @@ import { fetchTmdbAgeRating, fetchImdbRating, fetchExternalIds } from '../metada
 import { watchProgressiveLoad } from './progressiveLoad.js';
 import { sportsVideoLabel } from '../upload/sportsCaption.js';
 import { showSportsArtModal, setSportsDetailRefresher } from './sportsArtModal.js';
+import { showSportsInfoModal } from './sportsInfoModal.js';
 import { matchArtUrl } from '../sports/sportsArtStore.js';
 
 // Pantallas de biblioteca: fichas y cuadrículas separadas del orquestador.
@@ -879,7 +880,7 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
       <div class="detail-nav-bar">
         <button class="btn-ghost" data-focusable id="d-back">← Volver</button>
         <div class="detail-nav-actions">
-          <button class="btn-icon-circle" data-focusable id="d-fix-meta" title="Corregir identificación (TMDB)" aria-label="Identificación TMDB">ⓘ</button>
+          <button class="btn-icon-circle" data-focusable id="d-fix-meta" title="${t.tipo === 'deporte' ? 'Datos del evento' : 'Corregir identificación (TMDB)'}" aria-label="${t.tipo === 'deporte' ? 'Datos del evento' : 'Identificación TMDB'}">ⓘ</button>
           <button class="btn-icon-circle" data-focusable id="d-images" title="Cambiar cartel, fondo o logo" aria-label="Imágenes de la ficha">⚙</button>
         </div>
       </div>
@@ -960,7 +961,13 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
     ? () => showSportsArtModal({ title: t, onProfileImage: openProfileImages })
     : openProfileImages;
 
-  document.getElementById('d-fix-meta').onclick = () => {
+  // Deportes: deporte, competición, equipos, fecha… (TheSportsDB como ayuda); nunca TMDB
+  document.getElementById('d-fix-meta').onclick = t.tipo === 'deporte' ? () => {
+    showSportsInfoModal({ title: t, tg, onSaved: () => {
+      persistMetadata?.();
+      if (document.getElementById('d-fix-meta')) showDetail(tg, sync, profile, t, { fromRowId, fromCardIndex, fromGrid, savedSearch });
+    } });
+  } : () => {
     showMetadataModal(t, (updatedMeta) => {
       t.metadata = updatedMeta;
       if (t.archivos && !t.isSaga) {
