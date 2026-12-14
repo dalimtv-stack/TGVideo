@@ -24,6 +24,7 @@ import { sportsVideoLabel } from '../upload/sportsCaption.js';
 import { showSportsArtModal, setSportsDetailRefresher } from './sportsArtModal.js';
 import { showSportsInfoModal } from './sportsInfoModal.js';
 import { matchArtUrl } from '../sports/sportsArtStore.js';
+import { captionFields, isoDate } from '../sports/sportsArtKeys.js';
 
 // Pantallas de biblioteca: fichas y cuadrículas separadas del orquestador.
 export function createLibraryViews(deps) {
@@ -1006,6 +1007,19 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
         yearOf(a) - yearOf(b) ||
         (Number(b.size) || 0) - (Number(a.size) || 0) ||
         a.label.localeCompare(b.label, 'es', { numeric: true })
+      ));
+    } else if (t.tipo === 'deporte') {
+      // Partidos de la competición: del más reciente al más antiguo (fecha del partido del caption;
+      // si no la trae, fecha de subida). Las partes de un mismo partido quedan en orden (1ª, 2ª…).
+      const dayOf = (f) => {
+        const d = isoDate(captionFields(f.rawCaption || f.caption || '').fecha);
+        if (d) return d;
+        const ms = Number(f.date) || 0;
+        return ms ? new Date(ms < 1e12 ? ms * 1000 : ms).toISOString().slice(0, 10) : '';
+      };
+      files = [...files].sort((a, b) => (
+        dayOf(b).localeCompare(dayOf(a)) ||
+        String(a.captionFileName || a.fileName || a.label || '').localeCompare(String(b.captionFileName || b.fileName || b.label || ''), 'es', { numeric: true })
       ));
     } else if (t.tipo === 'pelicula') {
       // Ordenar las versiones de mayor a menor tamaño
