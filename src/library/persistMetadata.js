@@ -13,6 +13,7 @@
 //    su cierre.
 //  - Cada cierto número de títulos se cede el turno al navegador para que el mando siga respondiendo.
 import { saveEpisodeOverridesBulk } from '../ui/externalTitlesCache.js';
+import { applyCaptionJournal } from '../sync/libraryIndex.js';
 
 const YIELD_EVERY = 150;
 const yieldToUi = () => new Promise(r => setTimeout(r, 0));
@@ -73,6 +74,11 @@ export function createMetadataPersister({ kv, libKey, getTitles, isExternalTitle
       }));
     }
     await yieldToUi();
+    // Este guardado solo cambia fichas y títulos: los archivos (captions) se toman de lo guardado AHORA.
+    // Si se escribía la copia leída al principio, pisaba un caption editado mientras se recorrían los títulos.
+    const fresh = await kv.get(libKey).catch(() => null);
+    if (fresh?.cache) saved.cache = fresh.cache;
+    applyCaptionJournal(saved);
     await kv.set(libKey, saved);
     if (episodeEntries.length) await saveEpisodeOverridesBulk(episodeEntries).catch(() => 0);
     schedulePublish();

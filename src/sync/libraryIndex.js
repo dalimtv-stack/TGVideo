@@ -33,6 +33,14 @@ const UPLOAD_PAUSE_MS = 1500;
 // Publicación pendiente: si la app se cierra antes de publicar (en la TV es habitual cerrar a los pocos
 // segundos), el siguiente arranque sin novedades la retoma sin volver a montar la biblioteca.
 const PUBLISH_PENDING_KEY = 'tgvideo_index_publish_pending_v1';
+// Diario de captions editados desde la app (localStorage, sobrevive a cerrar la app). Hasta que el índice
+// publicado los contiene, se vuelven a aplicar sobre la biblioteca local cada vez que se guarda o se
+// une con el índice remoto. Antes, la edición solo vivía en la copia local en memoria: un guardado que
+// había leído la biblioteca antes de la edición (carga en segundo plano, guardado de fichas) la pisaba,
+// el escaneo incremental nunca la volvía a ver (el último mensaje del canal no cambia al editar) y el
+// índice compartido seguía con el caption antiguo en todos los equipos.
+const EDIT_JOURNAL_KEY = 'tgvideo_caption_edits_v1';
+const EDIT_JOURNAL_MAX_AGE = 30 * 86400;
 
 let deps = null; // { getClient, peerOf, kv, libKey }
 let indexChannel = readJSON(CH_KEY, null);
@@ -359,7 +367,9 @@ export async function syncIndexBefore(previousObj, channels, { timeoutMs = 12000
       if (entry?.files?.length && synced[chId] === r.hash) continue; // lo remoto no ha cambiado
       const localHash = entry?.files?.length ? payloadHash(channelPayload(chId, entry, obj.metadataMap)) : null;
       if (localHash === r.hash) { synced[chId] = r.hash; continue; }
-      todo.push({ ch, r, localChanged: !!localHash && !!synced[chId] && localHash !== synced[chId] });
+      // Sin registro de sincronización no se sabe quién cambió: se une por fecha de edición en lugar de
+      // tirar lo local (podía llevar un caption editado aquí que el índice remoto aún no tenía).
+      todo.push({ ch, r, localChanged: !!localHash && localHash !== synced[chId] });
     }
     let adopted = 0;
     for (let i = 0; i < todo.length; i += 3) {
@@ -373,6 +383,7 @@ export async function syncIndexBefore(previousObj, channels, { timeoutMs = 12000
       }));
     }
     writeJSON(STATE_KEY, synced);
+    applyCaptionJournal(obj); // lo editado aquí y aún no publicado no se pierde al adoptar lo remoto
     if (adopted) console.info(`[index] ${adopted} canales tomados del índice compartido (${Date.now() - started} ms).`);
   } catch (err) {
     console.warn('[index] Índice compartido no disponible, se escanea como siempre:', err?.message || err);
@@ -382,7 +393,7 @@ export async function syncIndexBefore(previousObj, channels, { timeoutMs = 12000
 
 /** ¿Quedó una publicación del índice sin terminar (app cerrada, error de red…)? */
 export function isPublishPending() {
-  try { return localStorage.getItem(PUBLISH_PENDING_KEY) === '1'; } catch (_) { return false; }
+  try { return !!localStorage.getItem(PUBLISH_PENDING_KEY); } catch (_) { return false; }
 }
 
 /**
@@ -412,8 +423,12 @@ export async function remoteIndexIds() {
 
 // ───────────────────────── publicar ─────────────────────────
 /** Publica (agrupado) los canales que han cambiado en este equipo. */
-export function schedulePublish(delayMs = 20000) {
-  try { localStorage.setItem(PUBLISH_PENDING_KEY, '1'); } catch (_) {}
+export function schedulePublish(delayMs = 20000, { authoritative = false } = {}) {
+  // authoritative: la biblioteca se acaba de leer entera de Telegram («Actualizar biblioteca» completo),
+  // así que lo local es la verdad y se publica aunque el índice remoto no se haya integrado.
+  try {
+    if (authoritative || localStorage.getItem(PUBLISH_PENDING_KEY) !== '2') localStorage.setItem(PUBLISH_PENDING_KEY, authoritative ? '2' : '1');
+  } catch (_) {}
   clearTimeout(publishTimer);
   publishTimer = setTimeout(() => { publishNow().catch(e => console.warn('[index] publicar falló', e)); }, delayMs);
 }
@@ -442,6 +457,9 @@ export function publishNow() {
     const obj = await deps.kv.get(deps.libKey).catch(() => null);
     if (!obj?.cache) { try { localStorage.removeItem(PUBLISH_PENDING_KEY); } catch (_) {} return; }
     if (!(await ensureIndexChannel(client))) return;
+    let authoritative = false;
+    try { authoritative = localStorage.getItem(PUBLISH_PENDING_KEY) === '2'; } catch (_) {}
+    if (applyCaptionJournal(obj)) await deps.kv.set(deps.libKey, obj).catch(() => {});
     const peer = deps.peerOf(indexChannel);
     const remote = await listRemote({ force: true });
     const synced = readJSON(STATE_KEY, {});
@@ -452,15 +470,19 @@ export function publishNow() {
       const p = channelPayload(chId, entry, obj.metadataMap);
       const hash = payloadHash(p);
       const r = remote.get(chId);
-      if (r && r.hash === hash) { synced[chId] = hash; continue; }
-      // Hay novedades remotas sin integrar: primero se integran (en el próximo arranque).
-      if (r && synced[chId] && synced[chId] !== r.hash) continue;
-      if (r && !synced[chId] && r.top > p.top) continue;
+      if (r && r.hash === hash) { synced[chId] = hash; confirmJournal(p); continue; }
+      // Índice remoto que este equipo no ha integrado (otro equipo lo cambió, o aquí nunca se llegó a
+      // sincronizar ese canal): primero se integra en el próximo arranque. Antes, sin registro de
+      // sincronización y con el mismo último mensaje, se publicaba encima la copia local antigua y se
+      // borraba la buena (así volvía un caption editado en otro equipo). Tras un escaneo completo sí
+      // se publica: lo local acaba de leerse de Telegram.
+      if (r && synced[chId] !== r.hash && !authoritative) continue;
       let attempt = 0;
       while (attempt < 2) {
         try {
           const newId = await uploadShard(client, peer, p, hash);
           synced[chId] = hash;
+          confirmJournal(p);
           uploaded++;
           const old = [r?.msgId, ...(r?.dupes || [])].filter(id => id && id < newId);
           if (old.length) await client.deleteMessages(peer, old, { revoke: true }).catch(() => {});
@@ -493,35 +515,89 @@ export function publishNow() {
 export function noteCaptionEdit(channelId, messageId, caption) {
   const chId = String(channelId || '');
   if (!chId || chId.startsWith('ext-') || !messageId) return;
-  pendingEdits.set(`${chId}:${messageId}`, { chId, m: Number(messageId), c: String(caption || ''), e: Math.floor(Date.now() / 1000) });
+  const ed = { chId, m: Number(messageId), c: String(caption || ''), e: Math.floor(Date.now() / 1000) };
+  pendingEdits.set(`${chId}:${messageId}`, ed);
+  const journal = readJSON(EDIT_JOURNAL_KEY, {});
+  journal[`${chId}:${ed.m}`] = { ...ed, b: 0 };
+  writeJSON(EDIT_JOURNAL_KEY, journal);
   clearTimeout(editTimer);
   editTimer = setTimeout(flushEdits, 3000);
 }
 
 async function flushEdits() {
   if (!deps || !pendingEdits.size) return;
-  const edits = [...pendingEdits.values()];
-  pendingEdits.clear();
+  pendingEdits.clear(); // ya están en el diario; desde ahí se aplican
   const obj = await deps.kv.get(deps.libKey).catch(() => null);
   if (!obj?.cache) return;
-  let changed = 0;
-  for (const ed of edits) {
-    const entry = obj.cache[ed.chId];
-    const idx = entry?.files?.findIndex(f => Number(f.messageId) === ed.m) ?? -1;
-    if (idx < 0) continue;
-    const old = entry.files[idx];
-    const ch = old.channel || { id: ed.chId, title: entry.title };
-    const rec = expandFile(ch, { ...compactFile(old), c: ed.c, e: ed.e });
-    if (!rec.season && !rec.episode && rec.mediaType !== 'movie' && (old.season || old.episode)) {
-      rec.season = old.season; rec.episode = old.episode;
-    }
-    entry.files[idx] = rec;
-    patchSavedTitles(obj.titles, ed.chId, ed.m, rec);
-    changed++;
-  }
-  if (!changed) return;
+  if (!applyCaptionJournal(obj)) return;
   await deps.kv.set(deps.libKey, obj).catch(() => {});
   schedulePublish(15000);
+}
+
+function applyEditToEntry(obj, ed) {
+  const entry = obj?.cache?.[ed.chId];
+  const idx = entry?.files?.findIndex(f => Number(f.messageId) === ed.m) ?? -1;
+  if (idx < 0) return 'missing';
+  const old = entry.files[idx];
+  if (String(old.rawCaption || old.caption || '') === ed.c) return 'same';
+  // Una edición posterior hecha en otro sitio (Telegram u otro equipo) manda sobre la de este diario.
+  if ((Number(old.editDate) || 0) > ed.e) return 'superseded';
+  const ch = old.channel || { id: ed.chId, title: entry.title };
+  const rec = expandFile(ch, { ...compactFile(old), c: ed.c, e: ed.e });
+  if (!rec.season && !rec.episode && rec.mediaType !== 'movie' && (old.season || old.episode)) {
+    rec.season = old.season; rec.episode = old.episode;
+  }
+  entry.files[idx] = rec;
+  patchSavedTitles(obj.titles, ed.chId, ed.m, rec);
+  return 'applied';
+}
+
+/**
+ * Vuelve a aplicar sobre `obj` (library_v2) los captions editados en este equipo que el índice
+ * publicado aún no tiene. Devuelve cuántos archivos ha cambiado. Llamar antes de guardar la biblioteca.
+ */
+export function applyCaptionJournal(obj) {
+  if (!obj?.cache) return 0;
+  const journal = readJSON(EDIT_JOURNAL_KEY, {});
+  const keys = Object.keys(journal);
+  if (!keys.length) return 0;
+  const now = Math.floor(Date.now() / 1000);
+  let changed = 0;
+  let dirty = false;
+  for (const k of keys) {
+    const ed = journal[k];
+    if (!ed || now - (Number(ed.e) || 0) > EDIT_JOURNAL_MAX_AGE) { delete journal[k]; dirty = true; continue; }
+    const res = applyEditToEntry(obj, ed);
+    if (res === 'applied') changed++;
+    else if (res === 'superseded') { delete journal[k]; dirty = true; }
+  }
+  if (dirty) writeJSON(EDIT_JOURNAL_KEY, journal);
+  return changed;
+}
+
+/** ¿Hay captions editados que todavía no se han usado para montar las fichas (agrupación, sección)? */
+export function captionEditsNeedRebuild() {
+  return Object.values(readJSON(EDIT_JOURNAL_KEY, {})).some(ed => ed && !ed.b);
+}
+
+/** Tras montar las fichas: las ediciones anteriores a `sinceSec` ya están reflejadas en ellas. */
+export function markCaptionEditsBuilt(sinceSec) {
+  const journal = readJSON(EDIT_JOURNAL_KEY, {});
+  let dirty = false;
+  for (const ed of Object.values(journal)) if (ed && !ed.b && (Number(ed.e) || 0) <= sinceSec) { ed.b = 1; dirty = true; }
+  if (dirty) writeJSON(EDIT_JOURNAL_KEY, journal);
+}
+
+/** El índice publicado de un canal ya lleva estos captions: se quitan del diario. */
+function confirmJournal(p) {
+  const journal = readJSON(EDIT_JOURNAL_KEY, {});
+  let dirty = false;
+  for (const f of (p?.files || [])) {
+    const k = `${p.id}:${Number(f.m)}`;
+    const ed = journal[k];
+    if (ed && ed.b && String(f.c || '') === ed.c) { delete journal[k]; dirty = true; }
+  }
+  if (dirty) writeJSON(EDIT_JOURNAL_KEY, journal);
 }
 
 // Fichas guardadas para el arranque rápido: el vídeo editado lleva su caption nuevo (antes, tras

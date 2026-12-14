@@ -21,7 +21,7 @@ import { createTelegramClient } from './core/telegram.js';
 import { createTelegramSync, getCachedProfiles } from './sync/telegramSync.js';
 import { loadLibrary, restoreLocalLibraryCache, keepKnownChannels } from './library/channels.js';
 import { buildTitles, scanFiles, mergeMoviesByTmdb, attachAutoCollections, needsTmdbEnrichment } from './library/titles.js';
-import { initLibraryIndex, syncIndexBefore, schedulePublish, markRemovedAll, isPublishPending } from './sync/libraryIndex.js';
+import { initLibraryIndex, syncIndexBefore, schedulePublish, markRemovedAll, isPublishPending, applyCaptionJournal, captionEditsNeedRebuild, markCaptionEditsBuilt } from './sync/libraryIndex.js';
 import { detectLibraryDelta, noteFullDialogScan } from './library/startupDelta.js';
 import { initExternalIndex } from './sync/externalIndex.js';
 import { initUploadRefresh, channelsForTargets } from './library/uploadRefresh.js';
@@ -216,6 +216,8 @@ async function refreshLibrary(tg, { force = false, onProgress, targets = null, q
   CHANNELS_CACHE = channels;
   // Lo que otros equipos ya escanearon e identificaron (índice compartido por canal en Telegram)
   if (!force && (!quick || quickChannels)) previousObj = await syncIndexBefore(previousObj, channels);
+  const buildStartedAt = Math.floor(Date.now() / 1000); // captions editados aquí y no publicados: entran en las fichas
+  if (!force) applyCaptionJournal(previousObj);
   if (!quick && !channels.incomplete) noteFullDialogScan(channels).catch(() => {});
   if (quick && targets) perfLog(`[bgLibrary] Actualización rápida tras publicar: ${targets.size} canal(es), sin releer diálogos.`);
   const savedObj = force ? null : previousObj;
@@ -295,8 +297,11 @@ async function refreshLibrary(tg, { force = false, onProgress, targets = null, q
     if (validChannelIds.has(String(chId))) cleanedCache[chId] = data;
   }
   const titlesForCache = titles.filter(t => !isExternalTitle(t)).map(t => ({ ...t, channel: t.channel ? { id: t.channel.id, name: t.channel.name, title: t.channel.title, category: t.channel.category, group: t.channel.group } : null }));
-  await kv.set(LIB_KEY, { titles: titlesForCache, cache: cleanedCache, channels: allChannels, sig, metadataMap, episodeOverrides, savedAt: Date.now() }).catch(e => console.warn('[kv]', e));
-  schedulePublish();
+  const libToSave = { titles: titlesForCache, cache: cleanedCache, channels: allChannels, sig, metadataMap, episodeOverrides, savedAt: Date.now() };
+  applyCaptionJournal(libToSave); // ediciones hechas durante el escaneo
+  await kv.set(LIB_KEY, libToSave).catch(e => console.warn('[kv]', e));
+  markCaptionEditsBuilt(buildStartedAt);
+  schedulePublish(20000, { authoritative: force });
   return { titles, sig };
 }
 
@@ -543,11 +548,12 @@ function startBackgroundLibraryCheck(tg, { force = false, targets = null, fullDi
         perfLog(`[bgLibrary] Arranque por diferencias: ${delta.mode}${delta.reason ? ` (${delta.reason})` : ''}${delta.changed ? `, ${delta.changed} canal(es)` : ''}.`);
       }
       let titles;
-      if (delta?.mode === 'unchanged') {
+      // Un caption editado (p. ej. datos del evento de deportes) cambia la ficha del vídeo: se rehace aunque no haya novedades
+      if (delta?.mode === 'unchanged' && !captionEditsNeedRebuild()) {
         titles = TITLES_CACHE; // ni se lee ni se reescribe la biblioteca: la Home sigue tal cual
         if (isPublishPending()) schedulePublish();
       } else {
-        const refreshed = await refreshLibrary(tg, { force, onProgress, targets, quickChannels: delta?.mode === 'quick' ? delta.channels : null });
+        const refreshed = await refreshLibrary(tg, { force, onProgress, targets, quickChannels: (delta?.mode === 'quick' || delta?.mode === 'unchanged') ? delta.channels : null });
         titles = attachAutoCollections(mergeMoviesByTmdb(applyOverridesAndUnbundle(refreshed.titles || [])));
       }
       TITLES_CACHE = titles;
