@@ -112,8 +112,10 @@ export function eventToFields(e = {}) {
     date: strOrEmpty(e.dateEvent),
     result: hs !== '' && as !== '' ? `${hs}-${as}` : '',
     venue: strOrEmpty(e.strVenue),
+    leagueId: strOrEmpty(e.idLeague),
     leagueBadge: strOrEmpty(e.strLeagueBadge),
-    image: strOrEmpty(e.strThumb) || strOrEmpty(e.strPoster) || strOrEmpty(e.strSquare),
+    // Póster vertical primero: es el formato de las portadas del carrusel (como las series)
+    image: strOrEmpty(e.strPoster) || strOrEmpty(e.strThumb) || strOrEmpty(e.strSquare),
     homeBadge: strOrEmpty(e.strHomeTeamBadge),
     awayBadge: strOrEmpty(e.strAwayTeamBadge),
   };
@@ -239,4 +241,22 @@ export async function searchTeam(name) {
     badge: strOrEmpty(t.strBadge),
     country: strOrEmpty(t.strCountry),
   };
+}
+
+/**
+ * Imágenes de una competición en TheSportsDB: póster vertical, escudo, logo y fondo.
+ * Una sola consulta (lookupleague.php); {} si no hay o falla.
+ */
+export async function leagueArt(leagueId) {
+  const id = String(leagueId || '').trim();
+  if (!/^\d+$/.test(id)) return {};
+  try {
+    const l = (await getJson(`lookupleague.php?id=${id}`))?.leagues?.[0] || {};
+    return {
+      poster: strOrEmpty(l.strPoster),
+      badge: strOrEmpty(l.strBadge),
+      logo: strOrEmpty(l.strLogo),
+      fanart: strOrEmpty(l.strFanart1),
+    };
+  } catch (_) { return {}; }
 }
