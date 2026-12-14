@@ -15,10 +15,11 @@ import {
   SPORT_PARTS, buildSportsCaption, buildSportsFileName, sportsSectionName, autoSportsSynopsis,
   guessDateFromName, guessPartFromName, guessTeamsFromName, seasonLabelFor,
 } from '../upload/sportsCaption.js';
-import { captionFields, isoDate, normArt } from '../sports/sportsArtKeys.js';
+import { captionFields, isoDate, normArt, fileMatchKey, matchKey, competitionKey } from '../sports/sportsArtKeys.js';
+import { carryArtEntry, competitionArtEntry } from '../sports/sportsArtStore.js';
 import { ownSportsChannel } from './sportsArtModal.js';
-import { saveSportsArt } from '../sports/sportsArtSync.js';
-import { SPORT_CHOICES, searchMatch, searchTeam } from '../sports/sportsDb.js';
+import { saveSportsArt, schedulePublish } from '../sports/sportsArtSync.js';
+import { SPORT_CHOICES, searchMatch, searchTeam, leagueArt } from '../sports/sportsDb.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const VIDEO_EXT_RE = /\.(mkv|mp4|avi|mov|m4v|webm|ts|m2ts|wmv)$/i;
@@ -273,12 +274,27 @@ export function showSportsInfoModal({ title: t, file = null, tg = null, onSaved 
   const images = $('si-db-images');
   const dbBusy = (on) => ['si-find-match', 'si-find-teams'].forEach(id => { const b = $(id); if (b) b.disabled = on; });
 
+  const thumbHtml = (url) => url ? `<img src="${esc(url)}/tiny" alt="" referrerpolicy="no-referrer" style="width:34px;height:48px;object-fit:cover;border-radius:3px;flex:0 0 auto;" onerror="this.remove()">` : '';
   const showImageOptions = (ev) => {
-    const opts = [];
-    if (ev.leagueBadge) opts.push(`<label style="display:flex;gap:0.45rem;align-items:center;cursor:pointer;"><input type="checkbox" data-focusable id="si-img-comp" /> Usar el escudo de «${esc(ev.league)}» como portada de la competición</label>`);
-    if (ev.image) opts.push(`<label style="display:flex;gap:0.45rem;align-items:center;cursor:pointer;"><input type="checkbox" data-focusable id="si-img-match" /> Usar la imagen de TheSportsDB como imagen del partido</label>`);
-    images.innerHTML = opts.join('');
-    images.hidden = !opts.length || !channel;
+    const render = () => {
+      const opts = [];
+      const comp = ev.leaguePoster || ev.leagueBadge;
+      if (comp) opts.push(`<label style="display:flex;gap:0.45rem;align-items:center;cursor:pointer;"><input type="checkbox" data-focusable id="si-img-comp" />${thumbHtml(comp)} Usar ${ev.leaguePoster ? 'el póster' : 'el escudo'} de «${esc(ev.league)}» como portada de la competición</label>`);
+      if (ev.image) opts.push(`<label style="display:flex;gap:0.45rem;align-items:center;cursor:pointer;"><input type="checkbox" data-focusable id="si-img-match" />${thumbHtml(ev.image)} Usar el póster de TheSportsDB como imagen del partido</label>`);
+      const was = { comp: $('si-img-comp')?.checked, match: $('si-img-match')?.checked };
+      images.innerHTML = opts.join('');
+      if (was.comp && $('si-img-comp')) $('si-img-comp').checked = true;
+      if (was.match && $('si-img-match')) $('si-img-match').checked = true;
+      images.hidden = !opts.length || !channel;
+    };
+    render();
+    // Póster vertical de la competición (una consulta más); si no hay, se queda el escudo
+    if (ev.leagueId && ev.leaguePoster === undefined) {
+      leagueArt(ev.leagueId).then(a => {
+        ev.leaguePoster = a.poster || '';
+        if (picked === ev && overlay.isConnected) render();
+      });
+    }
   };
 
   const applyEvent = (ev) => {
@@ -374,7 +390,7 @@ export function showSportsInfoModal({ title: t, file = null, tg = null, onSaved 
       sections.add(sportsSectionName(d));
       if (finalCaption.trim() !== fileCaption(f).trim()) items.push({ file: f, finalCaption });
     }
-    const wantComp = $('si-img-comp')?.checked && picked?.leagueBadge;
+    const wantComp = $('si-img-comp')?.checked && (picked?.leaguePoster || picked?.leagueBadge);
     const wantMatch = $('si-img-match')?.checked && picked?.image;
     if (!items.length && !wantComp && !wantMatch) { status.textContent = 'No hay cambios que guardar.'; return; }
 
@@ -383,6 +399,13 @@ export function showSportsInfoModal({ title: t, file = null, tg = null, onSaved 
     status.textContent = items.length ? `Guardando ${items.length} vídeo(s) en Telegram…` : 'Guardando imágenes…';
     const notes = [];
     try {
+      // Claves de las portadas ANTES de reescribir los captions (al cambiar equipos, fecha o
+      // competición cambia la clave y la portada se quedaba atrás)
+      const oldComp = competitionArtEntry(t);
+      const carries = items.map(({ file: f }) => {
+        const d = dataFor(f);
+        return { from: fileMatchKey(f), to: matchKey(d), fields: { kind: 'match', sport: d.sport || '', competition: d.competition || '', date: d.date || '', home: d.home || '', away: d.away || '', eventName: d.eventName || '' } };
+      });
       if (items.length) {
         const res = await bulkEditMessageCaptions({ client, tg, title: t, items, taskTitle: 'Datos del evento', statusEl: status });
         if (res.failedCount) {
@@ -390,10 +413,17 @@ export function showSportsInfoModal({ title: t, file = null, tg = null, onSaved 
           notes.push(`No se pudieron guardar ${res.failedCount} vídeo(s)${why ? `: ${why}` : ''}.`);
         }
       }
+      let carried = false;
+      for (const c of carries) carried = carryArtEntry(c.from, c.to, c.fields) || carried;
+      const cc = common();
+      if (oldComp && cc.competition) {
+        carried = carryArtEntry(oldComp.key, competitionKey(cc.sport, cc.competition), { kind: 'competition', sport: cc.sport || '', competition: cc.competition }) || carried;
+      }
+      if (carried) schedulePublish();
       const f = fileByKey(currentKey);
       const d = dataFor(f);
       if (wantComp) {
-        const r = await saveSportsArt({ kind: 'competition', sport: d.sport, competition: d.competition }, { url: picked.leagueBadge, channel }).catch(e => ({ message: String(e?.message || e) }));
+        const r = await saveSportsArt({ kind: 'competition', sport: d.sport, competition: d.competition }, { url: picked.leaguePoster || picked.leagueBadge, channel }).catch(e => ({ message: String(e?.message || e) }));
         if (r?.message) notes.push(`Portada: ${r.message}`);
       }
       if (wantMatch) {
