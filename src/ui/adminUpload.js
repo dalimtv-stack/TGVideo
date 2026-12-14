@@ -5,7 +5,9 @@ import { promptTelegramAccountType, renderAccountSelectorInline } from "./telegr
 import { getTelegramAccountType, setTelegramAccountType, hasConfiguredTelegramAccountType } from "../settings/account.js";
 import { Buffer } from 'buffer';
 import { Api, helpers } from 'telegram';
-import { loadLibrary } from '../library/channels.js';
+import { populateChannelSelect } from './uploadChannels.js';
+import { openSportsUploadForm } from './sportsUpload.js';
+import { probeVideo } from '../upload/videoProbe.js';
 import { buildStandardCaption, prettyName, parseEpisode, isSeriesSynopsis, isGenericEpisodeTitle } from '../library/parse.js';
 import { seriesNameFromFile } from '../library/titles.js';
 import { fetchTmdbFullDetails, fetchSeasonEpisodes } from '../metadata/tmdb.js';
@@ -106,93 +108,7 @@ export async function ensureConnected(client) {
   } catch (_) {}
 }
 
-export async function probeVideo(file, timeoutMs = 8000) {
-  // Archivo remoto (Jellyfin o URL directa): datos conocidos sin abrir el vídeo ni descargarlo
-  if (file?.isRemote && typeof file.probe === 'function') {
-    return file.probe().catch(() => ({ duration: 0, width: 0, height: 0, thumb: null }));
-  }
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      try { clearTimeout(timer); } catch (_) {}
-      try { video.removeAttribute('src'); video.load(); } catch (_) {}
-      try { if (url) URL.revokeObjectURL(url); } catch (_) {}
-      resolve(result);
-    };
-    const timer = setTimeout(() => {
-      finish({ duration: 0, width: 0, height: 0, thumb: null });
-    }, timeoutMs);
-    const video = document.createElement('video');
-    video.preload = 'metadata';
-    video.muted = true;
-    video.playsInline = true;
-    let url = '';
-    try {
-      url = URL.createObjectURL(file);
-    } catch (_) {
-      return finish({ duration: 0, width: 0, height: 0, thumb: null });
-    }
-    video.onerror = () => {
-      finish({ duration: 0, width: 0, height: 0, thumb: null });
-    };
-    video.onloadedmetadata = () => {
-      const duration = Number.isFinite(video.duration) ? Math.round(video.duration) : 0;
-      const width = video.videoWidth || 0;
-      const height = video.videoHeight || 0;
-      if (!width || !height) {
-        return finish({ duration, width, height, thumb: null });
-      }
-      const seekTime = Math.min(Math.max(1, Math.floor((duration || 10) * 0.1)), 15);
-      try {
-        video.currentTime = seekTime;
-      } catch (_) {
-        return finish({ duration, width, height, thumb: null });
-      }
-    };
-    video.onseeked = () => {
-      try {
-        const w = video.videoWidth;
-        const h = video.videoHeight;
-        if (w && h) {
-          const maxDim = 320;
-          let tw = w;
-          let th = h;
-          if (tw > th && tw > maxDim) {
-            th = Math.round((th * maxDim) / tw);
-            tw = maxDim;
-          } else if (th > maxDim) {
-            tw = Math.round((tw * maxDim) / th);
-            th = maxDim;
-          }
-          const canvas = document.createElement('canvas');
-          canvas.width = tw;
-          canvas.height = th;
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.drawImage(video, 0, 0, tw, th);
-            canvas.toBlob((blob) => {
-              if (blob) {
-                // GramJS uploads.ts espera un objeto File del navegador
-                const thumbFile = new File([blob], 'thumb.jpg', { type: 'image/jpeg' });
-                return finish({ duration: Math.round(video.duration || 0), width: w, height: h, thumb: thumbFile });
-              }
-              finish({ duration: Math.round(video.duration || 0), width: w, height: h, thumb: null });
-            }, 'image/jpeg', 0.8);
-            return;
-          }
-        }
-      } catch (_) {}
-      finish({ duration: Math.round(video.duration || 0), width: video.videoWidth || 0, height: video.videoHeight || 0, thumb: null });
-    };
-    try {
-      video.src = url;
-    } catch (_) {
-      finish({ duration: 0, width: 0, height: 0, thumb: null });
-    }
-  });
-}
+export { probeVideo };
 
 export function fitTelegramCaption(caption, maxLen = 1024) {
   const str = String(caption ?? '').trim();
@@ -255,6 +171,7 @@ export async function renderUploadTab({ mainPanel, client, tg, sync = null }) {
       <div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;">
         <input type="file" id="upload-file-input" accept="video/*,.mkv,.mp4,.avi,.mov,.m4v,.webm,.ts,.m2ts" multiple style="display:none;" />
         <button class="btn-primary" data-focusable id="btn-select-file">Cargar vídeo(s) del disco</button>
+        <button class="btn-secondary" data-focusable id="btn-select-sports">⚽ Subir deporte / partido</button>
         <button class="btn-secondary" data-focusable id="btn-jellyfin-url">Subir desde Jellyfin</button>
         <button class="btn-secondary" data-focusable id="btn-direct-url">Subir desde URL</button>
       </div>
@@ -266,7 +183,14 @@ export async function renderUploadTab({ mainPanel, client, tg, sync = null }) {
   const selectFileBtn = document.getElementById('btn-select-file');
   const fileInput = document.getElementById('upload-file-input');
   const workspace = document.getElementById('admin-upload-workspace');
+  let sportsPick = false; // «Subir deporte»: los archivos elegidos van directos al formulario de deportes
   selectFileBtn?.addEventListener('click', () => {
+    sportsPick = false;
+    if (fileInput) fileInput.value = '';
+    fileInput?.click();
+  });
+  document.getElementById('btn-select-sports')?.addEventListener('click', () => {
+    sportsPick = true;
     if (fileInput) fileInput.value = '';
     fileInput?.click();
   });
@@ -299,7 +223,9 @@ export async function renderUploadTab({ mainPanel, client, tg, sync = null }) {
         });
       }
 
-      if (files.length === 1) {
+      if (sportsPick) {
+        await openSportsForm({ workspace, files, client, tg, sync: activeSync });
+      } else if (files.length === 1) {
         await renderSingleFileUploadForm({ workspace, file: files[0], client, tg, sync: activeSync });
       } else {
         await renderMultiFileUploadForm({ workspace, files, client, tg, sync: activeSync });
@@ -321,6 +247,14 @@ export async function renderUploadTab({ mainPanel, client, tg, sync = null }) {
       }
     }
   });
+}
+
+/** Formulario de deportes (uno o varios archivos); «Película / Serie» vuelve al formulario normal. */
+function openSportsForm({ workspace, files, client, tg, sync = null, preselectChannelId = '' }) {
+  const onBack = () => (files.length === 1
+    ? renderSingleFileUploadForm({ workspace, file: files[0], client, tg, sync })
+    : renderMultiFileUploadForm({ workspace, files, client, tg, sync }));
+  return openSportsUploadForm({ workspace, files, client, tg, sync, preselectChannelId, onBack, deps: { startBackgroundUpload, isVideoFile } });
 }
 
 /** Formulario para un único archivo */
@@ -352,6 +286,7 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg, sync = 
             <option value="movie" ${!isEp ? 'selected' : ''}>Película</option>
             <option value="tv" ${isEp ? 'selected' : ''}>Serie / TV</option>
             <option value="collection">Colección</option>
+            <option value="sport">Deporte / Partido</option>
           </select>
           <input type="text" class="admin-input" data-focusable id="upload-tmdb-query" value="${esc(cleanName)}" placeholder="Título o ID de TMDB (ej. Matrix o 603)" />
           <button class="btn-primary" data-focusable id="btn-run-tmdb-search" style="flex:0 0 auto;">Buscar</button>
@@ -499,7 +434,9 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg, sync = 
 
   await populateChannelSelect('upload-target-channel', client, isEp ? 'Series' : 'Películas');
   triggerResumeCheck().catch(() => {});
+  const toSports = (channelId = '') => openSportsForm({ workspace, files: [file], client, tg, sync, preselectChannelId: channelId });
   document.getElementById('upload-tmdb-type')?.addEventListener('change', (e) => {
+    if (e.target?.value === 'sport') { toSports(); return; }
     const isTv = e.target?.value === 'tv';
     populateChannelSelect('upload-target-channel', client, isTv ? 'Series' : 'Películas').then(() => triggerResumeCheck());
   });
@@ -507,6 +444,7 @@ async function renderSingleFileUploadForm({ workspace, file, client, tg, sync = 
     const targetSelect = document.getElementById('upload-target-channel');
     const selectedOpt = targetSelect?.selectedOptions?.[0];
     const cat = selectedOpt?.dataset?.category;
+    if (cat === 'Deportes') { toSports(targetSelect.value); return; } // canal de deportes → formulario de partido
     const secInput = document.getElementById('meta-section');
     if (secInput && !secInput.value && (cat === 'Series' || isEp)) {
       secInput.value = document.getElementById('upload-tmdb-query')?.value?.trim() || detectedSeriesName || cleanName;
@@ -611,6 +549,7 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg, sync = 
             <option value="tv" selected>Serie / TV</option>
             <option value="movie">Película</option>
             <option value="collection">Colección</option>
+            <option value="sport">Deporte / Partido</option>
           </select>
           <input type="text" class="admin-input" data-focusable id="upload-tmdb-query" value="${esc(cleanName)}" placeholder="Título de la serie en TMDB" />
           <button class="btn-primary" data-focusable id="btn-run-tmdb-search" style="flex:0 0 auto;">Buscar</button>
@@ -712,6 +651,11 @@ async function renderMultiFileUploadForm({ workspace, files, client, tg, sync = 
   updateMultiAccountSelector();
 
   await populateChannelSelect('upload-target-channel', client, 'Series');
+  const toSports = (channelId = '') => openSportsForm({ workspace, files, client, tg, sync, preselectChannelId: channelId });
+  document.getElementById('upload-tmdb-type')?.addEventListener('change', (e) => { if (e.target?.value === 'sport') toSports(); });
+  document.getElementById('upload-target-channel')?.addEventListener('change', (e) => {
+    if (e.target?.selectedOptions?.[0]?.dataset?.category === 'Deportes') toSports(e.target.value);
+  });
   document.getElementById('btn-start-multi-upload')?.addEventListener('click', async () => {
     const targetSelect = document.getElementById('upload-target-channel');
     const targetChannelId = targetSelect?.value;
@@ -902,25 +846,6 @@ function setupTmdbSearch(initialQuery, file = null, onDetailsFetched = null, cli
   // Si se dispone de un término inicial de al menos 2 caracteres, ejecutar búsqueda inicial automáticamente
   if (initialQuery && String(initialQuery).trim().length >= 2) {
     executeSearch().catch(() => {});
-  }
-}
-
-async function populateChannelSelect(selectId, client, preferredCat = 'Películas') {
-  const select = document.getElementById(selectId);
-  if (!select) return;
-  try {
-    const channels = await loadLibrary(client);
-    const tgChannels = (channels || []).filter(c => !c.isExternal && c.category && ['Películas', 'Series', 'Deportes', 'Música'].includes(c.category));
-    if (!tgChannels.length) {
-      select.innerHTML = '<option value="">No se encontraron canales ::tgstorage</option>';
-      return;
-    }
-    select.innerHTML = tgChannels.map(c => `
-      <option value="${c.id}" data-macro="${c.macro ? 'true' : 'false'}" data-category="${esc(c.category || '')}" data-group="${esc(c.group || '')}" data-name="${esc(c.name || '')}" ${c.category === preferredCat ? 'selected' : ''}>${esc(c.title)} (${c.category}${c.macro ? ' · Macro' : ''})</option>
-    `).join('');
-  } catch (err) {
-    console.warn('[adminUpload] Error cargando canales', err);
-    select.innerHTML = '<option value="">Error cargando canales</option>';
   }
 }
 
