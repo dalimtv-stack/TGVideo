@@ -91,6 +91,11 @@ export function parseCaption(text = '') {
     ) {
       out.episodeTitle = v;
     }
+    else if (k === 'parte') {
+      // Vídeos deportivos: "Parte: 1ª parte" / "Resumen" (no confundir con "Partes:" de la subida por partes)
+      out.part = v;
+      if (!out.episodeTitle) out.episodeTitle = v;
+    }
     else if (k === 'título' || k === 'titulo') {
       out.title = v;
       if (!out.episodeTitle) out.episodeTitle = v;
