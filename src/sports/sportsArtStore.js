@@ -88,6 +88,27 @@ export function putArtEntry(entry) {
   return e;
 }
 
+/**
+ * Lleva la portada de una clave a otra cuando cambian los datos de un partido o el nombre de la
+ * competición («Datos del evento»): sin esto la imagen se quedaba en la clave antigua y la ficha
+ * aparecía sin portada. Reutiliza las mismas fotos de Telegram (vt / ch) y la imagen ya guardada
+ * en este equipo. Solo copia si la clave nueva aún no tiene imagen. Devuelve true si copió.
+ */
+export function carryArtEntry(oldKey, newKey, fields = {}) {
+  if (!oldKey || !newKey || oldKey === newKey) return false;
+  const from = state.items[oldKey];
+  if (!hasImage(from) || hasImage(state.items[newKey])) return false;
+  const oldUrl = artUrlOf(from);
+  const { deleted, ...rest } = from;
+  const e = putArtEntry({ ...rest, ...fields, key: newKey, ts: Date.now() });
+  const newUrl = artUrlOf(e);
+  if (oldUrl && newUrl && oldUrl !== newUrl) {
+    if (imgMem.has(oldUrl)) rememberArtImage(newUrl, imgMem.get(oldUrl));
+    else imgKV.get(oldUrl).then(v => { if (v?.dataUrl) rememberArtImage(newUrl, v.dataUrl); }).catch(() => {});
+  }
+  return true;
+}
+
 export function getArtEntry(key) {
   const e = key ? state.items[key] : null;
   return e && !e.deleted ? e : null;
@@ -149,6 +170,12 @@ export function matchArtUrl(f) {
  */
 export function sharedArtFor(t) {
   if (t?.tipo !== 'deporte' || t.id == null) return null;
+  if (t.isSportsMatch) {
+    // Partido dentro de una competición (sportsMatches.js): su imagen propia o, si no, la de la competición
+    for (const f of (t.archivos || [])) { const u = matchArtUrl(f); if (u) return { poster: u }; }
+    const comp = artUrlOf(competitionArtEntry(t));
+    return comp ? { poster: comp } : null;
+  }
   registry.set(String(t.id), t);
   if (t.channel?.id && !t.channel.isExternal && !channelsSeen.has(String(t.channel.id))) {
     channelsSeen.add(String(t.channel.id));
