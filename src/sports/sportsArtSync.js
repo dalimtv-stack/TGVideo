@@ -12,7 +12,7 @@
 // que aparezca en pantalla (una sola búsqueda por hashtag); las nuevas llegan con el escaneo normal.
 import { Api } from 'telegram';
 import { getIndexTarget, getIndexDeps, setSportsArtFileListener, listRemote } from '../sync/libraryIndex.js';
-import { optimizeImageTo800px } from '../metadata/posterCache.js';
+import { optimizeImageTo800px, fetchPosterBlob } from '../metadata/posterCache.js';
 import {
   getArtState, mergeArtItems, putArtEntry, getArtEntry, setRemoteMsgId, artUrlOf, rememberArtImage,
   setArtDownloader, setSportsChannelHook, noteSportsArtMessage,
@@ -125,12 +125,13 @@ async function toUploadJpeg(blob) {
   }
 }
 
-/** Intenta descargar una URL externa (puede fallar por CORS o por ser http desde https). */
+/**
+ * Descarga una URL externa con la misma ruta que las portadas de películas (posterCache.js):
+ * fetch con CORS y, en el APK, CapacitorHttp si la web no lo permite.
+ */
 async function fetchImage(url) {
   try {
-    const res = await withTimeout(fetch(url, { mode: 'cors' }), 15000);
-    if (!res.ok) return null;
-    const blob = await res.blob();
+    const blob = await withTimeout(fetchPosterBlob(url), 20000);
     return blob?.size && /^image\//.test(blob.type || 'image/') ? blob : null;
   } catch (_) {
     return null;

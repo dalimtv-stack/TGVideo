@@ -223,6 +223,25 @@ export function rememberArtImage(url, dataUrl) {
   imgKV.set(url, { dataUrl, at: Date.now() }).catch(() => {});
 }
 
+/** Imagen tgart: ya en memoria de este equipo ('' si no); no lee IndexedDB ni descarga. */
+export function peekArtImage(url) { return (url && imgMem.get(url)) || ''; }
+
+/**
+ * Sube a memoria las imágenes tgart: guardadas en este equipo (IndexedDB), sin descargar nada.
+ * Lo llama posterCache.prewarmPosterCache() al arrancar para que las portadas de deportes salgan
+ * al momento, igual que las de películas y series.
+ */
+export async function warmArtImages(urls = []) {
+  const todo = [...new Set(urls)].filter(u => typeof u === 'string' && u.startsWith('tgart:') && !imgMem.has(u));
+  if (!todo.length) return 0;
+  let n = 0;
+  await Promise.all(todo.map(async (u) => {
+    const saved = await imgKV.get(u).catch(() => null);
+    if (saved?.dataUrl) { imgMem.set(u, saved.dataUrl); n++; }
+  }));
+  return n;
+}
+
 /** tgart: → data URL (memoria, IndexedDB o descarga de Telegram). null si no se puede. */
 export async function resolveArtImage(url) {
   if (imgMem.has(url)) return imgMem.get(url);
