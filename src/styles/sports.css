@@ -505,3 +505,17 @@ body.exoplayer-active .live-player { background: transparent; }
   .sports-guide-sources-overlay .sports-links-config-item { flex-direction: column; align-items: stretch; }
   .sports-guide-sources-overlay .sports-links-config-btns { flex-wrap: wrap; }
 }
+
+/* ───── Portadas de deportes (sportsArtModal.js y lista de partidos de la ficha) ───── */
+.sports-art { display: flex; flex-direction: column; gap: 0.55rem; min-width: min(30rem, 86vw); }
+.sports-art-preview { align-self: center; width: 9.5rem; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; background: rgba(255,255,255,0.06); display: flex; align-items: center; justify-content: center; color: #888; font-size: 0.85rem; }
+.sports-art-preview.is-wide { width: 16rem; aspect-ratio: 16 / 9; }
+.sports-art-preview img { width: 100%; height: 100%; object-fit: cover; }
+.sports-art-help { color: #aaa; font-size: 0.85rem; line-height: 1.45; margin: 0; }
+.sports-art-label { color: #ddd; font-size: 0.85rem; }
+.sports-art input[type="url"] { padding: 0.55rem 0.8rem; border-radius: 8px; border: 1px solid #444; background: #1a1a1a; color: #fff; font-size: 0.95rem; }
+.sports-art input[type="file"] { color: #ccc; font-size: 0.85rem; }
+.sports-art input:focus, .sports-art button:focus { outline: 3px solid #fff; outline-offset: 2px; }
+.sports-art-status { min-height: 1.2em; color: #fbbf24; font-size: 0.85rem; margin: 0; }
+.sports-art-actions { display: flex; gap: 0.6rem; flex-wrap: wrap; justify-content: flex-end; }
+.ep .sports-match-thumb { flex: 0 0 auto; width: 7.5rem; aspect-ratio: 16 / 9; border-radius: 6px; object-fit: cover; background: rgba(255,255,255,0.06); }
