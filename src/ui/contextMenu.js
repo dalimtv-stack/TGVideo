@@ -14,6 +14,7 @@ import { extractTitleAndYear, extractTitlesFromCaption } from '../metadata/tmdb.
 import { showMetadataModal } from './metadataModal.js';
 import { createKV } from '../core/kv.js';
 import { removeOverrides } from '../metadata/overrides.js';
+import { refreshCaptionsFromTelegram } from '../sync/libraryIndex.js';
 import { showEditCaptionModal } from './editCaptionModal.js';
 import { showForwardModal } from './forwardModal.js';
 import { isMultiPartDownloadFile, canDownloadMultiPart, downloadMultiPartFile, MULTIPART_DOWNLOAD_WARNING } from './multiPartDownload.js';
@@ -1189,7 +1190,10 @@ export function showContextMenuForElement(sourceEl, coords = null) {
           detail: { titleId: targetTitle?.id, channelId },
         }));
 
-        alert('Identificación guardada eliminada con éxito de la caché local y de Telegram.');
+        // 9. Captions releídos de Telegram (sin escanear el canal) y Home rehecha con ellos
+        const fresh = await refreshCaptionsFromTelegram(channelId, targetFiles.map(f => f?.messageId)).catch(() => 0);
+        currentConfig.reloadHome?.();
+        alert(`Identificación guardada eliminada con éxito de la caché local y de Telegram.${fresh ? `\n${fresh} vídeo(s) tenían datos antiguos: se han actualizado con los de Telegram.` : ''}`);
       } catch (err) {
         console.error('[contextMenu] Error borrando identificación', err);
         alert(`Error al borrar identificación: ${err?.message || err}`);

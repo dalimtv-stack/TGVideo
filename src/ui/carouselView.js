@@ -625,7 +625,7 @@ export function mountCarousel(host, { items: rawItems, mode = 'posters', initial
     center(smooth);
     titleEl.textContent = displayName(t);
     metaEl.innerHTML = metaHtml(t);
-    synEl.textContent = synopsisOf(t) || 'Sin sinopsis disponible.';
+    synEl.textContent = synopsisOf(t) || (t?.tipo === 'deporte' ? '' : 'Sin sinopsis disponible.');
     countEl.textContent = `${cur + 1} / ${items.length}`;
 
     if (t?.metadata && !t.metadata.hasImdbRating) {

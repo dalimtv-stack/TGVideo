@@ -869,3 +869,57 @@ html.skin-androidtv .tv-sheet .news-settings-form { scroll-padding: 1.5rem 0 cal
    ampliado (scale) del botón «Guardar» y de las filas no quede recortado por el borde */
 html.skin-androidtv .tv-sheet .skin-settings-form,
 html.skin-androidtv .tv-sheet .news-settings-form { padding: 0 1rem !important; margin: 0 -1rem !important; }
+
+/* ===== Ficha (detalle) en Android TV =====
+   La parte de arriba (Volver, cartel, título, Reproducir, temporadas) queda fija y solo se desplaza
+   la lista de episodios / versiones / películas de la saga. Así el último elemento no queda cortado
+   por abajo y el botón «Volver» nunca sale recortado al subir. */
+html.skin-androidtv .screen.detail {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  overflow: clip; /* tampoco se desplaza por programa (scrollIntoView): «Volver» siempre entero */
+}
+/* Cartel limitado para que con escalas grandes siga quedando sitio para la lista */
+html.skin-androidtv .screen.detail .lib-card-poster.big {
+  height: min(calc(290px * var(--ui-font-scale, 1)), 36vh);
+  width: min(calc(200px * var(--ui-font-scale, 1)), calc(36vh * 200 / 290));
+}
+html.skin-androidtv .screen.detail > .detail-nav-bar,
+html.skin-androidtv .screen.detail > .detail-head,
+html.skin-androidtv .screen.detail > .seasons-bar,
+html.skin-androidtv .screen.detail > #d-list-title { flex: 0 0 auto; }
+html.skin-androidtv .screen.detail > .detail-head { margin-bottom: 1rem; }
+html.skin-androidtv .screen.detail > .seasons-bar { margin: 0.4rem 0 0.6rem; }
+html.skin-androidtv .screen.detail > #d-list-title { margin-bottom: 0.3rem; }
+html.skin-androidtv .screen.detail > .ep-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  /* Aire para el contorno y el brillo del foco (outline 3px + 2px + sombra), sin recortes */
+  padding: 12px 16px 6vh;
+  margin: 0 -16px;
+  max-width: calc(900px + 32px);
+  scroll-padding: 14px 0 6vh;
+}
+html.skin-androidtv .screen.detail > .ep-list::-webkit-scrollbar { display: none; }
+html.skin-androidtv .screen.detail > .ep-list > * { flex-shrink: 0; }
+
+/* Botón Reproducir / Continuar: sigue la escala «Portadas y letras» como el resto de la ficha
+   (misma altura que los botones redondos de Favoritos, Visto y Tráiler) */
+html.skin-androidtv .detail #d-play {
+  height: calc(44px * var(--ui-scale, 1.32));
+  padding: 0 calc(1.8rem * var(--ui-font-scale, 1));
+  font-size: calc(1.05rem * var(--ui-font-scale, 1));
+  border-radius: calc(6px * var(--ui-font-scale, 1));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}

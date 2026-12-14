@@ -6,11 +6,19 @@
 // que la pantalla de ficha normal (libraryViews.showDetail) sabe abrir y reproducir.
 // Sin DOM.
 import { captionFields, isoDate, fileMatchKey, normArt } from './sportsArtKeys.js';
-import { sportsVideoLabel } from '../upload/sportsCaption.js';
+import { sportsVideoLabel, autoSportsSynopsis } from '../upload/sportsCaption.js';
 
 const fileCaption = (f) => f?.rawCaption || f?.caption || '';
 const uploadMs = (f) => { const n = Number(f?.date) || 0; return n && n < 1e12 ? n * 1000 : n; };
 const PART_TAIL_RE = /\s+-\s+(?:partido completo|completo|\d+\s*[ªº]?\s*parte|primera parte|segunda parte|pr[oó]rroga|penaltis|previa|resumen|post\s*partido|highlights)\b.*$/i;
+// Sinopsis automática («Mundial 2026 · Final · España - Argentina · 19/07/2026»): repite el título y la
+// línea de fecha · ronda · competición, así que no se muestra. Una escrita a mano sí.
+function realSynopsis(c) {
+  const syn = String(c.sinopsis || '').trim();
+  if (!syn) return '';
+  const auto = autoSportsSynopsis({ competition: c.competicion, round: c.jornada || c.ronda, home: c.local, away: c.visitante, eventName: c.evento, date: isoDate(c.fecha) });
+  return normArt(syn) === normArt(auto) ? '' : syn;
+}
 const esDate = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : '');
 
 /** Día del partido (caption «Fecha:»; si no, día de subida) → "aaaa-mm-dd" o ''. */
@@ -71,7 +79,7 @@ export function buildMatchTitles(t) {
         title: g.name,
         // El carrusel muestra «géneros» bajo el título: aquí, fecha · ronda · competición
         genres: [esDate(day), roundTxt, t.nombre].filter(Boolean),
-        overview: c.sinopsis || '',
+        overview: realSynopsis(c),
         poster: '',
       },
     });

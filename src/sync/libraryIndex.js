@@ -618,3 +618,39 @@ function patchSavedTitles(titles, chId, messageId, rec) {
     }
   }
 }
+
+/**
+ * «Borrar identificación guardada»: vuelve a leer de Telegram los captions de esos mensajes, sin
+ * escanear el canal. Primero integra el índice compartido de ese canal; después, cada caption que no
+ * coincide con lo guardado entra como edición (diario → caché local → fichas → índice de todos los
+ * equipos). Antes, borrar la identificación no tocaba los captions y había que forzar un escaneo completo.
+ * Devuelve cuántos vídeos tenían guardado un caption distinto del de Telegram.
+ */
+export async function refreshCaptionsFromTelegram(channelId, messageIds = []) {
+  const chId = String(channelId || '');
+  const ids = [...new Set((messageIds || []).map(Number).filter(n => n > 0))];
+  if (!deps || !chId || chId.startsWith('ext-') || !ids.length) return 0;
+  const client = await deps.getClient();
+  if (!client) return 0;
+  let obj = await deps.kv.get(deps.libKey).catch(() => null);
+  if (!obj?.cache?.[chId]) return 0;
+  const ch = (obj.channels || []).find(c => String(c.id) === chId) || { id: chId, title: obj.cache[chId].title || '' };
+  obj = await syncIndexBefore(obj, [ch], { timeoutMs: 8000 });
+  await deps.kv.set(deps.libKey, obj).catch(() => {});
+  const peer = deps.peerOf(ch);
+  const files = obj.cache[chId]?.files || [];
+  let changed = 0;
+  for (let i = 0; i < ids.length; i += 100) {
+    const msgs = await withTimeout(client.getMessages(peer, { ids: ids.slice(i, i + 100) }), 15000);
+    for (const m of (msgs || [])) {
+      if (!m?.id || !m.media) continue;
+      const f = files.find(x => Number(x.messageId) === Number(m.id));
+      const cap = String(m.message || '');
+      if (!f || String(f.rawCaption || f.caption || '') === cap) continue;
+      noteCaptionEdit(chId, m.id, cap);
+      changed++;
+    }
+  }
+  schedulePublish(5000); // solo sube el índice de los canales que han cambiado
+  return changed;
+}

@@ -1461,7 +1461,7 @@ async function start() {
     initExternalIndex();
     initChannelRecheck({ getClient: async () => { await tg.ready(); return tg.getClient(); }, peerOf: tg.peerOf, kv, libKey: LIB_KEY, scanFiles,
       getChannels: () => CHANNELS_CACHE, onRemoved: (chId, ids) => { TITLES_CACHE = pruneTitles(TITLES_CACHE, chId, ids); persistTitlesMetadata(); } });
-    initContextMenu({ tg, getTitles: () => TITLES_CACHE, getChannels: () => CHANNELS_CACHE });
+    initContextMenu({ tg, getTitles: () => TITLES_CACHE, getChannels: () => CHANNELS_CACHE, reloadHome: () => window.currentProfile && showHome(tg, sync, window.currentProfile, { reload: true, force: false }) });
 
     // Sincronizaciones en segundo plano
     const configPromise = loadGlobalConfig(sync).catch(e => console.warn('[config]', e));

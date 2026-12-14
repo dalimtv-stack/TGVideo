@@ -22,6 +22,7 @@ import { ART_TAG, buildArtCaption, competitionKey, matchKey } from './sportsArtK
 const JSON_RE = /^portadas_deportes_(\d+)\.json$/;
 const SCANNED_KEY = 'tgvideo_sports_art_scanned_v1';
 const MAX_UPLOAD_EDGE = 1000;
+const VT_CLEANUP_KEY = 'tgvideo_sports_art_vt_cleanup_v1';
 
 let latestRemote = null; // { msgId, media }
 let pulling = null;
@@ -244,34 +245,41 @@ export async function saveSportsArt(d, { blob = null, url = '', channel = null }
     return { ok: true, shared: false, message: 'Guardada como enlace: esa web no deja copiar la imagen, así que otras cuentas no la verán. Súbela como archivo para compartirla.' };
   }
 
-  const jpeg = await toUploadJpeg(source);
-  const caption = buildArtCaption(base);
-  const uploaded = await client.uploadFile({ file: new File([jpeg], 'portada.jpg', { type: 'image/jpeg' }), workers: 1 });
-
-  let ch = null;
+  // La foto se guarda en el canal de deportes propio (la ven todas las cuentas con acceso). En la
+  // videoteca ya no: ahí solo va el JSON. Única excepción: una imagen subida desde un archivo que no se
+  // ha podido publicar en el canal de deportes (si no, se perdería). Con una URL basta el enlace.
   const peer = channel ? await channelPeer(client, indexDepsOf().peerOf, { id: String(channel.id), hash: String(channel.hash || channel.accessHash || '') }) : null;
-  if (peer) {
-    try {
-      const msg = await sendPhoto(client, peer, uploaded, caption);
-      if (msg) ch = { id: String(channel.id), hash: String(channel.hash || channel.accessHash || ''), msg };
-    } catch (e) { console.warn('[sportsArt] No se pudo publicar la foto en el canal de deportes', e?.message || e); }
-  }
+  let ch = null;
   let vt = 0;
-  const target = await getIndexTarget().catch(() => null);
-  if (target) {
-    try { vt = await sendPhoto(target.client, target.peer, uploaded, caption); } catch (e) { console.warn('[sportsArt] No se pudo guardar la foto en la videoteca', e?.message || e); }
+  let jpeg = null;
+  let target = null;
+  if (source && (peer || blob)) {
+    jpeg = await toUploadJpeg(source);
+    const caption = buildArtCaption(base);
+    const uploaded = await client.uploadFile({ file: new File([jpeg], 'portada.jpg', { type: 'image/jpeg' }), workers: 1 });
+    if (peer) {
+      try {
+        const msg = await sendPhoto(client, peer, uploaded, caption);
+        if (msg) ch = { id: String(channel.id), hash: String(channel.hash || channel.accessHash || ''), msg };
+      } catch (e) { console.warn('[sportsArt] No se pudo publicar la foto en el canal de deportes', e?.message || e); }
+    }
+    if (!ch && blob && !url) {
+      target = await getIndexTarget().catch(() => null);
+      if (target) {
+        try { vt = await sendPhoto(target.client, target.peer, uploaded, caption); } catch (e) { console.warn('[sportsArt] No se pudo guardar la foto en la videoteca', e?.message || e); }
+      }
+    }
   }
-  if (!ch && !vt) return { ok: false, shared: false, message: 'No se pudo guardar la imagen en Telegram.' };
+  if (!ch && !vt && !url) return { ok: false, shared: false, message: 'No se pudo guardar la imagen en Telegram.' };
 
   const entry = putArtEntry({ ...base, ...(vt ? { vt } : {}), ...(ch ? { ch } : {}), ...(url ? { url } : {}), ts: Date.now() });
-  try { rememberArtImage(artUrlOf(entry), await optimizeImageTo800px(jpeg)); } catch (_) {}
+  if (jpeg && (ch || vt)) { try { rememberArtImage(artUrlOf(entry), await optimizeImageTo800px(jpeg)); } catch (_) {} }
   schedulePublish();
-  deleteOldPhotos(client, prev, target);
-  return {
-    ok: true,
-    shared: Boolean(ch),
-    message: ch ? 'Portada guardada para todos (también en el canal de deportes).' : 'Portada guardada para tus equipos. No se pudo publicar en el canal de deportes (¿no eres administrador?).',
-  };
+  deleteOldPhotos(client, prev, target || await getIndexTarget().catch(() => null));
+  let message = 'Portada guardada en el canal de deportes.';
+  if (!ch && vt) message = 'Portada guardada para tus equipos. No se pudo publicar en el canal de deportes (¿no eres administrador?).';
+  else if (!ch) message = 'Portada guardada como enlace para tus equipos.';
+  return { ok: true, shared: Boolean(ch), message };
 }
 
 /** Quita la portada (lápida en la videoteca y borra sus fotos de los canales propios). */
@@ -298,3 +306,36 @@ async function deleteOldPhotos(client, prev, target) {
     if (prev.vt && target) await target.client.deleteMessages(target.peer, [Number(prev.vt)], { revoke: true });
   } catch (_) {}
 }
+
+// ───────────────────────── limpieza de fotos antiguas en la videoteca ─────────────────────────
+/**
+ * Una vez por equipo: borra de «Videoteca::TGVideo::tgstorage» las fotos de portada que ya no hacen
+ * falta (versiones anteriores guardaban cada portada también allí). Se conservan solo las que son la
+ * única copia de una imagen (subida desde archivo sin canal de deportes) y las de la última hora (otro
+ * equipo puede estar guardando una ahora mismo). Las entradas que apuntaban a esas fotos pasan a usar
+ * la del canal de deportes o el enlace original.
+ */
+async function cleanupVideotecaPhotos() {
+  try { if (localStorage.getItem(VT_CLEANUP_KEY)) return; } catch (_) { return; }
+  const target = await getIndexTarget().catch(() => null);
+  if (!target) return;
+  await listRemote({ force: true }).catch(() => null);
+  await pullRemote();
+  if (latestRemote && getArtState().msgId !== latestRemote.msgId) return; // sin el JSON al día no se borra nada
+  const keep = new Set();
+  const moved = {};
+  for (const e of Object.values(getArtState().items)) {
+    if (!e?.vt) continue;
+    if (!e.deleted && !e.ch?.msg && !e.url) { keep.add(Number(e.vt)); continue; }
+    const { vt, ...rest } = e;
+    moved[e.key] = { ...rest, ts: (Number(e.ts) || 0) + 1 }; // +1: los demás equipos no vuelven a añadir la foto
+  }
+  if (Object.keys(moved).length && mergeArtItems(moved)) schedulePublish(1000);
+  const msgs = await withTimeout(target.client.getMessages(target.peer, { search: ART_TAG, filter: new Api.InputMessagesFilterPhotos(), limit: 200 }), 20000);
+  const cutoff = Math.floor(Date.now() / 1000) - 3600;
+  const old = (msgs || []).filter(m => m?.id && !keep.has(Number(m.id)) && (Number(m.date) || 0) < cutoff && String(m.message || '').includes(ART_TAG)).map(m => m.id);
+  for (let i = 0; i < old.length; i += 100) await target.client.deleteMessages(target.peer, old.slice(i, i + 100), { revoke: true });
+  if (old.length) console.info(`[sportsArt] ${old.length} fotos de portada borradas de la videoteca.`);
+  try { localStorage.setItem(VT_CLEANUP_KEY, String(Date.now())); } catch (_) {}
+}
+setTimeout(() => { cleanupVideotecaPhotos().catch(e => console.warn('[sportsArt] Limpieza de la videoteca pendiente', e?.message || e)); }, 60000);
