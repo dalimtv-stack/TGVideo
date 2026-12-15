@@ -9,7 +9,7 @@ import { isExternalTitle } from '../library/titles.js';
 import bigInt from 'big-integer';
 import { ensureConnected } from '../core/telegram.js';
 import { parseEpisode, parseCaption, identifiedMediaKind } from '../library/parse.js';
-import { startUploadTask, updateUploadTask, isTaskCancelled } from './uploadTasks.js';
+import { startUploadTask, updateUploadTask, isTaskCancelled, waitIfPaused } from './uploadTasks.js';
 import { createTaskQueue } from './taskQueue.js';
 import { extractTitleAndYear, extractTitlesFromCaption } from '../metadata/tmdb.js';
 import { showMetadataModal } from './metadataModal.js';
@@ -85,10 +85,10 @@ function setProgressBar(_bar, { id, title, status, percent = 0, done = false, er
 /**
  * Descarga directamente por fragmentos con iterDownload a velocidad máxima y bajo consumo de memoria RAM.
  */
-async function downloadTelegramFile(client, tg, file, { onProgress, isCancelled } = {}) {
+async function downloadTelegramFile(client, tg, file, { onProgress, isCancelled, waitIfPaused: waitPaused } = {}) {
   // Vídeos subidos en partes: se unen y se escriben en disco (solo Chrome/Edge de escritorio)
   if (isMultiPartDownloadFile(file)) {
-    return downloadMultiPartFile(client, () => resolvePeer(client, tg, file.channel || file.channelId), file, { onProgress, isCancelled });
+    return downloadMultiPartFile(client, () => resolvePeer(client, tg, file.channel || file.channelId), file, { onProgress, isCancelled, waitIfPaused: waitPaused });
   }
   const filename = file.fileName || file.captionFileName || file.label || `video_${file.messageId}.mp4`;
   const totalSize = Number(file.size) || 0;
@@ -147,6 +147,15 @@ async function downloadTelegramFile(client, tg, file, { onProgress, isCancelled 
     for await (const chunk of iter) {
       if (typeof isCancelled === 'function' && isCancelled()) {
         throw new Error('Descarga cancelada por el usuario');
+      }
+      // Pausa (botón «Pausar» o tarea desforzada): no se piden más bloques hasta reanudar
+      if (typeof waitPaused === 'function') {
+        const before = Date.now();
+        await waitPaused();
+        if (Date.now() - before > 500) { lastSpeedTime = Date.now(); lastSpeedBytes = downloadedBytes; }
+        if (typeof isCancelled === 'function' && isCancelled()) {
+          throw new Error('Descarga cancelada por el usuario');
+        }
       }
       const len = chunk.length || chunk.byteLength || 0;
       downloadedBytes += len;
@@ -231,6 +240,7 @@ async function runFileDownload(client, tg, file, taskId, prefix = '') {
   try {
     const res = await downloadTelegramFile(client, tg, file, {
       isCancelled: () => isTaskCancelled(taskId),
+      waitIfPaused: () => waitIfPaused(taskId),
       onProgress: (done, total, pct, speedStr, etaStr) => {
         const detailStr = speedStr ? ` · ${speedStr}${etaStr ? ` · Restante: ${etaStr}` : ''}` : '';
         const statusText = `${prefix}${formatBytes(done)} / ${formatBytes(total || totalSize)} (${pct}%)${detailStr}`;

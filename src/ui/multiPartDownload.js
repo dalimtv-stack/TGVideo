@@ -81,9 +81,9 @@ async function resolveParts(client, peer, entries) {
  * @param {object} client  Cliente GramJS
  * @param {Function} getPeer  async () => InputPeer del canal
  * @param {object} file  Entrada de la biblioteca (isMultiPart / partIds)
- * @param {{onProgress?: Function, isCancelled?: Function}} opts
+ * @param {{onProgress?: Function, isCancelled?: Function, waitIfPaused?: Function}} opts
  */
-export async function downloadMultiPartFile(client, getPeer, file, { onProgress, isCancelled } = {}) {
+export async function downloadMultiPartFile(client, getPeer, file, { onProgress, isCancelled, waitIfPaused } = {}) {
   if (!canDownloadMultiPart()) throw new Error(MULTIPART_DOWNLOAD_WARNING);
   const filename = cleanFileName(file);
   const mime = file.mimeType || (/\.mp4$|\.m4v$/i.test(filename) ? 'video/mp4' : 'video/x-matroska');
@@ -153,6 +153,13 @@ export async function downloadMultiPartFile(client, getPeer, file, { onProgress,
         if (cancelled()) throw new Error('Descarga cancelada por el usuario');
         const data = await pending.get(idx);
         pending.delete(idx);
+        // Pausa (botón «Pausar» o tarea desforzada): no se piden más bloques hasta reanudar
+        if (typeof waitIfPaused === 'function') {
+          const before = Date.now();
+          await waitIfPaused();
+          if (Date.now() - before > 500) { lastT = Date.now(); lastB = written; }
+          if (cancelled()) throw new Error('Descarga cancelada por el usuario');
+        }
         fill();
         if (cancelled()) throw new Error('Descarga cancelada por el usuario');
         const expected = Math.min(TG_CHUNK, part.size - idx * TG_CHUNK);

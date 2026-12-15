@@ -2,7 +2,7 @@
 // Listado y gestión real de vídeos reenviados en canales ::tgstorage.
 import { loadLibrary } from '../library/channels.js';
 import { Api } from 'telegram';
-import { startUploadTask, updateUploadTask, finishUploadTask, failUploadTask, isTaskCancelled } from './uploadTasks.js';
+import { startUploadTask, updateUploadTask, finishUploadTask, failUploadTask, isTaskCancelled, waitIfPaused } from './uploadTasks.js';
 import { showForwardModal, isGenericCategory } from './forwardModal.js';
 import { createTaskQueue } from './taskQueue.js';
 import { parseEpisode, parseCaption } from '../library/parse.js';
@@ -297,6 +297,8 @@ async function downloadForwardedItem(item, taskId, index, total, client) {
           status: `${formatBytes(done)} / ${formatBytes(size)}`,
           percent: Math.min(100, Math.round(done / (size || item.size || 1) * 100))
         });
+        // GramJS espera a esta promesa antes de pedir el siguiente bloque: así funciona la pausa
+        return waitIfPaused(taskId);
       }
     });
     const blob = new Blob([bytes], { type: item.msg.document?.mimeType || 'application/octet-stream' });
@@ -363,6 +365,7 @@ async function reuploadForwardedItem(item, taskId, index, total, client) {
           status: `Descargando ${formatBytes(done)} / ${formatBytes(size)}`,
           percent: Math.min(45, Math.round(done / (size || item.size || 1) * 45))
         });
+        return waitIfPaused(taskId);
       }
     });
     if (isTaskCancelled(taskId)) throw new Error('Resubida cancelada por el usuario');

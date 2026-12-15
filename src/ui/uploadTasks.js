@@ -1,7 +1,10 @@
 // src/ui/uploadTasks.js
 // Shared bottom-bar task list for downloads, uploads, Telegram forwards, and bulk caption edits.
-// Botones por tarea: en espera → «Forzar» (la inicia ya, en paralelo; ver taskQueue.js) y «Parar»;
-// en marcha → «Pausar»/«Reanudar», «Reiniciar» y «Parar»; terminada → «×».
+// Botones por tarea (el orden y el arranque los decide taskQueue.js):
+// - en espera → ▲ / ▼ (cambiar turno), «Forzar» (la inicia ya, en paralelo) y «Parar»;
+// - en marcha → «Pausar»/«Reanudar», «Reiniciar» y «Parar»; si se forzó, además «Desforzar»
+//   (se detiene sin perder lo transferido y vuelve a la cola como la primera en salir);
+// - terminada → «×».
 
 import { isShown } from './visibility.js';
 const tasks = new Map();
@@ -17,6 +20,43 @@ function esc(value) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function cssId(id) {
+  const v = String(id ?? '');
+  return (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(v) : v.replace(/"/g, '\\"');
+}
+
+// Tras repintar la barra, devuelve el foco (ratón o mando) al primer botón que exista de esa tarea
+function focusTaskButton(id, selectors = []) {
+  for (const sel of selectors) {
+    const el = document.querySelector(`#admin-global-upload-bar ${sel}`);
+    if (el) {
+      el.focus?.({ preventScroll: false });
+      return el;
+    }
+  }
+  return null;
+}
+
+// Pone las tareas de la lista en el orden de la cola, ocupando los mismos huecos que ya tenían
+function reorderTasks(order = []) {
+  const ids = order.map(String).filter(id => tasks.has(id));
+  if (ids.length < 2) return;
+  const wanted = new Set(ids);
+  const entries = [...tasks.entries()];
+  let k = 0;
+  const reordered = entries.map(([id, task]) => {
+    if (!wanted.has(id)) return [id, task];
+    const nextId = ids[k++];
+    return [nextId, tasks.get(nextId)];
+  });
+  tasks.clear();
+  for (const [id, task] of reordered) tasks.set(id, task);
+}
+
+function smallBtnStyle(bg, border, color, disabled = false) {
+  return `background: ${bg}; border: 1px solid ${border}; color: ${color}; font-size: 0.75rem; font-weight: 600; border-radius: 4px; padding: 2px 7px; cursor: ${disabled ? 'default' : 'pointer'}; display: inline-flex; align-items: center; gap: 3px; line-height: 1.2;${disabled ? ' opacity: 0.35;' : ''}`;
 }
 
 function ensureBar() {
@@ -84,17 +124,36 @@ function ensureBar() {
         return;
       }
 
-      const forceTaskBtn = e.target.closest('[data-force-task]');
+      const moveTaskBtn = e.target.closest('[data-move-task]');
+      if (moveTaskBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (moveTaskBtn.disabled) return;
+        const id = moveTaskBtn.dataset.moveTask;
+        const dir = moveTaskBtn.dataset.dir;
+        moveTask(id, dir);
+        setTimeout(() => focusTaskButton(id, [`[data-move-task="${cssId(id)}"][data-dir="${dir}"]:not([disabled])`, `[data-move-task="${cssId(id)}"]:not([disabled])`, `[data-force-task="${cssId(id)}"]`]), 50);
+        return;
+      }
+
+      const unforceTaskBtn = e.target.closest('[data-unforce-task]');
+      if (unforceTaskBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const id = unforceTaskBtn.dataset.unforceTask;
+        unforceTask(id);
+        setTimeout(() => focusTaskButton(id, [`[data-force-task="${cssId(id)}"]`]), 50);
+        return;
+      }
+
+      const forceTaskBtn = e.target.closest('[data-force-task]')
       if (forceTaskBtn) {
         e.preventDefault();
         e.stopPropagation();
         const id = forceTaskBtn.dataset.forceTask;
         forceTask(id);
         // Tras repintar, el foco del mando pasa al botón «Pausar» de esa misma tarea
-        setTimeout(() => {
-          const next = document.querySelector(`[data-pause-task="${CSS.escape ? CSS.escape(id) : id}"]`);
-          next?.focus?.({ preventScroll: true });
-        }, 50);
+        setTimeout(() => focusTaskButton(id, [`[data-unforce-task="${cssId(id)}"]`, `[data-pause-task="${cssId(id)}"]`]), 50);
         return;
       }
 
@@ -300,7 +359,7 @@ function render() {
               </span>
               <div style="min-width: 0; overflow: hidden; flex: 1;">
                 <div class="admin-upload-bar-title" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #fff; font-size: 0.88rem;">
-                  ${t.forced && !t.done && !t.error ? '<span title="Iniciada a la fuerza, en paralelo con la cola" style="font-size: 0.7rem; font-weight: 700; color: #e9d5ff; background: rgba(168,85,247,0.25); border: 1px solid rgba(168,85,247,0.5); border-radius: 4px; padding: 0 5px; margin-right: 5px;">⚡ Forzada</span>' : ''}<strong>${esc(t.title)}</strong>
+                  ${t.queued && !t.done && !t.error && t.queueTotal > 0 ? `<span title="Turno en la cola" style="font-size: 0.7rem; font-weight: 700; color: #bae6fd; background: rgba(56,189,248,0.18); border: 1px solid rgba(56,189,248,0.4); border-radius: 4px; padding: 0 5px; margin-right: 5px;">#${t.queuePos + 1}/${t.queueTotal}</span>` : ''}${t.forced && !t.done && !t.error ? '<span title="Iniciada a la fuerza, en paralelo con la cola" style="font-size: 0.7rem; font-weight: 700; color: #e9d5ff; background: rgba(168,85,247,0.25); border: 1px solid rgba(168,85,247,0.5); border-radius: 4px; padding: 0 5px; margin-right: 5px;">⚡ Forzada</span>' : ''}<strong>${esc(t.title)}</strong>
                 </div>
                 <div class="admin-upload-bar-sub" style="color: ${t.error ? '#f87171' : t.done ? '#34d399' : '#94a3b8'}; font-size: 0.78rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
                   ${esc(t.status)}
@@ -318,7 +377,9 @@ function render() {
                 <button type="button" data-close-task="${esc(t.id)}" title="Quitar de la lista" aria-label="Cerrar tarea" data-focusable tabindex="0" style="background: transparent; border: 0; color: #94a3b8; font-size: 1.15rem; cursor: pointer; padding: 0 5px; line-height: 1;">×</button>
               ` : `
                 ${t.queued ? `
-                  <button type="button" data-force-task="${esc(t.id)}" title="Iniciar ya esta tarea, en paralelo con la que está en marcha" aria-label="Forzar inicio" data-focusable tabindex="0" style="background: rgba(168,85,247,0.22); border: 1px solid rgba(168,85,247,0.5); color: #e9d5ff; font-size: 0.75rem; font-weight: 600; border-radius: 4px; padding: 2px 7px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; line-height: 1.2;">
+                  <button type="button" data-move-task="${esc(t.id)}" data-dir="-1" title="Adelantar en la cola" aria-label="Subir en la cola" ${t.queuePos <= 0 ? 'disabled' : 'data-focusable tabindex="0"'} style="${smallBtnStyle('rgba(255,255,255,0.1)', 'rgba(255,255,255,0.25)', '#e2e8f0', t.queuePos <= 0)}">▲</button>
+                  <button type="button" data-move-task="${esc(t.id)}" data-dir="1" title="Retrasar en la cola" aria-label="Bajar en la cola" ${t.queuePos >= t.queueTotal - 1 ? 'disabled' : 'data-focusable tabindex="0"'} style="${smallBtnStyle('rgba(255,255,255,0.1)', 'rgba(255,255,255,0.25)', '#e2e8f0', t.queuePos >= t.queueTotal - 1)}">▼</button>
+                  <button type="button" data-force-task="${esc(t.id)}" title="Iniciar ya esta tarea, en paralelo con la que está en marcha" aria-label="Forzar inicio" data-focusable tabindex="0" style="${smallBtnStyle('rgba(168,85,247,0.22)', 'rgba(168,85,247,0.5)', '#e9d5ff')}">
                     <span>⚡</span><span>Forzar</span>
                   </button>
                 ` : t.paused ? `
@@ -330,6 +391,11 @@ function render() {
                     <span>⏸</span><span>Pausar</span>
                   </button>
                 `}
+                ${t.forced && !t.queued ? `
+                  <button type="button" data-unforce-task="${esc(t.id)}" title="Quitar el forzado: se detiene sin perder lo transferido y vuelve a la cola como la primera" aria-label="Desforzar" data-focusable tabindex="0" style="${smallBtnStyle('rgba(168,85,247,0.12)', 'rgba(168,85,247,0.45)', '#d8b4fe')}">
+                    <span>↩</span><span>Desforzar</span>
+                  </button>
+                ` : ''}
                 ${t.queued ? '' : `<button type="button" data-restart-task="${esc(t.id)}" title="Reiniciar esta subida" aria-label="Reiniciar subida" data-focusable tabindex="0" style="background: rgba(56,189,248,0.22); border: 1px solid rgba(56,189,248,0.45); color: #7dd3fc; font-size: 0.75rem; font-weight: 600; border-radius: 4px; padding: 2px 7px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; line-height: 1.2;">
                   <span>🔄</span><span>Reiniciar</span>
                 </button>`}
@@ -394,6 +460,10 @@ export function startUploadTask(title, status = 'Iniciando…', percent = 0, onC
     paused: false,
     queued: false,
     forced: false,
+    held: false,
+    queuePos: -1,
+    queueTotal: 0,
+    queueCtl: null,
     restartRequested: false,
     savedStatus: '',
     abortController,
@@ -401,7 +471,6 @@ export function startUploadTask(title, status = 'Iniciando…', percent = 0, onC
     onPause: null,
     onResume: null,
     onRestart: null,
-    onForce: null,
   });
   render();
   return id;
@@ -499,7 +568,7 @@ export function cancelTask(id) {
   current.cancelled = true;
   current.error = true;
   current.queued = false;
-  current.onForce = null;
+  current.held = false;
   current.status = 'Cancelado por el usuario';
   try { current.onCancel?.(); } catch (_) {}
   try { current.abortController?.abort(); } catch (_) {}
@@ -514,7 +583,7 @@ export function stopAllTasks() {
       task.cancelled = true;
       task.error = true;
       task.queued = false;
-      task.onForce = null;
+      task.held = false;
       task.status = 'Detenido por el usuario';
       try { task.onCancel?.(); } catch (_) {}
       try { task.abortController?.abort(); } catch (_) {}
@@ -543,7 +612,7 @@ export function pauseTask(id) {
 
 export function resumeTask(id) {
   const current = tasks.get(String(id));
-  if (!current || current.done || current.error || current.cancelled) return;
+  if (!current || current.done || current.error || current.cancelled || current.held) return;
   current.paused = false;
   // No se recupera el texto anterior a la pausa: tenía la velocidad de entonces y parecía que
   // seguía subiendo a esa velocidad. El siguiente bloque enviado pone la velocidad real.
@@ -569,43 +638,115 @@ export function restartTask(id) {
 }
 
 /**
- * Marca una tarea como «en cola, esperando turno». En la barra se ve el botón «Forzar» en vez de
- * «Pausar»; al pulsarlo se llama a onForce (taskQueue.js arranca la tarea en paralelo).
+ * Marca una tarea como «en cola, esperando turno». En la barra se ven ▲ / ▼ y «Forzar» en vez de
+ * «Pausar». ctl = { force(), unforce(), move(dir) } lo da taskQueue.js.
  */
-export function markTaskQueued(id, onForce = null) {
+export function markTaskQueued(id, ctl = null) {
   const current = tasks.get(String(id));
   if (!current || current.done || current.error) return;
   current.queued = true;
   current.forced = false;
-  current.onForce = typeof onForce === 'function' ? onForce : null;
+  current.queueCtl = ctl || null;
   render();
 }
 
-/** La tarea sale de la cola y empieza: vuelve a tener «Pausar» (y «Reiniciar»). */
-export function markTaskRunning(id, forced = false) {
+/** La tarea sale de la cola y empieza: vuelve a tener «Pausar» (y «Desforzar» si se forzó). */
+export function markTaskRunning(id, forced = false, ctl = null) {
   const current = tasks.get(String(id));
   if (!current) return;
-  const changed = current.queued || Boolean(current.forced) !== Boolean(forced);
   current.queued = false;
   current.forced = Boolean(forced);
-  current.onForce = null;
-  if (changed) render();
+  current.queuePos = -1;
+  current.queueTotal = 0;
+  if (ctl) current.queueCtl = ctl;
+  render();
+}
+
+/** Turno de una tarea en espera (0 = la siguiente en salir). No repinta; ver refreshUploadBar. */
+export function setTaskQueuePosition(id, index, total) {
+  const current = tasks.get(String(id));
+  if (!current) return;
+  current.queuePos = Number(index);
+  current.queueTotal = Number(total);
+}
+
+/** Pone las tareas en espera de una cola en su orden de turno dentro de la lista (sin repintar). */
+export function syncQueueOrder(order = []) {
+  reorderTasks(order);
+}
+
+export function refreshUploadBar() {
+  render();
+}
+
+/**
+ * Retiene una tarea que ya estaba transfiriendo (al desforzarla): queda en pausa interna, sin
+ * perder lo transferido, hasta que la cola la suelte con releaseTask.
+ */
+export function holdTask(id) {
+  const current = tasks.get(String(id));
+  if (!current || current.done || current.error || current.cancelled) return;
+  current.held = true;
+  current.paused = true;
+  current.savedStatus = '';
+  current.status = `En cola · desforzada (conserva ${Math.round(current.percent || 0)}%)`;
+  try { current.onPause?.(); } catch (_) {}
+  document.dispatchEvent(new CustomEvent('tgv:task-paused', { detail: { taskId: String(id) } }));
+}
+
+/** Le toca el turno a una tarea retenida: sigue desde donde se quedó. */
+export function releaseTask(id) {
+  const current = tasks.get(String(id));
+  if (!current || !current.held) return;
+  current.held = false;
+  current.paused = false;
+  if (!current.cancelled && !current.done && !current.error) {
+    current.status = `▶ Continuando (${Math.round(current.percent || 0)}%)…`;
+    try { current.onResume?.(); } catch (_) {}
+    document.dispatchEvent(new CustomEvent('tgv:task-resumed', { detail: { taskId: String(id) } }));
+  }
 }
 
 /** Botón «Forzar»: inicia ya una tarea que estaba esperando en la cola. */
 export function forceTask(id) {
   const current = tasks.get(String(id));
   if (!current || !current.queued || current.done || current.error || current.cancelled) return false;
-  const onForce = current.onForce;
-  if (!onForce) return false;
-  current.status = `⚡ Forzada: iniciando en paralelo…`;
+  const ctl = current.queueCtl;
+  if (!ctl?.force) return false;
+  current.status = current.held
+    ? `⚡ Forzada: continuando (${Math.round(current.percent || 0)}%)…`
+    : '⚡ Forzada: iniciando en paralelo…';
   let started = false;
-  try { started = onForce() !== false; } catch (err) { console.error('[uploadTasks] Error al forzar', err); }
+  try { started = ctl.force() !== false; } catch (err) { console.error('[uploadTasks] Error al forzar', err); }
   if (started) {
     document.dispatchEvent(new CustomEvent('tgv:task-forced', { detail: { taskId: String(id) } }));
   }
   render();
   return started;
+}
+
+/** Botón «Desforzar»: la tarea forzada se detiene y vuelve a la cola normal (la primera). */
+export function unforceTask(id) {
+  const current = tasks.get(String(id));
+  if (!current || !current.forced || current.queued || current.done || current.error || current.cancelled) return false;
+  const ctl = current.queueCtl;
+  if (!ctl?.unforce) return false;
+  let ok = false;
+  try { ok = ctl.unforce() !== false; } catch (err) { console.error('[uploadTasks] Error al desforzar', err); }
+  if (ok) document.dispatchEvent(new CustomEvent('tgv:task-unforced', { detail: { taskId: String(id) } }));
+  render();
+  return ok;
+}
+
+/** Botones ▲ / ▼: cambia el turno de una tarea en espera. dir: -1, 1, 'first' o 'last'. */
+export function moveTask(id, dir) {
+  const current = tasks.get(String(id));
+  if (!current || !current.queued) return false;
+  const order = current.queueCtl?.move?.(dir);
+  if (!Array.isArray(order)) return false;
+  reorderTasks(order);
+  render();
+  return true;
 }
 
 export function isTaskQueued(id) {
