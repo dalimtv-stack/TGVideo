@@ -4,6 +4,7 @@ import { loadLibrary } from '../library/channels.js';
 import { Api } from 'telegram';
 import { startUploadTask, updateUploadTask, finishUploadTask, failUploadTask, isTaskCancelled } from './uploadTasks.js';
 import { showForwardModal, isGenericCategory } from './forwardModal.js';
+import { createTaskQueue } from './taskQueue.js';
 import { parseEpisode, parseCaption } from '../library/parse.js';
 import { seriesNameFromFile } from '../library/titles.js';
 import { getTelegramAccountType, setTelegramAccountType } from '../settings/account.js';
@@ -269,36 +270,41 @@ export async function renderForwardedTab({ mainPanel, client, tg, titles = [], g
   });
 }
 
+// Descargas: una cada vez; «Forzar» en la barra inferior inicia otra en paralelo (taskQueue.js)
 async function downloadSelected(selected, byChannel, client) {
   const entries = selectedEntries(selected, byChannel);
   if (!entries.length) return;
-  const taskIds = entries.map(item => startUploadTask(`Descargando ${item.filename}`, 'En cola…', 0));
-  for (let i = 0; i < entries.length; i++) {
-    const item = entries[i];
-    const taskId = taskIds[i];
-    if (isTaskCancelled(taskId)) {
-      failUploadTask(taskId, 'Descarga cancelada');
-      continue;
-    }
-    try {
-      setProgress(taskId, { title: `Descargando ${item.filename}`, status: `Iniciando · ${i + 1} de ${entries.length}`, percent: 0 });
-      const bytes = await client.downloadMedia(item.msg.media, {
-        progressCallback: (done, total) => {
-          if (isTaskCancelled(taskId)) throw new Error('Descarga cancelada por el usuario');
-          setProgress(taskId, {
-            title: `Descargando ${item.filename}`,
-            status: `${formatBytes(done)} / ${formatBytes(total)}`,
-            percent: Math.min(100, Math.round(done / (total || item.size || 1) * 100))
-          });
-        }
-      });
-      const blob = new Blob([bytes], { type: item.msg.document?.mimeType || 'application/octet-stream' });
-      const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = item.filename; anchor.click(); URL.revokeObjectURL(url);
-      finishUploadTask(taskId, 'Descarga guardada en el dispositivo', 100);
-    } catch (error) {
-      console.error(error);
-      failUploadTask(taskId, error.message || String(error));
-    }
+  const total = entries.length;
+  const queue = createTaskQueue({
+    name: 'descargas-reenviados',
+    onCancelled: (taskId) => failUploadTask(taskId, 'Descarga cancelada'),
+    run: ({ item, index }, taskId) => downloadForwardedItem(item, taskId, index, total, client),
+  });
+  entries.forEach((item, index) => {
+    const taskId = startUploadTask(`Descargando ${item.filename}`, 'En cola…', 0);
+    queue.enqueue(taskId, { item, index });
+  });
+}
+
+async function downloadForwardedItem(item, taskId, index, total, client) {
+  try {
+    setProgress(taskId, { title: `Descargando ${item.filename}`, status: `Iniciando · ${index + 1} de ${total}`, percent: 0 });
+    const bytes = await client.downloadMedia(item.msg.media, {
+      progressCallback: (done, size) => {
+        if (isTaskCancelled(taskId)) throw new Error('Descarga cancelada por el usuario');
+        setProgress(taskId, {
+          title: `Descargando ${item.filename}`,
+          status: `${formatBytes(done)} / ${formatBytes(size)}`,
+          percent: Math.min(100, Math.round(done / (size || item.size || 1) * 100))
+        });
+      }
+    });
+    const blob = new Blob([bytes], { type: item.msg.document?.mimeType || 'application/octet-stream' });
+    const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = item.filename; anchor.click(); URL.revokeObjectURL(url);
+    finishUploadTask(taskId, 'Descarga guardada en el dispositivo', 100);
+  } catch (error) {
+    console.error(error);
+    failUploadTask(taskId, error.message || String(error));
   }
 }
 
@@ -329,66 +335,72 @@ function showRenameAndReupload(selected, byChannel, client) {
     overlay.remove(); await reuploadQueue(queue, client);
   });
 }
+// Resubidas: una cada vez; «Forzar» en la barra inferior inicia otra en paralelo (taskQueue.js).
+// Si una falla se marca con su error y la cola sigue con las demás (antes se paraba y las
+// siguientes se quedaban «En cola…» para siempre).
 async function reuploadQueue(entries, client) {
   if (!entries.length) return;
-  const taskIds = entries.map(item => startUploadTask(`Resubiendo ${item.newName}`, 'En cola…', 0));
-  for (let i = 0; i < entries.length; i++) {
-    const item = entries[i];
-    const taskId = taskIds[i];
-    if (isTaskCancelled(taskId)) {
-      failUploadTask(taskId, 'Cancelado por el usuario');
-      continue;
-    }
-    try {
-      setProgress(taskId, { title: `Resubiendo ${item.newName}`, status: `Descargando original · ${i + 1} de ${entries.length}`, percent: 0 });
-      const bytes = await client.downloadMedia(item.msg.media, {
-        progressCallback: (done, total) => {
-          if (isTaskCancelled(taskId)) throw new Error('Resubida cancelada por el usuario');
-          setProgress(taskId, {
-            title: `Resubiendo ${item.newName}`,
-            status: `Descargando ${formatBytes(done)} / ${formatBytes(total)}`,
-            percent: Math.min(45, Math.round(done / (total || item.size || 1) * 45))
-          });
-        }
-      });
-      if (isTaskCancelled(taskId)) throw new Error('Resubida cancelada por el usuario');
-      const blob = new Blob([bytes], { type: item.msg.document?.mimeType || 'application/octet-stream' });
-      const upload = await client.uploadFile({
-        file: new File([blob], item.newName, { type: blob.type }),
-        workers: 3,
-        onProgress: progress => {
-          if (isTaskCancelled(taskId)) throw new Error('Resubida cancelada por el usuario');
-          setProgress(taskId, {
-            title: `Resubiendo ${item.newName}`,
-            status: `Subiendo ${formatBytes(progress * item.size)} / ${formatBytes(item.size)}`,
-            percent: 45 + Math.round(progress * 50)
-          });
-        }
-      });
-      if (isTaskCancelled(taskId)) throw new Error('Resubida cancelada por el usuario');
-      const caption = item.msg.message || '';
-      const isVid = /\.(mp4|m4v|mkv|webm|mov|avi|ts|m2ts|wmv|flv)$/i.test(item.newName);
-      const attrs = [new Api.DocumentAttributeFilename({ fileName: item.newName })];
-      if (isVid) {
-        attrs.unshift(new Api.DocumentAttributeVideo({
-          duration: 0,
-          w: 1280,
-          h: 720,
-          supportsStreaming: true,
-        }));
+  const total = entries.length;
+  const queue = createTaskQueue({
+    name: 'resubidas-reenviados',
+    onCancelled: (taskId) => failUploadTask(taskId, 'Cancelado por el usuario'),
+    run: ({ item, index }, taskId) => reuploadForwardedItem(item, taskId, index, total, client),
+  });
+  entries.forEach((item, index) => {
+    const taskId = startUploadTask(`Resubiendo ${item.newName}`, 'En cola…', 0);
+    queue.enqueue(taskId, { item, index });
+  });
+}
+
+async function reuploadForwardedItem(item, taskId, index, total, client) {
+  try {
+    setProgress(taskId, { title: `Resubiendo ${item.newName}`, status: `Descargando original · ${index + 1} de ${total}`, percent: 0 });
+    const bytes = await client.downloadMedia(item.msg.media, {
+      progressCallback: (done, size) => {
+        if (isTaskCancelled(taskId)) throw new Error('Resubida cancelada por el usuario');
+        setProgress(taskId, {
+          title: `Resubiendo ${item.newName}`,
+          status: `Descargando ${formatBytes(done)} / ${formatBytes(size)}`,
+          percent: Math.min(45, Math.round(done / (size || item.size || 1) * 45))
+        });
       }
-      await client.sendFile(item.peer, {
-        file: upload,
-        caption,
-        forceDocument: !isVid,
-        supportsStreaming: isVid,
-        attributes: attrs,
-      });
-      finishUploadTask(taskId, 'Resubida completada', 100);
-    } catch (error) {
-      console.error('[adminForwarded] Error resubiendo', item.newName, error);
-      failUploadTask(taskId, error.message || String(error));
-      return;
+    });
+    if (isTaskCancelled(taskId)) throw new Error('Resubida cancelada por el usuario');
+    const blob = new Blob([bytes], { type: item.msg.document?.mimeType || 'application/octet-stream' });
+    const upload = await client.uploadFile({
+      file: new File([blob], item.newName, { type: blob.type }),
+      workers: 3,
+      onProgress: progress => {
+        if (isTaskCancelled(taskId)) throw new Error('Resubida cancelada por el usuario');
+        setProgress(taskId, {
+          title: `Resubiendo ${item.newName}`,
+          status: `Subiendo ${formatBytes(progress * item.size)} / ${formatBytes(item.size)}`,
+          percent: 45 + Math.round(progress * 50)
+        });
+      }
+    });
+    if (isTaskCancelled(taskId)) throw new Error('Resubida cancelada por el usuario');
+    const caption = item.msg.message || '';
+    const isVid = /\.(mp4|m4v|mkv|webm|mov|avi|ts|m2ts|wmv|flv)$/i.test(item.newName);
+    const attrs = [new Api.DocumentAttributeFilename({ fileName: item.newName })];
+    if (isVid) {
+      attrs.unshift(new Api.DocumentAttributeVideo({
+        duration: 0,
+        w: 1280,
+        h: 720,
+        supportsStreaming: true,
+      }));
     }
+    await client.sendFile(item.peer, {
+      file: upload,
+      caption,
+      forceDocument: !isVid,
+      supportsStreaming: isVid,
+      attributes: attrs,
+    });
+    finishUploadTask(taskId, 'Resubida completada', 100);
+  } catch (error) {
+    console.error('[adminForwarded] Error resubiendo', item.newName, error);
+    failUploadTask(taskId, error.message || String(error));
   }
 }

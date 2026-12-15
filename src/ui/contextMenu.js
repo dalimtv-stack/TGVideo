@@ -10,6 +10,7 @@ import bigInt from 'big-integer';
 import { ensureConnected } from '../core/telegram.js';
 import { parseEpisode, parseCaption, identifiedMediaKind } from '../library/parse.js';
 import { startUploadTask, updateUploadTask, isTaskCancelled } from './uploadTasks.js';
+import { createTaskQueue } from './taskQueue.js';
 import { extractTitleAndYear, extractTitlesFromCaption } from '../metadata/tmdb.js';
 import { showMetadataModal } from './metadataModal.js';
 import { createKV } from '../core/kv.js';
@@ -209,14 +210,21 @@ async function triggerFileDownload(client, tg, file) {
     return;
   }
   const filename = file.fileName || file.captionFileName || file.label || `video_${file.messageId}.mp4`;
-  const totalSize = Number(file.size) || 0;
-
-  const bar = ensureProgressBar();
   const taskId = startUploadTask(`Descargando: ${filename}`, 'Conectando con Telegram…', 0);
+  await runFileDownload(client, tg, file, taskId);
+}
+
+/**
+ * Descarga un archivo en una tarea ya creada de la barra inferior (sola o dentro de una cola).
+ */
+async function runFileDownload(client, tg, file, taskId, prefix = '') {
+  const filename = file.fileName || file.captionFileName || file.label || `video_${file.messageId}.mp4`;
+  const totalSize = Number(file.size) || 0;
+  const bar = ensureProgressBar();
   setProgressBar(bar, {
     id: taskId,
     title: `Descargando: ${filename}`,
-    status: `Conectando con Telegram… (${formatBytes(totalSize)})`,
+    status: `${prefix}Conectando con Telegram… (${formatBytes(totalSize)})`,
     percent: 0,
   });
 
@@ -225,13 +233,7 @@ async function triggerFileDownload(client, tg, file) {
       isCancelled: () => isTaskCancelled(taskId),
       onProgress: (done, total, pct, speedStr, etaStr) => {
         const detailStr = speedStr ? ` · ${speedStr}${etaStr ? ` · Restante: ${etaStr}` : ''}` : '';
-        const statusText = `${formatBytes(done)} / ${formatBytes(total || totalSize)} (${pct}%)${detailStr}`;
-        setProgressBar(bar, {
-          id: taskId,
-          title: `Descargando: ${filename}`,
-          status: statusText,
-          percent: pct,
-        });
+        const statusText = `${prefix}${formatBytes(done)} / ${formatBytes(total || totalSize)} (${pct}%)${detailStr}`;
         updateUploadTask(taskId, {
           status: statusText,
           percent: pct,
@@ -239,7 +241,7 @@ async function triggerFileDownload(client, tg, file) {
       },
     });
 
-    if (res?.cancelled) {
+    if (res?.cancelled || isTaskCancelled(taskId)) {
       updateUploadTask(taskId, { status: 'Descarga cancelada por el usuario', done: true });
       return;
     }
@@ -252,11 +254,6 @@ async function triggerFileDownload(client, tg, file) {
       percent: 100,
       done: true,
     });
-    updateUploadTask(taskId, {
-      title: `Descarga completada: ${filename}`,
-      status: `Guardado en tu equipo (${formatBytes(savedBytes)})`,
-      percent: 100,
-    });
   } catch (err) {
     console.error('[contextMenu] Error descargando archivo', err);
     setProgressBar(bar, {
@@ -266,17 +263,12 @@ async function triggerFileDownload(client, tg, file) {
       percent: 0,
       error: true,
     });
-    updateUploadTask(taskId, {
-      title: `Error al descargar: ${filename}`,
-      status: err.message || String(err),
-      percent: 0,
-    });
   }
 }
 
 /**
- * Descarga secuencialmente una lista de archivos (temporada completa o serie completa)
- * con reporte de progreso unificado en la barra de tareas.
+ * Descarga una lista de archivos (temporada completa o serie completa): una tarea por episodio en
+ * la barra inferior. Se descargan de uno en uno; «Forzar» inicia otro episodio en paralelo.
  */
 async function triggerBatchDownload(client, tg, files, batchTitle) {
   if (!client) {
@@ -298,76 +290,18 @@ async function triggerBatchDownload(client, tg, files, batchTitle) {
   }
 
   const count = files.length;
-  const bar = ensureProgressBar();
-  const taskId = startUploadTask(`Descargando: ${batchTitle} (1/${count})`, 'Iniciando cola de descargas…', 0);
+  const queue = createTaskQueue({
+    name: 'descargas-lote',
+    onCancelled: (taskId) => updateUploadTask(taskId, { status: 'Descarga cancelada por el usuario', error: true }),
+    run: ({ file, index }, taskId) => runFileDownload(client, tg, file, taskId, `[${index + 1}/${count}] `),
+  });
+  files.forEach((file, index) => {
+    const filename = file.fileName || file.captionFileName || file.label || `video_${file.messageId}.mp4`;
+    const taskId = startUploadTask(`Descargando: ${filename}`, `En cola · ${index + 1} de ${count} (${batchTitle})`, 0);
+    queue.enqueue(taskId, { file, index });
+  });
 
-  alert(`Se ha iniciado la descarga en cola de ${count} episodios.\nSe guardarán uno a uno en tu dispositivo.`);
-
-  try {
-    for (let i = 0; i < count; i++) {
-      if (isTaskCancelled(taskId)) {
-        throw new Error('Descarga cancelada por el usuario');
-      }
-
-      const file = files[i];
-      const filename = file.fileName || file.captionFileName || file.label || `video_${file.messageId}.mp4`;
-      const prefix = `[${i + 1}/${count}] ${filename}`;
-
-      setProgressBar(bar, {
-        id: taskId,
-        title: `Descargando: ${batchTitle} (${i + 1}/${count})`,
-        status: `Iniciando ${prefix}…`,
-        percent: Math.round((i / count) * 100),
-      });
-
-      await downloadTelegramFile(client, tg, file, {
-        isCancelled: () => isTaskCancelled(taskId),
-        onProgress: (done, total, pct, speedStr, etaStr) => {
-          const detailStr = speedStr ? ` · ${speedStr}${etaStr ? ` · Restante: ${etaStr}` : ''}` : '';
-          const overallPct = Math.min(99, Math.round(((i + (pct / 100)) / count) * 100));
-          const statusText = `${prefix} · ${formatBytes(done)} / ${formatBytes(total || file.size || 0)} (${pct}%)${detailStr}`;
-          setProgressBar(bar, {
-            id: taskId,
-            title: `Descargando: ${batchTitle} (${i + 1}/${count})`,
-            status: statusText,
-            percent: overallPct,
-          });
-          updateUploadTask(taskId, {
-            title: `Descargando: ${batchTitle} (${i + 1}/${count})`,
-            status: statusText,
-            percent: overallPct,
-          });
-        },
-      });
-    }
-
-    setProgressBar(bar, {
-      id: taskId,
-      title: `Descarga completada: ${batchTitle}`,
-      status: `Se han descargado los ${count} episodios con éxito.`,
-      percent: 100,
-      done: true,
-    });
-    updateUploadTask(taskId, {
-      title: `Descarga completada: ${batchTitle}`,
-      status: `Se han descargado los ${count} episodios con éxito.`,
-      percent: 100,
-    });
-  } catch (err) {
-    console.error('[contextMenu] Error en descarga en bloque', err);
-    setProgressBar(bar, {
-      id: taskId,
-      title: `Error en descarga: ${batchTitle}`,
-      status: err.message || String(err),
-      percent: 0,
-      error: true,
-    });
-    updateUploadTask(taskId, {
-      title: `Error en descarga: ${batchTitle}`,
-      status: err.message || String(err),
-      percent: 0,
-    });
-  }
+  alert(`Se han añadido ${count} episodios de «${batchTitle}» a la cola de descargas.\nSe descargan uno a uno; pulsa «Forzar» en la barra inferior para iniciar otro a la vez.`);
 }
 
 /**

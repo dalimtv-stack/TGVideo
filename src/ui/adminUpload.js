@@ -17,6 +17,7 @@ import { showJellyfinUploadPanel } from './jellyfinUpload.js';
 import { showUrlUploadPanel } from './urlUpload.js';
 import { trackUploadJob, lostPartsInfo, fileIdFromString } from '../upload/uploadJobs.js';
 import { renderPendingUploads } from './uploadResume.js';
+import { createTaskQueue } from './taskQueue.js';
 import {
   startUploadTask,
   updateUploadTask,
@@ -1242,45 +1243,20 @@ async function publishMediaSafe({
   return sentMsg;
 }
 
-const GLOBAL_UPLOAD_QUEUE = [];
-let isGlobalUploadRunning = false;
-
-async function processGlobalUploadQueue() {
-  if (isGlobalUploadRunning) return;
-  isGlobalUploadRunning = true;
-  try {
-    while (GLOBAL_UPLOAD_QUEUE.length > 0) {
-      const taskItem = GLOBAL_UPLOAD_QUEUE[0];
-      if (isTaskCancelled(taskItem.taskId)) {
-        failUploadTask(taskItem.taskId, "Subida cancelada por el usuario");
-        GLOBAL_UPLOAD_QUEUE.shift();
-        continue;
-      }
-      try {
-        await executeUploadTask(taskItem);
-      } catch (err) {
-        console.error("[uploadQueue] Error ejecutando subida:", err);
-      } finally {
-        GLOBAL_UPLOAD_QUEUE.shift();
-      }
-    }
-  } finally {
-    isGlobalUploadRunning = false;
-  }
-}
+// Cola global de subidas: una cada vez; «Forzar» en la barra inicia otra en paralelo (taskQueue.js)
+const globalUploadQueue = createTaskQueue({
+  name: 'subidas',
+  run: (taskItem) => executeUploadTask(taskItem),
+  onCancelled: (taskId) => failUploadTask(taskId, "Subida cancelada por el usuario"),
+});
 
 export async function startBackgroundUpload(params) {
   const {
     existingTaskId = null,
     finalFilename,
-    targetTitle,
   } = params;
   const taskId = existingTaskId || startUploadTask(`Subiendo: ${finalFilename}`, `En cola (esperando turno)…`, 0);
-  GLOBAL_UPLOAD_QUEUE.push({
-    ...params,
-    taskId,
-  });
-  processGlobalUploadQueue();
+  globalUploadQueue.enqueue(taskId, { ...params, taskId });
   return taskId;
 }
 
