@@ -4,6 +4,7 @@ import { getTmdbKey, isTvdbConfigured } from "../settings/global.js";
 import { fetchTvdbSeasonEpisodes } from "./tvdb.js";
 import { getOverride, getOverrideByTmdbId, setOverride, removeOverride } from "./overrides.js";
 import { isSeriesSynopsis, isGenericEpisodeTitle, parseEpisode, identifiedMediaKind } from "../library/parse.js";
+import { titleNameCandidates, checkTitlePlausibility } from "./tmdbPlausibility.js";
 const kv = createKV();
 const API = "https://api.themoviedb.org/3";
 const IMAGE = "https://image.tmdb.org/t/p/";
@@ -163,7 +164,8 @@ const matchWords = (value = "") => foldText(value).replace(/½/g, " 1/2 ").split
  */
 export function metadataMatchesNames(meta, names = []) {
   if (!meta) return false;
-  const metaNames = [meta.name, meta.title, meta.original_name, meta.original_title, meta.originalTitle].filter(Boolean);
+  const altNames = Array.isArray(meta.alternativeNames) ? meta.alternativeNames : [];
+  const metaNames = [meta.name, meta.title, meta.original_name, meta.original_title, meta.originalTitle, ...altNames].filter(Boolean);
   const cands = (names || []).filter(n => n && String(n).trim().length >= 2);
   if (!metaNames.length || !cands.length) return true; // Sin datos para comparar: no se descarta
   for (const mn of metaNames) {
@@ -357,6 +359,14 @@ export async function fetchCollectionMovieTrailers(collectionId, signal) {
   );
 
   return list.filter(Boolean);
+}
+
+/** Títulos alternativos de TMDB (otros países/idiomas) para comprobar si una identificación encaja. */
+export async function fetchAlternativeNames(type, id, signal) {
+  if (!id || !getTmdbKey()) return [];
+  const data = await request(`/${type === "tv" ? "tv" : "movie"}/${id}/alternative_titles`, { language: null }, signal);
+  const list = data?.results || data?.titles || [];
+  return [...new Set(list.map(x => x?.title || x?.name).filter(Boolean))].slice(0, 40);
 }
 
 export async function validateTmdbKey() { return request("/configuration"); }
@@ -940,39 +950,6 @@ async function enrichSaga(title, { signal } = {}) {
   return metadata;
 }
 
-// Nombres con los que se puede comparar una identificación: búsqueda, nombre de la ficha y títulos del caption.
-function titleNameCandidates(title, query) {
-  const names = [query, title?.nombre];
-  for (const f of (title?.archivos || []).slice(0, 5)) {
-    const fileTitle = extractTitleAndYear(f.captionFileName || f.fileName || f.label || "").title;
-    if (fileTitle && !/^(?:video|file|document|input|stream)?[_\s]?\d+$/i.test(fileTitle)) names.push(fileTitle);
-    for (const c of extractTitlesFromCaption(f.rawCaption || f.caption || "")) names.push(c.title);
-  }
-  return [...new Set(names.filter(Boolean))];
-}
-
-// ¿Algún archivo del título tiene número de episodio real?
-function titleHasEpisodeFiles(title) {
-  return (title?.archivos || []).some(f => f && f.mediaType !== 'movie' && !f.identifiedAsMovie && (
-    Number(f.episode) > 0 || f.captionEpisodeOverride || f.seriesMove ||
-    parseEpisode(f.captionFileName || f.fileName || f.label || '')?.episode > 0
-  ));
-}
-
-/**
- * Identificación automática sin sentido para este título (las manuales nunca pasan por aquí):
- * - el nombre TMDB es solo un género ("Drama", "Accion", "Comedia"…), o
- * - es una SERIE, ningún archivo tiene episodio y el nombre no se parece a nada del archivo/caption.
- */
-function isImplausibleForTitle(meta, title, query) {
-  if (!meta || typeof meta !== 'object') return false;
-  const name = meta.name || meta.title || '';
-  if (name && isGenreOnlyLine(name)) return true;
-  const isTv = meta.type === 'tv' || identifiedMediaKind(meta) === 'tv';
-  if (!isTv || titleHasEpisodeFiles(title)) return false;
-  return !metadataMatchesNames(meta, titleNameCandidates(title, query));
-}
-
 export async function enrichTitle(title, { signal } = {}) {
   if (!["pelicula", "serie"].includes(title?.tipo)) return null;
   if (title.isUnknownSeries || /^serie\s+desconocida/i.test(title.nombre || '') || /^(?:serie|desconocida|unknown|sin secci[oó]n|\(sin secci[oó]n\)|\d+)$/i.test((title.nombre || '').trim())) {
@@ -1092,10 +1069,15 @@ export async function enrichTitle(title, { signal } = {}) {
   let cached = await kv.get(cacheKey).catch(() => null);
   // Identificación cruzada absurda guardada en caché (película → serie sin parecido de nombre, p. ej.
   // "Jurassic World. El renacer" → serie "Accion"): se descarta y se vuelve a buscar.
-  if (cached && !directId && isImplausibleForTitle(cached, title, query)) {
-    console.warn(`[tmdb] Descartada identificación en caché sin sentido: "${title.nombre}" → "${cached.name || cached.title}" (${cached.type} ${cached.id})`);
-    kv.del?.(cacheKey)?.catch?.(() => {});
-    cached = null;
+  if (cached && !directId) {
+    const check = await checkTitlePlausibility(cached, title, query, fetchAlternativeNames, signal);
+    if (check.implausible) {
+      console.warn(`[tmdb] Descartada identificación en caché sin sentido: "${title.nombre}" → "${cached.name || cached.title}" (${cached.type} ${cached.id})`);
+      kv.del?.(cacheKey)?.catch?.(() => {});
+      cached = null;
+    } else if (check.changed) {
+      kv.set(cacheKey, cached).catch(() => {});
+    }
   }
   if (cached && !directId && cached.type && cached.type !== type && !metadataMatchesNames(cached, titleNameCandidates(title, query))) {
     console.warn(`[tmdb] Descartada identificación en caché sin relación: "${title.nombre}" → "${cached.name || cached.title}" (${cached.type} ${cached.id})`);
@@ -1271,6 +1253,7 @@ export async function enrichTitle(title, { signal } = {}) {
     type,
     name: data.name || data.title || title.metadata?.name || title.nombre,
     title: data.title || data.name || title.metadata?.title || title.nombre,
+    original_name: data.original_name || data.original_title || "",
     overview: data.overview || title.metadata?.overview || "",
     director,
     writer,
@@ -1288,7 +1271,7 @@ export async function enrichTitle(title, { signal } = {}) {
     ageRating,
     tmdbEnriched: true,
   };
-  if (!directId && isImplausibleForTitle(metadata, title, query)) {
+  if (!directId && (await checkTitlePlausibility(metadata, title, query, fetchAlternativeNames, signal)).implausible) {
     console.warn(`[tmdb] Identificación rechazada (no corresponde al archivo): "${title.nombre}" → "${metadata.name}" (${type} ${metadata.id})`);
     if (originalTipo && title.tipo !== originalTipo) title.tipo = originalTipo;
     return null;

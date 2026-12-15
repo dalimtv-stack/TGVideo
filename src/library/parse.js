@@ -248,8 +248,8 @@ export function parseEpisode(name = '') {
   let m = clean.match(/\b(?:T(?:emp(?:orada)?)?|S(?:eason)?)[\s,–—.:_-]*(\d{1,2})[\s,–—.:_-]*(?:[EC]|ep(?:isodio)?|cap(?:[ií]tulo)?|ch(?:apter)?)[\s,–—.:_-]*(\d{1,4})(?!\d)/i);
   if (m) return { season: +m[1], episode: +m[2] };
 
-  // 2. 7x14, 07x14, 1x02, 1x105
-  m = clean.match(/\b(\d{1,2})\s*x\s*(\d{1,4})(?!\d)/i);
+  // 2. 7x14, 07x14, 1x02, 1x105, 1×2 (signo de multiplicar, habitual en captions)
+  m = clean.match(/\b(\d{1,2})\s*[x×]\s*(\d{1,4})(?!\d)/i);
   if (m) return { season: +m[1], episode: +m[2] };
 
   // 3. T7 - 14, Temp 7 - 14
@@ -277,7 +277,7 @@ export function prettyEpisodeName(fileName = '', showName = '', fallbackEp = nul
     label = label.replace(new RegExp(`\\s*[-–—:]*\\s*${escaped}\\s*$`, 'i'), '');
   }
   label = label
-    .replace(/^\s*(?:[ST]\s*\d{1,2}[\s,–—._-]*[EC]\s*\d{1,4}|\d{1,2}\s*x\s*\d{1,4}|(?:T(?:emp(?:orada)?)?|S(?:eason)?)\s*\d{1,2}[\s,–—._-]*(?:[EC]|ep|cap(?:[ií]tulo)?|ch(?:apter)?)?\s*\d{1,4}|(?:ep(?:isodio)?|cap(?:[ií]tulo)?)\s*\d{1,4})\s*[-–—:]*\s*/i, '')
+    .replace(/^\s*(?:[ST]\s*\d{1,2}[\s,–—._-]*[EC]\s*\d{1,4}|\d{1,2}\s*[x×]\s*\d{1,4}|(?:T(?:emp(?:orada)?)?|S(?:eason)?)\s*\d{1,2}[\s,–—._-]*(?:[EC]|ep|cap(?:[ií]tulo)?|ch(?:apter)?)?\s*\d{1,4}|(?:ep(?:isodio)?|cap(?:[ií]tulo)?)\s*\d{1,4})\s*[-–—:]*\s*/i, '')
     .replace(/\[[^\]]*\]|\([^)]*\)/g, (part) => /(?:2160|1080|720|480|4k|uhd|bluray|blu\s*ray|hdtv|web[- ]?dl|webrip|brrip|dual|castellano|latino|dts|ac3|x26[45]|h26[45]|hevc)/i.test(part) ? '' : part)
     .replace(/\b(?:2160p|1080p|720p|480p|4k|uhd|bluray|blu\s*ray|hdtv|web[- ]?dl|webrip|brrip|dual|castellano|latino|dts|ac3|x26[45]|h26[45]|hevc)\b.*$/i, '')
     .replace(/[._]+/g, ' ')

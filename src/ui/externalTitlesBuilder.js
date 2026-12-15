@@ -17,22 +17,30 @@ function fileNameCandidates(files = []) {
   return [...new Set(names.filter(Boolean))];
 }
 
+/** TMDB ID escrito en el caption del mensaje ("ID TMDB: 1562"), el único que es explícito. */
+function captionTmdbId(f) {
+  const id = parseCaption(f?.rawCaption || f?.caption || '').tmdbId;
+  return id != null && id !== '' ? String(id).trim() : null;
+}
+
 /**
  * Identificación automática guardada que no tiene sentido para estos archivos:
  * - el nombre TMDB es solo un género ("Accion"), o
- * - es una SERIE, ningún archivo tiene número de episodio y el nombre no se parece en nada
- *   (p. ej. "Jurassic World. El renacer (2025).mp4" → serie "Accion" (2024)).
- * Esas identificaciones agrupaban muchas películas dentro de una serie falsa. Las manuales se respetan.
+ * - es una SERIE y el nombre (ni el original ni los alternativos) se parece en nada a los archivos
+ *   (p. ej. "Jurassic World. El renacer (2025).mp4" → serie "Accion" (2024), o
+ *   "LA RED PURPURA 1X2.mp4" → serie "La caza" (2019)).
+ * Antes, si los archivos tenían número de episodio, no se comparaba el nombre: así un episodio
+ * acababa dentro de otra serie. Las identificaciones manuales (overrides) no pasan por aquí.
  */
 function isImplausibleAutoMetadata(meta, files = []) {
   if (!meta || typeof meta !== 'object') return false;
   const metaName = meta.name || meta.title || '';
   // Si el propio caption trae ese TMDB ID, la identificación es explícita
-  if (meta.id && files.some(f => f.tmdbId && String(f.tmdbId) === String(meta.id))) return false;
+  if (meta.id && files.some(f => captionTmdbId(f) === String(meta.id))) return false;
   if (metaName && isGenreOnlyLine(metaName)) return true;
   const isTv = identifiedMediaKind(meta) === 'tv' || meta.type === 'tv' || meta.type === 'serie';
   if (!isTv) return false;
-  if (files.some(f => Number(f.episode) > 0 || f.captionEpisodeOverride || f.seriesMove)) return false;
+  if (files.some(f => f.seriesMove)) return false; // Movido a mano: manda el usuario
   return !metadataMatchesNames(meta, fileNameCandidates(files));
 }
 
@@ -63,7 +71,7 @@ function resolveExternalMetadata(id, tmdbId, files, virtualId, metadataMap = {})
     const saved = metadataMap[idStr] ||
       (idRaw ? metadataMap[idRaw] : null) ||
       (idExt ? metadataMap[idExt] : null) ||
-      (tmdbId ? (metadataMap[`tmdb_${tmdbId}`] || metadataMap[String(tmdbId)]) : null) ||
+      (tmdbId ? (metadataMap[`tmdb_${tmdbId}`] || metadataMap[`tmdb:${tmdbId}`] || metadataMap[String(tmdbId)]) : null) ||
       (firstMsgId && virtualId ? metadataMap[`${virtualId}:${firstMsgId}`] : null) ||
       (firstMsgId && rawVirtualId ? metadataMap[`${rawVirtualId}:${firstMsgId}`] : null) ||
       files.map(f => metadataMap[f.key] || (f.messageId && virtualId ? metadataMap[`${virtualId}:${f.messageId}`] : null) || (f.messageId && rawVirtualId ? metadataMap[`${rawVirtualId}:${f.messageId}`] : null)).find(Boolean);
@@ -104,6 +112,45 @@ function fileIdentifiedKind(f, virtualId) {
     (f.messageId && rawVirtualId ? getOverride(`ext-${rawVirtualId}:${f.messageId}`) : null) ||
     (f.tmdbId ? getOverrideByTmdbId(f.tmdbId) : null);
   return identifiedMediaKind(ov);
+}
+
+/**
+ * Ficha y TMDB ID con los que se agrupa un episodio en un canal de series.
+ * - Un TMDB ID del caption es explícito y siempre se respeta.
+ * - Un TMDB ID que viene de una identificación automática anterior solo se usa si su ficha se parece
+ *   al nombre de serie que trae el propio archivo. Si no (p. ej. "LA RED PURPURA 1X2" guardado como
+ *   "La caza"), se ignora: antes ese ID metía el episodio dentro de la otra serie para siempre.
+ * Si el archivo no trae nombre de serie (genérico), se conserva lo que hubiera, como antes.
+ */
+function fileSeriesIdentity(f, fileSeriesName, virtualId, metadataMap) {
+  const ownId = f.tmdbId != null && f.tmdbId !== '' ? String(f.tmdbId).trim() : null;
+  if (ownId && captionTmdbId(f) === ownId) {
+    const meta = resolveExternalMetadata(null, ownId, [f], virtualId, metadataMap);
+    return { meta: meta?.id ? meta : null, tmdbId: meta?.id || ownId };
+  }
+  const meta = resolveExternalMetadata(null, ownId, [f], virtualId, metadataMap);
+  if (!fileSeriesName) return { meta: meta?.id ? meta : null, tmdbId: meta?.id || ownId };
+  const names = [fileSeriesName, ...fileNameCandidates([f])];
+  if (meta?.id && metadataMatchesNames(meta, names)) return { meta, tmdbId: meta.id };
+  if (meta?.id || ownId) {
+    console.warn(`[externos] TMDB ignorado para agrupar: "${f.captionFileName || f.fileName || f.messageId}" → "${meta?.name || meta?.title || ownId}" no corresponde a la serie "${fileSeriesName}"`);
+  }
+  // Metadatos sin ID (p. ej. datos del episodio) no sirven para decidir la serie
+  return { meta: null, tmdbId: null };
+}
+
+/**
+ * TMDB ID con el que se pueden juntar archivos de película/saga en un mismo título.
+ * El del caption siempre vale; uno heredado de una identificación anterior solo si su ficha se
+ * parece al nombre del archivo. Si no, se agrupa por nombre (y la ficha se busca por su clave).
+ */
+function groupingTmdbId(f) {
+  const ownId = f?.tmdbId != null && f.tmdbId !== '' ? String(f.tmdbId).trim() : null;
+  if (!ownId) return null;
+  if (captionTmdbId(f) === ownId) return ownId;
+  const meta = (f.metadata && String(f.metadata.id) === ownId ? f.metadata : null) || getOverrideByTmdbId(ownId);
+  if (!meta) return ownId;
+  return metadataMatchesNames(meta, fileNameCandidates([f])) ? ownId : null;
 }
 
 const GENERIC_SERIES_NAME_RE = /^(?:serie|desconocida|unknown|sin secci[oó]n|\(sin secci[oó]n\)|video|file|input|\d+)$/i;
@@ -175,13 +222,13 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
             nombre: trailingInfo.candidate,
             yearHint: trailingInfo.year || null,
             files: [f],
-            tmdbId: f.tmdbId || null,
+            tmdbId: captionTmdbId(f),
             imdbId: f.imdbId || null,
           });
         } else {
           const sGrp = seriesDetectedMap.get(normKey);
           sGrp.files.push(f);
-          if (!sGrp.tmdbId && f.tmdbId) sGrp.tmdbId = f.tmdbId;
+          if (!sGrp.tmdbId && captionTmdbId(f)) sGrp.tmdbId = captionTmdbId(f);
           if (!sGrp.yearHint && trailingInfo.year) sGrp.yearHint = trailingInfo.year;
         }
         continue;
@@ -200,7 +247,8 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
       }
       const baseName = parsed.title || f.label;
       const finalYear = parsed.year || fileParsed.year || null;
-      const key = f.tmdbId ? `tmdb_${f.tmdbId}` : `${baseName.toLowerCase().trim()}_${finalYear || ""}`;
+      const groupTmdb = groupingTmdbId(f);
+      const key = groupTmdb ? `tmdb_${groupTmdb}` : `${baseName.toLowerCase().trim()}_${finalYear || ""}`;
 
       if (!movieMap.has(key)) {
         movieMap.set(key, {
@@ -208,13 +256,13 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
           nombre: baseName,
           yearHint: finalYear,
           files: [f],
-          tmdbId: f.tmdbId || null,
+          tmdbId: groupTmdb,
           imdbId: f.imdbId || null,
         });
       } else {
         const grp = movieMap.get(key);
         grp.files.push(f);
-        if (!grp.tmdbId && f.tmdbId) grp.tmdbId = f.tmdbId;
+        if (!grp.tmdbId && groupTmdb) grp.tmdbId = groupTmdb;
         if (!grp.yearHint && finalYear) grp.yearHint = finalYear;
       }
     }
@@ -309,7 +357,8 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
       }
       const baseName = parsed.title || f.label;
       const finalYear = parsed.year || fileParsed.year || null;
-      const key = f.tmdbId ? `tmdb_${f.tmdbId}` : `${baseName.toLowerCase().trim()}_${finalYear || ""}`;
+      const groupTmdb = groupingTmdbId(f);
+      const key = groupTmdb ? `tmdb_${groupTmdb}` : `${baseName.toLowerCase().trim()}_${finalYear || ""}`;
 
       if (!sagaMap.has(key)) {
         sagaMap.set(key, {
@@ -317,13 +366,13 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
           nombre: baseName,
           yearHint: finalYear,
           files: [f],
-          tmdbId: f.tmdbId || null,
+          tmdbId: groupTmdb,
           imdbId: f.imdbId || null,
         });
       } else {
         const grp = sagaMap.get(key);
         grp.files.push(f);
-        if (!grp.tmdbId && f.tmdbId) grp.tmdbId = f.tmdbId;
+        if (!grp.tmdbId && groupTmdb) grp.tmdbId = groupTmdb;
         if (!grp.yearHint && finalYear) grp.yearHint = finalYear;
       }
     }
@@ -366,11 +415,37 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
     let lastMsgId = null;
 
     for (const f of sortedDetectedFiles) {
-      const fMeta = resolveExternalMetadata(null, f.tmdbId, [f], virtualId, metadataMap);
-      const fileTmdbId = fMeta?.id || f.tmdbId || null;
       const trailingInfo = getTrailingSeriesForFile(f.captionFileName || f.fileName, trailingSeriesMap);
       const numberedInfo = getNumberedSeriesForFile(f.captionFileName || f.fileName, numberedSeriesMap);
       const prefixCandidate = seriesNameFromFile(f.captionFileName || f.fileName, trailingSeriesMap, numberedSeriesMap);
+
+      // Nombre de serie que trae el propio archivo (nombre de fichero o, si es genérico, el caption)
+      let fileSeriesName = null;
+      let fromNumbered = false;
+      if (isValidSeriesCandidate(trailingInfo?.candidate)) {
+        fileSeriesName = trailingInfo.candidate;
+      } else if (isValidSeriesCandidate(numberedInfo?.candidate)) {
+        fileSeriesName = numberedInfo.candidate;
+        fromNumbered = true;
+      } else if (isValidSeriesCandidate(prefixCandidate)) {
+        fileSeriesName = prefixCandidate;
+      } else if (f.rawCaption || f.caption) {
+        const rawCap = f.rawCaption || f.caption;
+        const capSeries = seriesNameFromFile(rawCap);
+        if (isValidSeriesCandidate(capSeries)) {
+          fileSeriesName = capSeries;
+          const capYear = extractTitleAndYear(rawCap).year;
+          if (capYear && !f.yearHint) f.yearHint = capYear;
+        } else {
+          const capCand = extractTitlesFromCaption(rawCap)[0];
+          if (isValidSeriesCandidate(capCand?.title)) {
+            fileSeriesName = capCand.title;
+            if (capCand.year && !f.yearHint) f.yearHint = capCand.year;
+          }
+        }
+      }
+
+      const { meta: fMeta, tmdbId: fileTmdbId } = fileSeriesIdentity(f, fileSeriesName, virtualId, metadataMap);
 
       let knownName = null;
       const manualMove = getEpisodeSeriesMove(f) || f.seriesMove;
@@ -378,32 +453,13 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
         knownName = manualMove.targetSeriesName || manualMove.targetTitleName;
         if (Number.isInteger(manualMove.season)) f.season = manualMove.season;
         if (Number.isInteger(manualMove.episode)) f.episode = manualMove.episode;
-      } else if (isValidSeriesCandidate(fMeta?.name || fMeta?.title)) {
+      } else if (fMeta?.id && isValidSeriesCandidate(fMeta.name || fMeta.title)) {
         knownName = fMeta.name || fMeta.title;
-      } else if (isValidSeriesCandidate(trailingInfo?.candidate)) {
-        knownName = trailingInfo.candidate;
-      } else if (isValidSeriesCandidate(numberedInfo?.candidate)) {
-        knownName = numberedInfo.candidate;
-        if (!f.season || f.season === 0) f.season = numberedInfo.season;
-        if (!f.episode || f.episode === 0) f.episode = numberedInfo.episode;
-      } else if (isValidSeriesCandidate(prefixCandidate)) {
-        knownName = prefixCandidate;
-      }
-
-      // Si el nombre del archivo es genérico o no dio candidato, buscar en el caption
-      if (!knownName && (f.rawCaption || f.caption)) {
-        const rawCap = f.rawCaption || f.caption;
-        const capSeries = seriesNameFromFile(rawCap);
-        if (isValidSeriesCandidate(capSeries)) {
-          knownName = capSeries;
-          const capYear = extractTitleAndYear(rawCap).year;
-          if (capYear && !f.yearHint) f.yearHint = capYear;
-        } else {
-          const capCand = extractTitlesFromCaption(rawCap)[0];
-          if (isValidSeriesCandidate(capCand?.title)) {
-            knownName = capCand.title;
-            if (capCand.year && !f.yearHint) f.yearHint = capCand.year;
-          }
+      } else if (fileSeriesName) {
+        knownName = fileSeriesName;
+        if (fromNumbered) {
+          if (!f.season || f.season === 0) f.season = numberedInfo.season;
+          if (!f.episode || f.episode === 0) f.episode = numberedInfo.episode;
         }
       }
 

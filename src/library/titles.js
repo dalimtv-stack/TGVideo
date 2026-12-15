@@ -153,7 +153,7 @@ export function seriesNameFromFile(fileName = '', trailingMap = null, numberedMa
   base = base.replace(/^\s*(?:\[[^\]]+\]|\([^)]+\)|@[A-Za-z0-9_]+)\s*/i, '');
 
   // Patrón robusto para detectar inicio de temporada/episodio con comas, guiones o espacios
-  const epPattern = /(?:(?:[ST]|temp(?:orada)?|season)[\s,–—.:_-]*\d{1,2}[\s,–—.:_-]*(?:[EC]|ep(?:isodio)?|cap(?:[ií]tulo)?|ch(?:apter)?)[\s,–—.:_-]*\d{1,4}|\d{1,2}\s*x\s*\d{1,4}|(?:[ST]|temp(?:orada)?|season)[\s,–—.:_-]*\d{1,2}[\s,–—.:-]+\d{1,4}|(?:ep(?:isodio)?|cap(?:[ií]tulo)?)\b[\s,–—.:_-]*\d{1,4})/i;
+  const epPattern = /(?:(?:[ST]|temp(?:orada)?|season)[\s,–—.:_-]*\d{1,2}[\s,–—.:_-]*(?:[EC]|ep(?:isodio)?|cap(?:[ií]tulo)?|ch(?:apter)?)[\s,–—.:_-]*\d{1,4}|\d{1,2}\s*[x×]\s*\d{1,4}|(?:[ST]|temp(?:orada)?|season)[\s,–—.:_-]*\d{1,2}[\s,–—.:-]+\d{1,4}|(?:ep(?:isodio)?|cap(?:[ií]tulo)?)\b[\s,–—.:_-]*\d{1,4})/i;
 
   const m = base.match(new RegExp(`^(.*?)[\\s\\-–—\\[(]*\\b` + epPattern.source, 'i'));
   let name = (m ? m[1] : base).replace(/[\s\-–—:,]+$/, '').replace(/\s+/g, ' ').trim();
