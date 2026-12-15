@@ -538,6 +538,12 @@ function sortEvents(list) {
   });
 }
 
+// Textos de cabecera de página que algunas webs dejan como «competición» («17 eventos · Página 1/1 · Europe/Madrid»)
+const JUNK_COMPETITION_RE = /\b\d+\s+eventos?\b|\bp[áa]gina\s*\d+\s*\/\s*\d+|\b(?:Europe|America|Africa|Asia|Atlantic|Pacific|Australia)\/[A-Z]/i;
+export function isJunkCompetition(text) {
+  return JUNK_COMPETITION_RE.test(String(text || ''));
+}
+
 /** Combina eventos repetidos (misma hora y título) uniendo sus enlaces. */
 function mergeDuplicates(events) {
   const merged = [];
@@ -573,7 +579,7 @@ function mergeDuplicates(events) {
         existing.time = ev.time;
         existing.minutes = ev.minutes;
       }
-      if (!existing.competition && ev.competition) {
+      if ((!existing.competition || isJunkCompetition(existing.competition)) && ev.competition && !isJunkCompetition(ev.competition)) {
         existing.competition = ev.competition;
       }
       if (ev.sourceTitle && !existing.sources.includes(ev.sourceTitle)) {
@@ -638,7 +644,7 @@ function buildDisplay(raw) {
   // Títulos guardados con versiones anteriores del parser ("(iOS compatible)", "Equipo A - Equipo B ->")
   // se limpian; si no queda nombre, el evento se descarta (se volverá a leer de su fuente).
   const clean = normalizeEventTitles(sanitizeEventList(cloneEvents(raw)))
-    .map(ev => ({ ...ev, links: ev.links.filter(isViewableLink) }))
+    .map(ev => ({ ...ev, competition: isJunkCompetition(ev.competition) ? '' : ev.competition, links: ev.links.filter(isViewableLink) }))
     .filter(ev => ev.links.length);
   return sortEvents(mergeDuplicates(clean));
 }

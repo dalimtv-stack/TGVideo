@@ -4,7 +4,7 @@
 // Eventos::Deportes::tgstorage con el mismo formato de texto que los eventos manuales, así se ven en
 // todos los dispositivos. Si el partido ya está en la agenda por otra fuente, al leer el canal se une
 // a ese evento (mergeDuplicates): no sale repetido, solo gana un enlace más.
-import { addManualEventToStorage, getCachedEvents, invalidateEventsCache } from './eventsSources.js';
+import { addManualEventToStorage, getCachedEvents, invalidateEventsCache, isJunkCompetition } from './eventsSources.js';
 import { cleanEventText, isMatchLine } from './eventsParser.js';
 
 // Telegram admite 4096 caracteres por mensaje; se deja margen
@@ -29,7 +29,7 @@ function safeHeader(text) {
     .replace(/\b([01]?\d|2[0-3])\s?[:.hH]\s?[0-5]\d\b/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return t && !/\bvs\b/i.test(t) ? t.slice(0, 90) : '';
+  return t && !/\bvs\b/i.test(t) && !isJunkCompetition(t) ? t.slice(0, 90) : '';
 }
 
 /**

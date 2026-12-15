@@ -101,6 +101,11 @@ const TEAM_ALIASES = [
   [/\bbilbao athletic\b/g, 'athletic b'],
   [/\bsevilla atletico\b/g, 'sevilla b'],
   [/\bchivas guadalajara\b|\bchivas\b/g, 'guadalajara'],
+  // Nombres en español o siglas de clubes europeos («Virtus Bolonia vs Asvel» = «Bologna - Lyon-Villeurbanne»)
+  [/\bbolonia\b/g, 'bologna'],
+  [/\bnapoles\b/g, 'napoli'],
+  [/\bmunchen\b|\bmuenchen\b/g, 'munich'],
+  [/\basvel\b/g, 'lyon villeurbanne'],
 ];
 const STOP_TOKENS = new Set(['de', 'la', 'del', 'los', 'las', 'el', 'y', 'en', 'the', 'of', 'al']);
 // Siglas de club que no distinguen a nadie (FS, BC, CB, FK…)
@@ -117,6 +122,9 @@ function normalizeTeam(name) {
   let s = String(name || '').toLowerCase();
   s = s.replace(EMOJI_CLEAN_RE, ' ');
   s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ı/g, 'i').replace(/ş/g, 's').replace(/ğ/g, 'g');
+  // Siglas con puntos: «B.C.», «F.C.» → «bc», «fc». Antes «B.C.» dejaba una «b» suelta que se
+  // tomaba por filial y «Hapoel Tel Aviv B.C.» no casaba con «Hapoel Tel-Aviv».
+  s = s.replace(/\b[a-z](?:\.[a-z])+\.?(?![a-z])/g, (m) => m.replace(/\./g, ''));
   // Categorías de edad: "Sub-17", "U17s", "U-21" → fuera (el país o el club es lo que distingue)
   s = s.replace(/\b(?:sub|u)[\s-]?\d{2}s?\b/g, ' ');
   s = s.replace(/[^a-z0-9']+/g, ' ').replace(/'/g, '');
@@ -161,7 +169,10 @@ function splitTeams(title) {
   let parts = t.split(/🆚|\bvs\.?\b|\bv\.?s\.?\b/i);
   if (parts.length < 2) parts = t.split(/\s+v\s+/i);
   if (parts.length < 2) {
-    const dash = t.split(/\s+[-–]\s+/);
+    let dash = t.split(/\s+[-–]\s+/);
+    // Guion pegado a un lado («Antequera -Villarreal CF»); sin espacios a ningún lado es parte del
+    // nombre («Lyon-Villeurbanne», «Tel-Aviv») y no separa equipos.
+    if (dash.length !== 2) dash = t.split(/\s+[-–](?=\S)|(?<=\S)[-–]\s+/);
     if (dash.length === 2) parts = dash;
   }
   return parts;
