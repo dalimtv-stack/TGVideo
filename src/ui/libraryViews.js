@@ -928,6 +928,9 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
       <div class="ep-list" id="ep-list"></div>
     </div>`);
 
+  // Para el menú contextual: en externos la ficha puede ser una versión suelta sin ID en la caché del canal
+  { const dEl = document.querySelector('.detail'); if (dEl) dEl._titleData = t; }
+
   applyDetailMetadata(t, profile);
   if (t.isSaga) applySagaFilmMetadata(t);
 

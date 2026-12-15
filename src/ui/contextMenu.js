@@ -545,7 +545,17 @@ export function showContextMenuForElement(sourceEl, coords = null) {
     const externalTitlesList = Array.from(EXT_CHANNEL_TITLES_CACHE?.values?.() || []).flat();
     const allTitles = [...internalTitles, ...externalTitlesList];
 
-    if (epEl) {
+    // Título que muestra la ficha abierta (libraryViews.showDetail lo deja en el elemento .detail).
+    // Va primero: en canales externos la ficha puede ser una versión suelta o una agrupación
+    // con un ID que no existe en la caché del canal, y entonces el menú no aparecía.
+    const openDetailEl = detailEl || (epEl ? document.querySelector('.detail') : null);
+    const openDetailTitle = openDetailEl?._titleData && Array.isArray(openDetailEl._titleData.archivos) ? openDetailEl._titleData : null;
+
+    if (epEl && openDetailTitle?.archivos.some(f => f.key === epEl.dataset.key)) {
+      targetFile = openDetailTitle.archivos.find(f => f.key === epEl.dataset.key);
+      targetTitle = openDetailTitle;
+      titleName = openDetailTitle.nombre;
+    } else if (epEl) {
       const key = epEl.dataset.key;
       for (const t of allTitles) {
         const found = t.archivos?.find(f => f.key === key);
@@ -666,7 +676,7 @@ export function showContextMenuForElement(sourceEl, coords = null) {
       }
     } else if (detailEl) {
       const detailTitleId = detailEl?.dataset?.title;
-      const dt = allTitles.find(x => String(x.id) === String(detailTitleId)) || detailEl?._titleData;
+      const dt = openDetailTitle || allTitles.find(x => String(x.id) === String(detailTitleId));
       if (dt && dt.archivos && dt.archivos.length > 0) {
         targetFile = dt.archivos[0];
         targetTitle = dt;
