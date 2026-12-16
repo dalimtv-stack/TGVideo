@@ -71,6 +71,13 @@ function tune() {
   // Un ajuste manual de desarrollador (tgvideo_tune / __tgTune, p. ej. la prueba de velocidad) manda.
   const manual = (typeof window !== 'undefined' && window.__tgTune?.concurrency != null) || hasManualTune('concurrency');
   if (!manual) out.concurrency = Math.max(1, Math.min(out.concurrency, getLoadProfile().concurrency));
+  // v0.9.80: también la memoria por delante (modo suave ≈ 20 MB en vez de 40), salvo ajuste manual.
+  const manualAhead = (typeof window !== 'undefined' && window.__tgTune?.aheadChunks != null) || hasManualTune('aheadChunks');
+  const profAhead = Number(getLoadProfile().aheadChunks);
+  if (!manualAhead && Number.isFinite(profAhead) && profAhead >= 8) out.aheadChunks = Math.min(out.aheadChunks, Math.floor(profAhead));
+  if (!hasManualTune('maxCached') && !(typeof window !== 'undefined' && window.__tgTune?.maxCached != null)) {
+    out.maxCached = Math.min(out.maxCached, out.aheadChunks + 40);   // normal: 120 (≈60 MB) como siempre
+  }
   out.maxCached = Math.max(out.maxCached, out.aheadChunks + 16);
   return out;
 }

@@ -10,6 +10,15 @@
 //
 // Además, los bloques se reparten entre varias conexiones paralelas al mismo DC (tgSenderPool.js).
 // Si ese grupo no se puede montar, se usa la ruta de GramJS de siempre.
+//
+// v0.9.80 — log del 16/12 (MiTV, modo suave): dos bloques (1634 y 1635) agotaron el plazo y la descarga
+// estuvo ~2,5 min sin traer nada. Con el modo suave solo hay 2 descargas a la vez, así que los dos
+// huecos ocupaban todas y nunca se llegaba a los 4 fallos seguidos que rehacen la conexión. Además,
+// cada reintento esperaba antes a reconectar el cliente PRINCIPAL de GramJS (hasta 20 s), que no hace
+// falta para las conexiones extra. Ahora:
+//  - la conexión se rehace también si llevamos 15 s sin ningún bloque bueno y hay 2 fallos seguidos;
+//  - solo se espera a reconectar el cliente principal en el último intento (ruta clásica de GramJS),
+//    y como mucho 8 s.
 import bigInt from 'big-integer';
 import { ensureConnected, resetExportedSenders } from '../core/telegram.js';
 import { fileInfoOf, downloadChunkPooled, resetSenderPools, floodWaitSeconds } from './tgSenderPool.js';
@@ -19,6 +28,9 @@ const REQUEST_TIMEOUT_MS = 30000;     // plazo MÁXIMO; con conexiones paralelas
 const RETRIES = 4;
 const FAILS_BEFORE_RESET = 4;         // fallos seguidos (de cualquier bloque) antes de rehacer la conexión
 const MIN_RESET_INTERVAL_MS = 20000;
+const STALL_RESET_MS = 15000;         // sin ningún bloque bueno en este tiempo…
+const STALL_RESET_FAILS = 2;          // …bastan 2 fallos seguidos para rehacer la conexión
+const MAIN_RECONNECT_WAIT_MS = 8000;  // espera máxima a que el cliente principal reconecte
 const MAX_FLOOD_WAITS = 4;            // esperas FLOOD_WAIT por bloque que no consumen intentos
 const MAX_FLOOD_WAIT_S = 30;          // una espera mayor ya no se aguanta durante la reproducción
 
@@ -26,7 +38,7 @@ const health = new WeakMap(); // client -> { fails, lastReset, resetting }
 
 function healthOf(client) {
   let h = health.get(client);
-  if (!h) { h = { fails: 0, lastReset: 0, resetting: null }; health.set(client, h); }
+  if (!h) { h = { fails: 0, lastReset: 0, resetting: null, lastOk: Date.now() }; health.set(client, h); }
   return h;
 }
 
@@ -70,8 +82,12 @@ async function downloadWithGramJs(client, media, idx, fileSize, isClosed) {
 async function maybeResetConnection(client, label) {
   const h = healthOf(client);
   if (h.resetting) return h.resetting;
-  if (h.fails < FAILS_BEFORE_RESET || Date.now() - h.lastReset < MIN_RESET_INTERVAL_MS) return;
-  console.warn(`[${label}] ${h.fails} fallos seguidos: se rehace la conexión de descarga.`);
+  const t = Date.now();
+  const stalled = h.fails >= STALL_RESET_FAILS && t - (h.lastOk || 0) >= STALL_RESET_MS;
+  if ((h.fails < FAILS_BEFORE_RESET && !stalled) || t - h.lastReset < MIN_RESET_INTERVAL_MS) return;
+  console.warn(stalled && h.fails < FAILS_BEFORE_RESET
+    ? `[${label}] ${Math.round((t - (h.lastOk || t)) / 1000)} s sin recibir ningún bloque (${h.fails} fallos): se rehace la conexión de descarga.`
+    : `[${label}] ${h.fails} fallos seguidos: se rehace la conexión de descarga.`);
   h.lastReset = Date.now();
   h.fails = 0;
   h.resetting = (async () => {
@@ -94,10 +110,16 @@ export async function fetchTelegramChunk({ client, media, idx, fileSize, isClose
     if (closed()) return new Uint8Array(0);
     try {
       if (h.resetting) await h.resetting;
-      if (typeof client?.connected === 'boolean' && !client.connected) await ensureConnected(client);
+      const last = attempt === RETRIES;
+      // Las conexiones extra (tgSenderPool.js) no dependen del cliente principal: solo el último intento,
+      // que va por la ruta clásica de GramJS, espera a que este reconecte (y no más de 8 s).
+      if (last && typeof client?.connected === 'boolean' && !client.connected) {
+        await withTimeout(ensureConnected(client), MAIN_RECONNECT_WAIT_MS, 'reconexión').catch(() => {});
+      }
       // El último intento va por la ruta clásica de GramJS por si el problema es de las conexiones extra.
-      const data = await downloadChunk(client, media, idx, fileSize, closed, attempt === RETRIES);
+      const data = await downloadChunk(client, media, idx, fileSize, closed, last);
       h.fails = 0;
+      h.lastOk = Date.now();
       return data;
     } catch (err) {
       if (closed()) return new Uint8Array(0);
