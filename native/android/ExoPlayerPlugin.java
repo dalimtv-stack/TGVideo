@@ -1,6 +1,12 @@
 package com.tgvideo.app;
 
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.os.Build;
+import android.webkit.RenderProcessGoneDetail;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.webkit.WebView;
@@ -41,10 +47,12 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.WebViewListener;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -115,7 +123,143 @@ public class ExoPlayerPlugin extends Plugin {
             notifyListeners("needRange", ev);
         });
         streamServer.start();
+        // Si Android cierra el motor de la web (falta de memoria o fallo), Capacitor no lo gestiona y
+        // la app entera se cierra sin aviso. Se gestiona aquí: se anota para el log y se reabre la pantalla.
+        try {
+            getBridge().addWebViewListener(new WebViewListener() {
+                @Override
+                public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                    return handleWebViewGone(detail);
+                }
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "No se pudo vigilar el motor de la web: " + t.getMessage());
+        }
         Log.d(TAG, "ExoPlayerPlugin cargado");
+    }
+
+    // ---------------- Cierres inesperados (para el log de depuración) ----------------
+
+    private static final String HEALTH_PREFS = "tgvideo_health";
+
+    private SharedPreferences healthPrefs() {
+        return getContext().getSharedPreferences(HEALTH_PREFS, Context.MODE_PRIVATE);
+    }
+
+    /** El motor de la web ha muerto: se anota qué pasaba y se recrea la actividad (nueva web). */
+    private boolean handleWebViewGone(RenderProcessGoneDetail detail) {
+        boolean crashed = false;
+        int priority = -1;
+        if (Build.VERSION.SDK_INT >= 26 && detail != null) {
+            crashed = detail.didCrash();
+            priority = detail.rendererPriorityAtExit();
+        }
+        StringBuilder what = new StringBuilder();
+        what.append(crashed ? "fallo interno del motor de la web" : "Android cerró el motor de la web (falta de memoria)");
+        what.append(" · prioridad ").append(priority);
+        Runtime rt = Runtime.getRuntime();
+        what.append(" · memoria Java ").append((rt.totalMemory() - rt.freeMemory()) >> 20).append("/").append(rt.maxMemory() >> 20).append(" MB");
+        try {
+            ActivityManager am = (ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            am.getMemoryInfo(mi);
+            what.append(" · RAM libre ").append(mi.availMem >> 20).append(" de ").append(mi.totalMem >> 20).append(" MB");
+            if (mi.lowMemory) what.append(" (memoria baja)");
+        } catch (Exception ignored) {}
+        if (player != null) {
+            what.append(" · vídeo ").append(player.getPlayWhenReady() ? "reproduciendo" : "en pausa")
+                .append(" en ").append(player.getCurrentPosition() / 1000).append(" s");
+        }
+        if (diskBuffer != null) what.append(" · disco ").append(diskBuffer.aheadOfReader() >> 20).append(" MB por delante");
+        Log.e(TAG, "Motor de la web perdido: " + what);
+        try {
+            healthPrefs().edit()
+                .putLong("rendererGoneAt", System.currentTimeMillis())
+                .putString("rendererGoneInfo", what.toString())
+                .commit();
+        } catch (Exception ignored) {}
+        try { stopPlayback(); } catch (Exception ignored) {}
+        try {
+            if (getActivity() != null) {
+                getActivity().runOnUiThread(() -> {
+                    try { getActivity().recreate(); } catch (Exception e) { Log.e(TAG, "No se pudo reabrir la pantalla", e); }
+                });
+                return true;
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    private static String exitReasonName(int r) {
+        switch (r) {
+            case 1: return "la app se cerró sola (EXIT_SELF)";
+            case 2: return "terminada por una señal del sistema (SIGNALED)";
+            case 3: return "falta de memoria (LOW_MEMORY)";
+            case 4: return "fallo de Java (CRASH)";
+            case 5: return "fallo nativo (CRASH_NATIVE)";
+            case 6: return "no respondía (ANR)";
+            case 7: return "fallo al arrancar (INITIALIZATION_FAILURE)";
+            case 8: return "cambio de permisos (PERMISSION_CHANGE)";
+            case 9: return "uso excesivo de recursos (EXCESSIVE_RESOURCE_USAGE)";
+            case 10: return "cerrada por el usuario (USER_REQUESTED)";
+            case 11: return "detenida por el usuario (USER_STOPPED)";
+            case 12: return "murió un proceso del que depende (DEPENDENCY_DIED)";
+            case 13: return "otro motivo (OTHER)";
+            case 14: return "congelada por el sistema (FREEZER)";
+            case 15: return "cambio de estado del paquete (PACKAGE_STATE_CHANGE)";
+            case 16: return "actualización de la app (PACKAGE_UPDATED)";
+            default: return "motivo " + r;
+        }
+    }
+
+    /**
+     * Cierres de la app desde la última consulta (Android 11+: motivo que da el sistema) y, si los hubo,
+     * los de solo el motor de la web. Cada cierre se devuelve una sola vez.
+     */
+    @PluginMethod
+    public void getLastExitInfo(PluginCall call) {
+        JSArray exits = new JSArray();
+        try {
+            SharedPreferences prefs = healthPrefs();
+            long reportedUpTo = prefs.getLong("exitReportedUpTo", 0);
+            long newest = reportedUpTo;
+            if (Build.VERSION.SDK_INT >= 30) {
+                ActivityManager am = (ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
+                List<ApplicationExitInfo> list = am.getHistoricalProcessExitReasons(null, 0, 5);
+                for (ApplicationExitInfo info : list) {
+                    if (info.getTimestamp() <= reportedUpTo) continue;
+                    if (reportedUpTo == 0 && System.currentTimeMillis() - info.getTimestamp() > 24L * 3600 * 1000) continue;
+                    JSObject o = new JSObject();
+                    o.put("kind", "app");
+                    o.put("at", info.getTimestamp());
+                    o.put("reason", exitReasonName(info.getReason()));
+                    o.put("description", info.getDescription() != null ? info.getDescription() : "");
+                    o.put("status", info.getStatus());
+                    o.put("importance", info.getImportance());
+                    o.put("pssMB", info.getPss() >> 10);
+                    o.put("rssMB", info.getRss() >> 10);
+                    exits.put(o);
+                    newest = Math.max(newest, info.getTimestamp());
+                }
+            }
+            long goneAt = prefs.getLong("rendererGoneAt", 0);
+            SharedPreferences.Editor ed = prefs.edit().putLong("exitReportedUpTo", Math.max(newest, System.currentTimeMillis()));
+            if (goneAt > 0) {
+                JSObject o = new JSObject();
+                o.put("kind", "webview");
+                o.put("at", goneAt);
+                o.put("reason", prefs.getString("rendererGoneInfo", ""));
+                exits.put(o);
+                ed.remove("rendererGoneAt").remove("rendererGoneInfo");
+            }
+            ed.apply();
+        } catch (Exception e) {
+            Log.w(TAG, "No se pudieron leer los cierres anteriores: " + e.getMessage());
+        }
+        JSObject res = new JSObject();
+        res.put("exits", exits);
+        res.put("sdk", Build.VERSION.SDK_INT);
+        call.resolve(res);
     }
 
     @PluginMethod
@@ -380,11 +524,12 @@ public class ExoPlayerPlugin extends Plugin {
         DefaultLoadControl loadControl;
         int startMs = startBufferSec * 1000;
         if ("disk".equals(bufferMode)) {
-            // Archivo temporal: el colchón grande está en disco; en memoria basta uno normal.
-            // La espera inicial la hace checkPrebuffer(); tras un corte se juntan 10 s.
+            // Archivo temporal: el colchón grande está en disco; en memoria basta uno pequeño (15-30 s,
+            // 64 MB como mucho) para no quitarle memoria a la web en teles con 1-2 GB de RAM.
+            // La espera inicial la hace checkPrebuffer(); tras un corte se juntan 5 s (están en disco).
             loadControl = new DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(30000, 60000, 2500, 10000)
-                    .setTargetBufferBytes(bigTargetBufferBytes())
+                    .setBufferDurationsMs(15000, 30000, 2500, 5000)
+                    .setTargetBufferBytes(Math.min(64 * 1024 * 1024, bigTargetBufferBytes()))
                     .setBackBuffer(10000, true)
                     .setPrioritizeTimeOverSizeThresholds(false)
                     .build();

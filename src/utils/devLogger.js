@@ -3,6 +3,9 @@
 import { Api } from 'telegram';
 
 const DEV_LOG_KEY = 'tgvideo_dev_log_enabled';
+const LOG_CHANNEL_TITLE = 'Perfiles::TGVideo::tgstorage';
+const LOG_CAPTION_PREFIX = 'Log de depuración TGVideo';
+const LOG_FILE_PREFIX = 'debug_log_';
 const MAX_BUFFER_LINES = 400;
 const logBuffer = [];
 let isHooked = false;
@@ -82,6 +85,34 @@ export function hookConsole() {
     pushEntry('ERROR', args);
     return originalError.apply(console, args);
   };
+
+  // En el APK: cierres de la sesión anterior (Android los da al abrir), para que salgan en el log
+  setTimeout(() => { reportPreviousExits().catch(() => {}); }, 0);
+}
+
+function formatExitTime(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/**
+ * APK: escribe en el log por qué se cerró la app la última vez (falta de memoria, fallo, no respondía…)
+ * y si Android cerró el motor de la web. Cada cierre se informa una sola vez.
+ */
+export async function reportPreviousExits() {
+  const plugin = typeof window !== 'undefined' ? window.Capacitor?.Plugins?.ExoPlayerPlugin : null;
+  if (!plugin || typeof plugin.getLastExitInfo !== 'function') return;
+  const res = await plugin.getLastExitInfo();
+  const exits = Array.isArray(res?.exits) ? res.exits : [];
+  for (const x of exits) {
+    if (x.kind === 'webview') {
+      console.warn(`[salud] ${formatExitTime(x.at)} se perdió el motor de la web y se reabrió la pantalla: ${x.reason}`);
+    } else {
+      const mem = x.pssMB || x.rssMB ? ` · memoria ${x.pssMB} MB (PSS) / ${x.rssMB} MB (RSS)` : '';
+      const desc = x.description ? ` · ${x.description}` : '';
+      console.warn(`[salud] ${formatExitTime(x.at)} la app se cerró: ${x.reason} · importancia ${x.importance}${mem}${desc}`);
+    }
+  }
 }
 
 export function isDevLogEnabled() {
@@ -98,27 +129,68 @@ export function setDevLogEnabled(enabled) {
   } catch (_) {}
 }
 
+/** Canal donde se guardan los logs (el de sincronización de perfiles). */
+async function resolveLogPeer(client, peerOf, sync) {
+  if (sync?.findOrCreateSyncChannel) {
+    const ch = await sync.findOrCreateSyncChannel();
+    if (ch) return peerOf(ch);
+  }
+  for await (const dialog of client.iterDialogs({})) {
+    const entity = dialog.entity;
+    if (entity?.className === 'Channel' && entity.title === LOG_CHANNEL_TITLE) {
+      return peerOf({ id: String(entity.id), hash: String(entity.accessHash) });
+    }
+  }
+  return null;
+}
+
+function messageFileName(msg) {
+  const attrs = msg?.media?.document?.attributes || [];
+  const a = attrs.find(x => x?.className === 'DocumentAttributeFilename');
+  return a?.fileName || '';
+}
+
+/**
+ * Borra del canal Perfiles::TGVideo::tgstorage los logs de depuración más antiguos y deja los `keep`
+ * más recientes (de todos los dispositivos). Solo toca mensajes con un archivo debug_log_*.txt.
+ * Devuelve { found, deleted }.
+ */
+export async function cleanupOldDevLogs({ getClient, peerOf, sync, keep = 5, onProgress } = {}) {
+  if (!getClient || !peerOf) throw new Error('Telegram no disponible');
+  const client = await getClient();
+  if (!client || !client.connected) throw new Error('Sin conexión con Telegram');
+  const peer = await resolveLogPeer(client, peerOf, sync);
+  if (!peer) throw new Error(`Canal ${LOG_CHANNEL_TITLE} no encontrado`);
+
+  const logs = [];
+  for await (const msg of client.iterMessages(peer, {
+    search: LOG_CAPTION_PREFIX,
+    filter: new Api.InputMessagesFilterDocument(),
+  })) {
+    const name = messageFileName(msg);
+    if (name.startsWith(LOG_FILE_PREFIX)) logs.push({ id: msg.id, date: msg.date || 0 });
+    if (onProgress && logs.length % 100 === 0) onProgress({ found: logs.length, deleted: 0 });
+  }
+  logs.sort((a, b) => (b.date - a.date) || (b.id - a.id));
+  const old = logs.slice(Math.max(0, keep)).map(l => l.id);
+  let deleted = 0;
+  for (let i = 0; i < old.length; i += 100) {
+    const batch = old.slice(i, i + 100);
+    await client.deleteMessages(peer, batch, { revoke: true });
+    deleted += batch.length;
+    if (onProgress) onProgress({ found: logs.length, deleted });
+  }
+  console.info(`[devLogger] Logs de depuración: ${logs.length} encontrados, ${deleted} borrados, ${logs.length - deleted} conservados.`);
+  return { found: logs.length, deleted };
+}
+
 export async function uploadDevLog({ getClient, peerOf, profile, sync }) {
   if (!getClient || !peerOf) return;
   try {
     const client = await getClient();
     if (!client || !client.connected) return;
 
-    let targetPeer = null;
-    if (sync?.findOrCreateSyncChannel) {
-      const ch = await sync.findOrCreateSyncChannel();
-      if (ch) targetPeer = peerOf(ch);
-    }
-
-    if (!targetPeer) {
-      for await (const dialog of client.iterDialogs({})) {
-        const entity = dialog.entity;
-        if (entity?.className === 'Channel' && entity.title === 'Perfiles::TGVideo::tgstorage') {
-          targetPeer = peerOf({ id: String(entity.id), hash: String(entity.accessHash) });
-          break;
-        }
-      }
-    }
+    const targetPeer = await resolveLogPeer(client, peerOf, sync);
 
     if (!targetPeer) {
       console.warn('[devLogger] Canal Perfiles::TGVideo::tgstorage no encontrado para subir log.');
@@ -149,7 +221,7 @@ export async function uploadDevLog({ getClient, peerOf, profile, sync }) {
 
     await client.sendFile(targetPeer, {
       file: uploaded,
-      caption: `Log de depuración TGVideo [${profileName} - ${deviceId}] ${timestamp()}`,
+      caption: `${LOG_CAPTION_PREFIX} [${profileName} - ${deviceId}] ${timestamp()}`,
       forceDocument: true,
       attributes: [
         new Api.DocumentAttributeFilename({ fileName: filename }),

@@ -472,6 +472,9 @@ export async function playExoPlayer(opts) {
         return;
       }
       if (osd.classList.contains('is-hidden')) {
+        // Con los controles ocultos, OK pausa (o reanuda) a la primera y muestra los controles
+        ExoPlayerPlugin.togglePlay();
+        showToast(playerEl, isPlaying ? '⏸ Pausa' : '▶ Reproduciendo');
         showOsd();
         mount.querySelector('#pl-btn-playpause')?.focus();
         return;
@@ -996,7 +999,9 @@ export async function playExoPlayer(opts) {
 
     // Eventos directos sobre el contenedor del reproductor
     playerEl.addEventListener('keydown', (e) => {
-      showOsd();
+      // OK lo atiende onSelect (dpad.js): necesita saber si los controles estaban ocultos para pausar a la primera
+      const isOkKey = e.key === 'Enter' || e.key === ' ' || e.keyCode === 13 || e.keyCode === 23;
+      if (!isOkKey) showOsd();
       if (['Escape', 'GoBack', 'Back'].includes(e.key) || e.keyCode === 4 ||
           (e.key === 'Backspace' && !['INPUT', 'TEXTAREA'].includes(e.target.tagName))) {
         e.preventDefault();
