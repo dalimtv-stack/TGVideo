@@ -16,6 +16,12 @@
 // quedaba sin datos. Ahora se vuelve a pedir antes de cada bloque (renueva el préstamo y reconecta si
 // hace falta), y las conexiones extra desconectadas se descartan en vez de recibir bloques.
 // Además, un FLOOD_WAIT de Telegram ya no cuenta como conexión rota.
+//
+// v0.9.79 — el temporizador de cierre de un grupo viejo (tras resetSenderPools o un grupo que se
+// rehízo) podía borrar del mapa el grupo NUEVO del mismo DC: el siguiente bloque montaba otro grupo
+// (4 conexiones nuevas, initConnection…) y el anterior quedaba sin cerrar. Ahora solo borra su propia
+// entrada y un grupo cerrado no vuelve a programar nada. También expone el estado de las conexiones
+// para Ajustes > Desarrollador > Estado Telegram (getSenderPoolStats / pingSenderPools).
 import bigInt from 'big-integer';
 import { Api, utils } from 'telegram';
 import { MTProtoSender } from 'telegram/network';
@@ -25,7 +31,8 @@ const POOL_SIZE = 4;              // conexiones por DC
 const IDLE_CLOSE_MS = 60000;      // se cierran tras 1 min sin uso
 const CONNECT_TIMEOUT_MS = 15000;
 
-const pools = new WeakMap();      // client -> Map(dcId -> pool)
+const pools = new WeakMap();      // client -> Map(dcId -> Promise<pool>)
+const livePools = new Set();      // grupos abiertos ahora mismo (solo para el estado)
 
 function tune() {
   try {
@@ -108,17 +115,29 @@ async function buildPool(client, dcId) {
     else console.warn(`[tgSenderPool] Conexión extra con DC ${dcId} no disponible:`, r.reason?.message || r.reason);
   }
   console.info(`[tgSenderPool] DC ${dcId}: ${lanes.length} conexiones de descarga en paralelo.`);
-  return { lanes, idleTimer: null };
+  return { dcId, lanes, idleTimer: null, closed: false, entry: null, createdAt: Date.now(), hedgeCount: 0 };
+}
+
+function closePool(pool) {
+  if (pool.closed) return;
+  pool.closed = true;
+  clearTimeout(pool.idleTimer);
+  livePools.delete(pool);
+  for (const l of pool.lanes) {
+    if (!l.shared) l.sender.disconnect().catch(() => {});
+  }
 }
 
 function scheduleClose(client, dcId, pool) {
   clearTimeout(pool.idleTimer);
+  if (pool.closed) return;
   pool.idleTimer = setTimeout(() => {
+    if (pool.closed) return;
     if (pool.lanes.some(l => l.busy > 0)) return scheduleClose(client, dcId, pool);
-    pools.get(client)?.delete(dcId);
-    for (const l of pool.lanes) {
-      if (!l.shared) l.sender.disconnect().catch(() => {});
-    }
+    // Solo se borra la entrada de ESTE grupo; si ya hay otro más nuevo para el DC, se deja.
+    const map = pools.get(client);
+    if (map && map.get(dcId) === pool.entry) map.delete(dcId);
+    closePool(pool);
   }, IDLE_CLOSE_MS);
 }
 
@@ -132,6 +151,8 @@ async function getPool(client, dcId) {
       return null;
     });
     map.set(dcId, entry);
+    const own = entry;
+    entry.then((p) => { if (p) { p.entry = own; livePools.add(p); } });
     // Si no se pudo montar, se vuelve a intentar pasado un rato y no en cada bloque.
     entry.then((p) => { if (!p) setTimeout(() => { if (map.get(dcId) === entry) map.delete(dcId); }, 30000); });
   }
@@ -144,11 +165,7 @@ export function resetSenderPools(client) {
   if (!map) return;
   pools.delete(client);
   for (const entry of map.values()) {
-    Promise.resolve(entry).then((pool) => {
-      if (!pool) return;
-      clearTimeout(pool.idleTimer);
-      for (const l of pool.lanes) if (!l.shared) l.sender.disconnect().catch(() => {});
-    }).catch(() => {});
+    Promise.resolve(entry).then((pool) => { if (pool) closePool(pool); }).catch(() => {});
   }
 }
 
@@ -198,6 +215,7 @@ function pickLane(pool, exclude = null) {
 
 async function requestOnLane(client, info, pool, lane, offset, limit, timeoutMs) {
   lane.busy++;
+  lane.sent = (lane.sent || 0) + 1;
   clearTimeout(pool.idleTimer);
   const t0 = Date.now();
   try {
@@ -220,7 +238,7 @@ async function requestOnLane(client, info, pool, lane, offset, limit, timeoutMs)
     // FLOOD_WAIT: la conexión está bien, es Telegram pidiendo calma. No se penaliza.
     if (floodWaitSeconds(err) > 0) throw err;
     lane.fails++;
-    if (/^Timeout/i.test(msg)) lane.suspectUntil = Date.now() + SUSPECT_MS;
+    if (/^Timeout/i.test(msg)) { lane.suspectUntil = Date.now() + SUSPECT_MS; lane.timeouts = (lane.timeouts || 0) + 1; }
     // Una conexión extra que falla 3 veces seguidas se retira; la compartida nunca.
     if (!lane.shared && lane.fails >= 3) {
       lane.dead = true;
@@ -274,3 +292,45 @@ export async function downloadChunkPooled(client, info, offset, limit, maxTimeou
   });
 }
 
+
+// ---- Estado para Ajustes > Desarrollador > Estado Telegram ----
+
+/** Foto del estado de las conexiones paralelas abiertas (sin tocar la red). */
+export function getSenderPoolStats() {
+  const t = Date.now();
+  return [...livePools].filter(p => !p.closed).map(p => ({
+    dcId: p.dcId,
+    ageMs: t - (p.createdAt || t),
+    latencyMs: Math.round(p.lat || 0),
+    hedges: p.hedgeCount || 0,
+    lanes: p.lanes.map((l, i) => ({
+      n: i + 1,
+      shared: !!l.shared,
+      busy: l.busy,
+      sent: l.sent || 0,
+      fails: l.fails,
+      timeouts: l.timeouts || 0,
+      dead: !!l.dead,
+      suspect: (l.suspectUntil || 0) > t,
+      disconnected: laneDisconnected(l),
+    })),
+  }));
+}
+
+/** Mide el tiempo de respuesta de cada conexión abierta con un Ping de MTProto (máx. 5 s cada una). */
+export async function pingSenderPools() {
+  const out = [];
+  await Promise.all([...livePools].filter(p => !p.closed).map(async (p) => {
+    await Promise.all(p.lanes.map(async (l, i) => {
+      if (l.dead) { out.push({ dcId: p.dcId, n: i + 1, ms: null, error: 'retirada' }); return; }
+      const t0 = performance.now();
+      try {
+        await withTimeout(l.sender.send(new Api.Ping({ pingId: bigInt(Math.floor(Math.random() * 1e9)) })), 5000, 'ping');
+        out.push({ dcId: p.dcId, n: i + 1, ms: Math.round(performance.now() - t0) });
+      } catch (err) {
+        out.push({ dcId: p.dcId, n: i + 1, ms: null, error: String(err?.message || err) });
+      }
+    }));
+  }));
+  return out.sort((a, b) => a.dcId - b.dcId || a.n - b.n);
+}

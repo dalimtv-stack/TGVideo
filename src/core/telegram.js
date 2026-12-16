@@ -1,3 +1,4 @@
+// src/core/telegram.js
 // Suprimir alerts intrusivos de GramJS (ej. TypeNotFoundError / Missing MTProto Entity ID 0)
 if (typeof window !== 'undefined') {
   const origAlert = window.alert;
@@ -15,6 +16,11 @@ import { TelegramClient, Api } from 'telegram';
 import { StringSession } from 'telegram/sessions';
 import bigInt from 'big-integer';
 import { fastTransportOptions } from './tgFastTransport.js';
+import { installTgStatus } from './tgStatus.js';
+
+// Estado Telegram (Ajustes > Desarrollador): registra esperas por flood, reducción de velocidad,
+// timeouts y reconexiones desde el arranque. Ver core/tgStatus.js.
+installTgStatus();
 
 export function safeBigInt(val, fallback = '0') {
   if (val === null || val === undefined || val === '' || val === 'undefined' || val === 'null' || val === 'NaN') {

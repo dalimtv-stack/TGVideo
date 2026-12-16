@@ -493,6 +493,7 @@ export function developerSettings(profile, sync) {
       <p class="settings-status" role="status" style="margin-top:0.75rem;font-size:0.85rem;color:#4ade80;display:none;"></p>
 
       <div class="settings-actions" style="margin-top:1.5rem;display:flex;gap:0.75rem;justify-content:flex-end;">
+        <button type="button" class="btn-ghost" data-focusable id="btn-tg-status">Estado Telegram</button>
         <button type="button" class="btn-ghost" data-focusable id="btn-clean-logs">Borrar logs antiguos (dejar 5)</button>
         <button type="button" class="btn-ghost" data-focusable id="btn-send-log-now">Enviar log ahora</button>
         <button type="submit" class="btn" data-focusable>Guardar</button>
@@ -502,6 +503,11 @@ export function developerSettings(profile, sync) {
 
   const form = overlay.querySelector('form');
   const statusEl = overlay.querySelector('.settings-status');
+
+  // Estado Telegram: bloqueos por flood, reducción de velocidad, conexiones… (ui/tgStatusView.js)
+  overlay.querySelector('#btn-tg-status').onclick = () => {
+    import('./tgStatusView.js').then(m => m.showTelegramStatus()).catch(err => console.warn('[settings] Estado Telegram:', err?.message || err));
+  };
 
   const cleanBtn = overlay.querySelector('#btn-clean-logs');
   cleanBtn.onclick = async () => {

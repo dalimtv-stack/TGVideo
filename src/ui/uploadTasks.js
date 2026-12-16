@@ -894,3 +894,14 @@ export function showUploadBar() {
   isHidden = false;
   render();
 }
+
+/** Foto de las tareas (para Ajustes > Desarrollador > Estado Telegram). No cambia nada. */
+export function listTaskSnapshots() {
+  return [...tasks.values()].map(t => ({
+    id: t.id,
+    title: String(t.title ?? ''),
+    status: String(t.status ?? ''),
+    percent: Number(t.percent) || 0,
+    state: t.error ? 'error' : t.cancelled ? 'cancelled' : t.done ? 'done' : t.paused ? 'paused' : t.queued ? 'queued' : 'running',
+  }));
+}

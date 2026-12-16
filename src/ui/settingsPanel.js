@@ -140,8 +140,15 @@ export function showSettingsPanel({ profile, sync, onSwitch, onChanged, onGlobal
       },
       {
         id: 'dev', icon: ICONS.dev, label: 'Desarrollador',
-        desc: 'Log de depuración, panel de velocidad y prueba de velocidad del reproductor.',
-        rows: () => [{ label: 'Diagnóstico y logs', run: () => developerSettings(profile, sync) }],
+        desc: 'Log de depuración, panel de velocidad, prueba de velocidad del reproductor y estado de Telegram.',
+        rows: () => [
+          { label: 'Diagnóstico y logs', run: () => developerSettings(profile, sync) },
+          {
+            label: 'Estado Telegram',
+            hint: 'Bloqueos por flood, reducción de velocidad, conexiones y transferencias',
+            run: () => import('./tgStatusView.js').then(m => m.showTelegramStatus()),
+          },
+        ],
       },
     ];
     if (isApk) {
