@@ -875,6 +875,11 @@ public class ExoPlayerPlugin extends Plugin {
                     ret.put("isScrubbing", isScrubbing);
                     notifyListeners("onPlaybackProgress", ret);
                 }
+                if (player != null && diskBuffer != null) {
+                    // Ritmo del archivo temporal: más despacio en pausa (la espera inicial no cuenta como pausa)
+                    diskBuffer.setPlayback(player.getDuration() == C.TIME_UNSET ? 0 : player.getDuration(),
+                            !player.getPlayWhenReady() && !holdForPrebuffer, startBufferSec);
+                }
                 checkPrebuffer();
                 progressHandler.postDelayed(this, isScrubbing ? 200 : 400);
             }

@@ -34,7 +34,9 @@ import java.util.NavigableSet;
  * está leyendo ExoPlayer y lo guarda en la carpeta de caché de la app (no en memoria). ExoPlayer lee SOLO
  * de ese archivo: si el trozo que necesita aún no está, espera a que llegue. Así:
  *  - se puede guardar mucho más que en memoria (cientos de MB o varios GB por delante);
- *  - en pausa se sigue descargando: basta pausar un rato para juntar colchón;
+ *  - los primeros minutos por delante se bajan a toda velocidad; a partir de ahí, a un ritmo algo mayor
+ *    que el del vídeo (y más despacio en pausa). Descargar y descifrar Telegram ocupa el procesador:
+ *    en teles de gama baja, bajarlo todo de golpe atascaba el mando y hacía saltar fotogramas;
  *  - un corte de wifi de un minuto no para el vídeo si hay colchón suficiente.
  *
  * El archivo se borra al cerrar el vídeo y al abrir la app (restos de una sesión anterior).
@@ -46,6 +48,18 @@ final class DiskBuffer {
     private static final long KEEP_BEHIND_BYTES = 48L * 1024 * 1024;  // lo ya visto que se conserva (retrocesos cortos)
     private static final long FREE_SPACE_MARGIN = 300L * 1024 * 1024; // nunca llenar del todo el almacenamiento
     static final long MIN_USEFUL_BYTES = 192L * 1024 * 1024;
+
+    // Ritmo de descarga una vez hay colchón (para no ocupar el procesador de la tele sin necesidad)
+    private static final int FAST_AHEAD_SEC = 180;                     // por debajo de 3 min por delante: a tope
+    private static final long FAST_AHEAD_MIN_BYTES = 96L * 1024 * 1024;
+    private static final long FAST_AHEAD_UNKNOWN_BYTES = 256L * 1024 * 1024; // duración aún desconocida
+    private static final long PACED_BLOCK_BYTES = 1024L * 1024;        // bloques pequeños: ráfagas cortas
+    private static final double PLAY_RATE_FACTOR = 1.25;               // reproduciendo: 1,25 × el del vídeo
+    private static final long PLAY_MIN_BPS = 512L * 1024;
+    private static final long PLAY_UNKNOWN_BPS = 1024L * 1024;
+    private static final double PAUSE_RATE_FACTOR = 0.3;               // en pausa: 0,3 × el del vídeo…
+    private static final long PAUSE_MIN_BPS = 256L * 1024;             // …entre 256 KB/s
+    private static final long PAUSE_MAX_BPS = 768L * 1024;             // …y 768 KB/s
     private static final long READ_WAIT_MS = 120000;                 // espera máxima de un trozo antes de dar error
 
     private static SimpleCache cache;
@@ -89,6 +103,10 @@ final class DiskBuffer {
     private volatile long downloadedBytes = 0;
     private volatile double speedBps = 0;
     private volatile long lastBlockAt = 0;    // cuándo terminó el último bloque descargado
+    private volatile long mediaBytesPerSec = 0; // ritmo del vídeo (tamaño / duración); 0 = aún no se sabe
+    private volatile boolean paused = false;    // el usuario ha pausado (no cuenta la espera inicial)
+    private volatile int fastAheadSec = FAST_AHEAD_SEC;
+    private volatile long nextPacedAt = 0;      // turno del siguiente bloque a ritmo
     private Thread thread;
 
     DiskBuffer(Context ctx, Uri uri, long totalSize, long maxBytes) {
@@ -163,6 +181,37 @@ final class DiskBuffer {
     }
     long totalSize() { return totalSize; }
 
+    /**
+     * Estado de la reproducción, que el plugin pasa cada 400 ms: duración (para el ritmo del vídeo),
+     * si está en pausa y los segundos de espera inicial elegidos (esos se bajan siempre a toda velocidad).
+     */
+    void setPlayback(long durationMs, boolean isPaused, int startBufferSec) {
+        if (durationMs > 0 && totalSize > 0) mediaBytesPerSec = Math.max(1, totalSize * 1000L / durationMs);
+        fastAheadSec = Math.max(FAST_AHEAD_SEC, startBufferSec + 30);
+        if (paused != isPaused) {
+            paused = isPaused;
+            if (!isPaused) nextPacedAt = 0;
+            synchronized (lock) { lock.notifyAll(); } // al reanudar no se espera al turno lento
+        }
+    }
+
+    /** Bytes por delante que se bajan sin límite de ritmo. */
+    private long fastAheadBytes() {
+        long rate = mediaBytesPerSec;
+        long b = rate > 0 ? Math.max(FAST_AHEAD_MIN_BYTES, rate * fastAheadSec) : FAST_AHEAD_UNKNOWN_BYTES;
+        return Math.min(b, aheadBytes);
+    }
+
+    /** Ritmo de descarga una vez superado fastAheadBytes(). */
+    private long pacedBytesPerSec() {
+        long rate = mediaBytesPerSec;
+        if (paused) {
+            long t = rate > 0 ? (long) (rate * PAUSE_RATE_FACTOR) : PAUSE_MIN_BPS;
+            return Math.max(PAUSE_MIN_BPS, Math.min(PAUSE_MAX_BPS, t));
+        }
+        return rate > 0 ? Math.max(PLAY_MIN_BPS, (long) (rate * PLAY_RATE_FACTOR)) : PLAY_UNKNOWN_BPS;
+    }
+
     // ---------------- Hilo de descarga ----------------
 
     private void loop() {
@@ -175,6 +224,7 @@ final class DiskBuffer {
                 long demand = demandPos;
                 long start;
                 long length;
+                long pacedBps = 0; // > 0: bloque con ritmo limitado
                 if (demand >= 0 && demand < totalSize && cachedFrom(demand, 1) == 0) {
                     // ExoPlayer espera este trozo (arranque, salto, índice al final del MKV): primero
                     start = demand;
@@ -188,7 +238,20 @@ final class DiskBuffer {
                         continue;
                     }
                     start = from + have;
-                    length = Math.min(BLOCK_BYTES, holeLength(start));
+                    if (have >= fastAheadBytes()) {
+                        // Ya hay colchón: se baja a ritmo, en bloques pequeños, dejando libre el procesador
+                        long now = System.currentTimeMillis();
+                        if (now < nextPacedAt) {
+                            lastBlockAt = now; // espera buscada: no cuenta como descarga parada
+                            waitMs(Math.min(250, nextPacedAt - now));
+                            continue;
+                        }
+                        pacedBps = pacedBytesPerSec();
+                        length = Math.min(PACED_BLOCK_BYTES, holeLength(start));
+                    } else {
+                        nextPacedAt = 0;
+                        length = Math.min(BLOCK_BYTES, holeLength(start));
+                    }
                 }
                 if (length <= 0) { waitMs(100); continue; }
                 evict(start);
@@ -205,6 +268,8 @@ final class DiskBuffer {
                 winBytes += length;
                 long now = System.currentTimeMillis();
                 lastBlockAt = now;
+                // Turno del siguiente bloque a ritmo: lo que este bloque «debía» tardar a esa velocidad
+                nextPacedAt = pacedBps > 0 ? t0 + length * 1000L / pacedBps : 0;
                 if (now - winStart >= 3000) {
                     speedBps = winBytes * 1000.0 / (now - winStart);
                     winStart = now;
