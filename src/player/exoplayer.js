@@ -663,11 +663,28 @@ export async function playExoPlayer(opts) {
       } else if (ev?.type === 'audioDecoder') {
         console.info(`[exoplayer] Decodificador de audio: ${ev.decoder}`);
       } else if (ev?.type === 'audioUnderrun') {
-        console.warn(`[exoplayer] Audio sin datos a tiempo (underrun): búfer ${ev.bufferMs} ms · ${ev.sinceFeedMs} ms sin alimentar`);
+        // v0.9.82: con lo que había en memoria/disco y la RAM libre, para distinguir «faltan datos» de «la tele no da abasto»
+        const extra = (ev.memAheadMs != null ? ` · en memoria ${(Number(ev.memAheadMs) / 1000).toFixed(1)} s` : '')
+          + (ev.diskAheadMB != null ? ` · disco ${Number(ev.diskAheadMB).toFixed(0)} MB` : '')
+          + (ev.availMemMB != null ? ` · RAM libre ${ev.availMemMB} MB${ev.lowMemory ? ' (baja)' : ''}` : '');
+        console.warn(`[exoplayer] Audio sin datos a tiempo (underrun): búfer ${ev.bufferMs} ms · ${ev.sinceFeedMs} ms sin alimentar${extra}`);
       } else if (ev?.type === 'audioSinkError') {
         console.warn(`[exoplayer] Error de salida de audio: ${ev.message}`);
       } else if (ev?.type === 'droppedFrames') {
         console.warn(`[exoplayer] Fotogramas descartados: ${ev.count} en ${ev.elapsedMs} ms`);
+      } else if (ev?.type === 'freeze') {
+        // v0.9.82: listo y reproduciendo pero la imagen no avanza (no es falta de datos: eso sería un «Corte»)
+        console.warn(`[exoplayer] Congelación en ${formatTime((Number(ev.positionMs) || 0) / 1000)}: ${((Number(ev.stuckMs) || 0) / 1000).toFixed(1)} s sin avanzar`
+          + ` · en memoria ${((Number(ev.memAheadMs) || 0) / 1000).toFixed(1)} s · cargando ${ev.isLoading ? 'sí' : 'no'}`
+          + (ev.diskAheadMB != null ? ` · disco ${Number(ev.diskAheadMB).toFixed(0)} MB` : '')
+          + (ev.availMemMB != null ? ` · RAM libre ${ev.availMemMB} MB${ev.lowMemory ? ' (baja)' : ''}` : '')
+          + ` · ${ev.decoder || '?'}`);
+      } else if (ev?.type === 'freezeRecover') {
+        console.warn(`[exoplayer] Congelación de ${((Number(ev.stuckMs) || 0) / 1000).toFixed(1)} s: recuperando (intento ${ev.attempt})`);
+      } else if (ev?.type === 'freezeEnd') {
+        console.info(`[exoplayer] Fin de congelación tras ${((Number(ev.stuckMs) || 0) / 1000).toFixed(1)} s${ev.recoveries ? ` (${ev.recoveries} recuperación/es)` : ''}`);
+      } else if (ev?.type === 'uiLag') {
+        console.warn(`[exoplayer] Hilo principal de Android bloqueado ${ev.ms} ms (mando y barra de tiempo parados)`);
       }
     });
 

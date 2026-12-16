@@ -18,6 +18,7 @@ import {
   setArtDownloader, setSportsChannelHook, noteSportsArtMessage,
 } from './sportsArtStore.js';
 import { ART_TAG, buildArtCaption, competitionKey, matchKey } from './sportsArtKeys.js';
+import { whenStartupSettled, whenQuiet } from '../core/startupGate.js';
 
 const JSON_RE = /^portadas_deportes_(\d+)\.json$/;
 const SCANNED_KEY = 'tgvideo_sports_art_scanned_v1';
@@ -156,6 +157,7 @@ async function downloadPhoto(client, peer, msgId) {
 
 /** Descarga la imagen de una entrada: videoteca → canal de deportes → enlace externo. */
 async function downloadEntryImage(e) {
+  await whenStartupSettled(); // con la Home abriéndose no se baja nada de Telegram (core/startupGate.js)
   let blob = null;
   if (e.vt) {
     const target = await getIndexTarget().catch(() => null);
@@ -189,6 +191,7 @@ setSportsChannelHook(queueChannelScan);
 async function runScans() {
   scanTimer = null;
   if (!indexDepsOf()) return;
+  await whenQuiet(); // búsqueda de fotos antiguas: solo con el mando quieto
   const client = await indexDepsOf().getClient();
   if (!client) return;
   while (scanQueue.length) {

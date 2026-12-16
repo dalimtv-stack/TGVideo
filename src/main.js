@@ -62,6 +62,8 @@ import { promptUI, promptPhoneUI, promptCodeUI, promptApiCredentialsUI } from '.
 import { isTvSkinActive, mergeRemoteSeen } from './skins/androidtv/tvSkinPrefs.js';
 import { renderTvSkin, clearTvSkinMarker, updateTvCardPoster, updateTvContinueRow } from './skins/androidtv/tvSkin.js';
 import { showLibraryLoadScreen, updateLibraryLoadScreen } from './ui/libraryLoadScreen.js';
+import { showStartupSplash, updateStartupSplash, hideStartupSplash, isStartupSplashVisible } from './ui/startupSplash.js';
+import { beginStartupHold, whenQuiet, enrichInQuietBatches } from './core/startupGate.js';
 setupTvPlatform();
 const kv = createKV();
 const LIB_KEY = 'library_v2';
@@ -474,6 +476,8 @@ let BG_LIBRARY_PROMISE = null;
 let BG_LIBRARY_DONE = false;
 let BG_LIBRARY_STATUS = '';
 let WAITING_USER_SCREEN = false;
+// Turno del trabajo pesado de fondo (core/startupGate.js); no espera si alguien aguarda en pantalla esa carga
+const bgCheckpoint = () => whenQuiet({ skipIf: () => WAITING_USER_SCREEN || !TITLES_CACHE?.length });
 // Se resuelve en cuanto los canales están leídos (títulos disponibles), sin esperar a TMDB ni carátulas
 let BG_SCAN_PROMISE = null;
 
@@ -539,6 +543,7 @@ function startBackgroundLibraryCheck(tg, { force = false, targets = null, fullDi
   BG_SCAN_PROMISE = new Promise(r => { scanReady = r; });
   BG_LIBRARY_PROMISE = (async () => {
     try {
+      await bgCheckpoint();
       const onProgress = (d, n) => updateBackgroundProgress(`Leyendo canales… ${d} de ${n}`, d, n);
       // Arranque por diferencias: con todo guardado, solo se lee lo que ha cambiado (startupDelta.js)
       let delta = null;
@@ -553,15 +558,14 @@ function startBackgroundLibraryCheck(tg, { force = false, targets = null, fullDi
         titles = TITLES_CACHE; // ni se lee ni se reescribe la biblioteca: la Home sigue tal cual
         if (isPublishPending()) schedulePublish();
       } else {
+        await bgCheckpoint();
         const refreshed = await refreshLibrary(tg, { force, onProgress, targets, quickChannels: (delta?.mode === 'quick' || delta?.mode === 'unchanged') ? delta.channels : null });
         titles = attachAutoCollections(mergeMoviesByTmdb(applyOverridesAndUnbundle(refreshed.titles || [])));
       }
       TITLES_CACHE = titles;
       CHECKED = true;
       scanReady(); // quien espera en pantalla ya puede abrir la Home; lo demás sigue en segundo plano
-      // Los títulos que TMDB no supo identificar no se reintentan en cada arranque (antes: 102 títulos y
-      // ~23 s de trabajo en segundo plano cada vez que se abría la app). Se reintentan pasadas 12 h o al
-      // identificar a mano.
+      // Lo que TMDB no supo identificar no se reintenta en cada arranque, solo pasadas 12 h o a mano.
       const tmdbMisses = loadTmdbMisses();
       const pendingTitles = titles.filter(t => !isExternalTitle(t) && needsTmdbEnrichment(t) && !isRecentTmdbMiss(tmdbMisses, t));
       if (pendingTitles.length > 0) {
@@ -578,8 +582,8 @@ function startBackgroundLibraryCheck(tg, { force = false, targets = null, fullDi
         // La Home no lanza otra identificación en paralelo mientras esta está en marcha
         const bgRun = { profileId: (window.currentProfile || curProfile)?.id };
         BG_ENRICH = bgRun;
-        await enrichTitles(pendingTitles, {
-          signal: metadataController.signal,
+        await enrichInQuietBatches(enrichTitles, pendingTitles, { // por tandas, cuando el mando está quieto
+          signal: metadataController.signal, skipIf: () => WAITING_USER_SCREEN,
           onProgress: (d, total) => {
             updateBackgroundProgress(`Identificando vídeos con TMDB (${d}/${total})…`);
             if (d - enrichLogged >= 50 || d === total) { enrichLogged = d; console.info(`[bgLibrary] Fichas y portadas: ${d} de ${total}.`); }
@@ -599,7 +603,7 @@ function startBackgroundLibraryCheck(tg, { force = false, targets = null, fullDi
         TITLES_CACHE = titles;
       }
       if (window.currentProfile) titles.forEach(t => applyImagePrefs(t, window.currentProfile)); // conservar portadas elegidas
-      updateBackgroundProgress('Cargando carátulas…');
+      updateBackgroundProgress('Cargando carátulas…'); await bgCheckpoint();
       await prewarmPosterCache(titles);
       BG_LIBRARY_STATUS = '';
       BG_LIBRARY_DONE = true;
@@ -615,7 +619,7 @@ function startBackgroundLibraryCheck(tg, { force = false, targets = null, fullDi
 
       perfLog(`[bgLibrary] Novedades detectadas (${titles.length} títulos totales).`);
       HOME_PROCESSED = { ref: null, profileId: null };
-
+      await bgCheckpoint(); // el redibujado de la Home tampoco interrumpe la navegación
       const isViewingHome = document.querySelector('.home-screen') &&
         !document.querySelector('.modal-overlay, .art-video-player, .detail, .admin-view, .settings-view') &&
         ACTIVE_HOME_SECTION === 'inicio';
@@ -755,7 +759,7 @@ async function syncProfileOnly(sync, profile) {
 // completando sola; antes se esperaba a todo y una videoteca grande parecía colgada durante minutos.
 async function loadAndSyncAll(tg, sync, profile, { force = false } = {}) {
   const firstRun = !(await kv.get(LIB_KEY).catch(() => null))?.titles?.length;
-  showLibraryLoadScreen(app, { firstRun, status: 'Sincronizando perfil…' });
+  hideStartupSplash({ immediate: true }); showLibraryLoadScreen(app, { firstRun, status: 'Sincronizando perfil…' });
   await syncProfileOnly(sync, profile);
   WAITING_USER_SCREEN = true;
   updateBackgroundProgress(BG_LIBRARY_STATUS || 'Conectando con tus canales…');
@@ -804,7 +808,8 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
     titles.forEach(t => applyImagePrefs(t, profile));
     const tPrewarm = perfNow();
     // Precalentar carátulas cacheadas en memoria en segundo plano sin bloquear la UI
-    prewarmPosterCache(titles).catch(() => {});
+    const warm = prewarmPosterCache(titles).catch(() => {}); // con la pantalla de carga delante se espera un poco
+    if (isStartupSplashVisible()) await Promise.race([warm, sleepMs(800)]);
     perfLog(`showHome(${selectedSection}): procesado ${Math.round(tPrewarm - tProc)} ms (${titles.length} títulos)`);
     HOME_PROCESSED = { ref: titles, profileId: profile.id };
   }
@@ -1268,7 +1273,7 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
 
 // ---------- Selector de perfiles ----------
 async function showProfileSelector(tg, sync) {
-  applyProfileScale(null);
+  applyProfileScale(null); hideStartupSplash({ immediate: true });
   let profiles = typeof getCachedProfiles === 'function' ? getCachedProfiles() : [];
   let isRendered = false;
   const render = (profilesList) => {
@@ -1315,9 +1320,10 @@ async function showProfileSelector(tg, sync) {
           localStorage.setItem('tgvideo_last_profile_id', profile.id);
         }
         if (profile) {
-          showLoading('Sincronizando perfil…');
-          // Con la configuración ya guardada en el equipo no se espera a la copia de Telegram (en el Fire TV
-          // podía tardar varios segundos); si llega después, se aplica igualmente.
+          // Pantalla de carga (ui/startupSplash.js) y fondo en pausa hasta que la Home esté pintada
+          const releaseHold = beginStartupHold('abrir perfil');
+          showStartupSplash({ name: profile.name, avatarHtml: profileAvatar(profile), status: 'Sincronizando perfil…' });
+          // Con la configuración guardada en el equipo no se espera a la copia de Telegram; si llega luego, se aplica.
           if (window._configPromise) {
             const hasLocal = await Promise.race([globalConfigLocalReady, sleepMs(1500).then(() => false)]);
             await Promise.race([window._configPromise.catch(() => {}), sleepMs(hasLocal ? 600 : 10000)]);
@@ -1326,25 +1332,20 @@ async function showProfileSelector(tg, sync) {
             syncProfileOnly(sync, profile),
             new Promise(r => setTimeout(r, 1200))
           ]);
-          if (!TITLES_CACHE) {
-            await loadLocalLibraryCache();
-          }
+          updateStartupSplash('Preparando tu inicio…');
+          if (!TITLES_CACHE) await loadLocalLibraryCache();
           if ((!TITLES_CACHE || TITLES_CACHE.length === 0) && BG_LIBRARY_PROMISE && !BG_LIBRARY_DONE && BG_SCAN_PROMISE) {
             // Solo hasta tener los canales leídos; TMDB y carátulas continúan con la Home abierta
-            showLibraryLoadScreen(app, { firstRun: true, status: BG_LIBRARY_STATUS || 'Leyendo canales…' });
+            hideStartupSplash({ immediate: true }); showLibraryLoadScreen(app, { firstRun: true, status: BG_LIBRARY_STATUS || 'Leyendo canales…' });
             WAITING_USER_SCREEN = true;
             await BG_SCAN_PROMISE;
             WAITING_USER_SCREEN = false;
           }
           if (isDevLogEnabled()) {
-            startDevLogging({
-              getClient: () => tg.getClient(),
-              peerOf: tg.peerOf,
-              profile,
-              sync,
-            });
+            startDevLogging({ getClient: () => tg.getClient(), peerOf: tg.peerOf, profile, sync });
           }
-          showHome(tg, sync, profile);
+          // La Home se pinta debajo; la capa se va cuando sus portadas visibles han cargado (máx. 1,5 s)
+          showHome(tg, sync, profile).catch(e => console.error(e)).finally(() => hideStartupSplash().finally(releaseHold));
         }
       });
     });

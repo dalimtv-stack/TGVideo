@@ -6,78 +6,68 @@ import android.util.Log;
 
 import androidx.annotation.Nullable;
 import androidx.media3.common.C;
-import androidx.media3.database.StandaloneDatabaseProvider;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
-import androidx.media3.datasource.DefaultHttpDataSource;
-import androidx.media3.datasource.PlaceholderDataSource;
 import androidx.media3.datasource.TransferListener;
-import androidx.media3.datasource.cache.CacheDataSource;
-import androidx.media3.datasource.cache.CacheSpan;
-import androidx.media3.datasource.cache.CacheWriter;
-import androidx.media3.datasource.cache.NoOpCacheEvictor;
-import androidx.media3.datasource.cache.SimpleCache;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InterruptedIOException;
-import java.util.ArrayList;
+import java.io.RandomAccessFile;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.NavigableSet;
 
 /**
  * Búfer en archivo temporal para wifi inestable (Ajustes de dispositivo → Búfer → «Archivo temporal»).
  *
  * Un hilo propio descarga el vídeo del túnel local (LocalStreamServer → Telegram) por delante de lo que
- * está leyendo ExoPlayer y lo guarda en la carpeta de caché de la app (no en memoria). ExoPlayer lee SOLO
- * de ese archivo: si el trozo que necesita aún no está, espera a que llegue. Así:
- *  - se puede guardar mucho más que en memoria (cientos de MB o varios GB por delante);
- *  - los primeros minutos por delante se bajan a toda velocidad; a partir de ahí, a un ritmo algo mayor
- *    que el del vídeo (y más despacio en pausa). Descargar y descifrar Telegram ocupa el procesador:
- *    en teles de gama baja, bajarlo todo de golpe atascaba el mando y hacía saltar fotogramas;
- *  - un corte de wifi de un minuto no para el vídeo si hay colchón suficiente.
+ * está leyendo ExoPlayer y lo guarda en la carpeta de caché de la app. ExoPlayer lee SOLO de ahí: si el
+ * trozo que necesita aún no está, espera a que llegue.
  *
- * El archivo se borra al cerrar el vídeo y al abrir la app (restos de una sesión anterior).
+ * v0.9.82 — sin SimpleCache. Antes se usaba la caché de Media3 (SimpleCache + base de datos SQLite):
+ * cada trozo guardado hacía DOS escrituras en SQLite (con su sincronización a disco) DENTRO del cerrojo
+ * global de la caché. En teles con memoria interna lenta (MiTV) eso tarda a veces segundos, y mientras
+ * tanto se quedaban esperando el lector de ExoPlayer y el hilo principal de la app (que consulta el
+ * búfer cada 400 ms para la barra de tiempo): vídeo y mando bloqueados con cientos de MB ya en disco.
+ * Ahora:
+ *  - el vídeo se guarda en bloques de 1 MB, un archivo por bloque (se escribe en «.tmp» y se renombra
+ *    al completarse: sin base de datos ni sincronizaciones forzadas);
+ *  - qué bloques hay se sabe con una tabla en memoria: consultarla no toca el disco ni espera a nadie;
+ *  - la lectura de ExoPlayer abre directamente el archivo del bloque.
+ *
+ * Igual que antes: los primeros minutos por delante se bajan a toda velocidad; a partir de ahí, a un ritmo
+ * algo mayor que el del vídeo (más despacio en pausa), para no ocupar el procesador de la tele.
+ * Los archivos se borran al cerrar el vídeo y al abrir otro (restos de una sesión anterior).
  */
 final class DiskBuffer {
     private static final String TAG = "TGVideoDiskBuffer";
-    private static final long BLOCK_BYTES = 4L * 1024 * 1024;         // descarga en bloques de 4 MB
-    private static final long DEMAND_BLOCK_BYTES = 1024L * 1024;      // trozo pedido por ExoPlayer que falta
-    private static final long KEEP_BEHIND_BYTES = 48L * 1024 * 1024;  // lo ya visto que se conserva (retrocesos cortos)
-    private static final long FREE_SPACE_MARGIN = 300L * 1024 * 1024; // nunca llenar del todo el almacenamiento
+    private static final int BLOCK = 1024 * 1024;                       // 1 MB por bloque (y por archivo)
+    private static final int FAST_RUN_BLOCKS = 4;                       // a toda velocidad: hasta 4 MB por petición
+    private static final long KEEP_BEHIND_BYTES = 48L * 1024 * 1024;    // lo ya visto que se conserva (retrocesos cortos)
+    private static final long FREE_SPACE_MARGIN = 300L * 1024 * 1024;   // nunca llenar del todo el almacenamiento
     static final long MIN_USEFUL_BYTES = 192L * 1024 * 1024;
 
     // Ritmo de descarga una vez hay colchón (para no ocupar el procesador de la tele sin necesidad)
-    private static final int FAST_AHEAD_SEC = 180;                     // por debajo de 3 min por delante: a tope
+    private static final int FAST_AHEAD_SEC = 180;                      // por debajo de 3 min por delante: a tope
     private static final long FAST_AHEAD_MIN_BYTES = 96L * 1024 * 1024;
     private static final long FAST_AHEAD_UNKNOWN_BYTES = 256L * 1024 * 1024; // duración aún desconocida
-    private static final long PACED_BLOCK_BYTES = 1024L * 1024;        // bloques pequeños: ráfagas cortas
-    private static final double PLAY_RATE_FACTOR = 1.25;               // reproduciendo: 1,25 × el del vídeo
+    private static final double PLAY_RATE_FACTOR = 1.25;                // reproduciendo: 1,25 × el del vídeo
     private static final long PLAY_MIN_BPS = 512L * 1024;
     private static final long PLAY_UNKNOWN_BPS = 1024L * 1024;
-    private static final double PAUSE_RATE_FACTOR = 0.3;               // en pausa: 0,3 × el del vídeo…
-    private static final long PAUSE_MIN_BPS = 256L * 1024;             // …entre 256 KB/s
-    private static final long PAUSE_MAX_BPS = 768L * 1024;             // …y 768 KB/s
-    private static final long READ_WAIT_MS = 120000;                 // espera máxima de un trozo antes de dar error
+    private static final double PAUSE_RATE_FACTOR = 0.3;                // en pausa: 0,3 × el del vídeo…
+    private static final long PAUSE_MIN_BPS = 256L * 1024;              // …entre 256 KB/s
+    private static final long PAUSE_MAX_BPS = 768L * 1024;              // …y 768 KB/s
+    private static final long READ_WAIT_MS = 120000;                    // espera máxima de un trozo antes de dar error
+    private static final int CONNECT_TIMEOUT_MS = 10000;
+    private static final int READ_TIMEOUT_MS = 60000;
 
-    private static SimpleCache cache;
-    private static StandaloneDatabaseProvider db;
-
-    /** Caché única del proceso (SimpleCache no admite dos instancias sobre la misma carpeta). */
-    static synchronized SimpleCache cache(Context ctx) {
-        if (cache == null) {
-            File dir = new File(ctx.getCacheDir(), "tgv-disk-buffer");
-            db = new StandaloneDatabaseProvider(ctx.getApplicationContext());
-            cache = new SimpleCache(dir, new NoOpCacheEvictor(), db);
-            // Restos de una sesión anterior (la app se cerró con un vídeo abierto)
-            for (String key : new ArrayList<>(cache.getKeys())) {
-                try { cache.removeResource(key); } catch (Exception ignored) {}
-            }
-        }
-        return cache;
-    }
+    private static final String DIR_NAME = "tgv-disk-buffer";
+    private static boolean cleanedAtStart = false;
 
     /** Bytes que se pueden usar: lo elegido en Ajustes, sin bajar de 300 MB libres en el equipo. */
     static long usableBytes(Context ctx, long wantedBytes) {
@@ -85,24 +75,37 @@ final class DiskBuffer {
         return Math.max(0, Math.min(wantedBytes, free - FREE_SPACE_MARGIN));
     }
 
-    private final SimpleCache simpleCache;
+    private static void deleteTree(File f) {
+        if (f == null || !f.exists()) return;
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) deleteTree(k);
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+    }
+
     private final Uri uri;
-    private final String key;
+    private final String url;
     private final long totalSize;
+    private final int blockCount;
     private final long maxBytes;
     private final long aheadBytes;
-    private final CacheDataSource.Factory writeFactory;
-    private final CacheDataSource.Factory readFactory;
+    private final long keepBehind;
+    private final File dir;
+
+    /** Tabla en memoria: true = bloque completo en disco. Solo se toca con `lock` (nunca durante E/S). */
+    private final boolean[] have;
     private final Object lock = new Object();
+    private long bytesOnDisk = 0;            // suma de los bloques completos (con `lock`)
 
     private volatile boolean stopped = false;
-    private volatile long readerPos = 0;      // posición del lector de ExoPlayer más reciente
-    private volatile long demandPos = -1;     // posición que un lector espera y aún no está guardada
-    private volatile CacheWriter currentWriter;
-    private volatile long writerStart = -1, writerEnd = -1;
-    private volatile long downloadedBytes = 0;
+    private volatile long readerPos = 0;       // posición del lector de ExoPlayer más reciente
+    private volatile long demandPos = -1;      // posición que un lector espera y aún no está guardada
+    private volatile HttpURLConnection currentConn;
+    private volatile boolean abortRequested = false; // corte buscado (salto/cierre): no cuenta como error
+    private volatile int runFirst = -1, runLast = -1; // bloques que se están bajando ahora
     private volatile double speedBps = 0;
-    private volatile long lastBlockAt = 0;    // cuándo terminó el último bloque descargado
+    private volatile long lastBlockAt = 0;     // cuándo se completó el último bloque
+    private volatile boolean downloading = false;
     private volatile long mediaBytesPerSec = 0; // ritmo del vídeo (tamaño / duración); 0 = aún no se sabe
     private volatile boolean paused = false;    // el usuario ha pausado (no cuenta la espera inicial)
     private volatile int fastAheadSec = FAST_AHEAD_SEC;
@@ -110,29 +113,30 @@ final class DiskBuffer {
     private Thread thread;
 
     DiskBuffer(Context ctx, Uri uri, long totalSize, long maxBytes) {
-        this.simpleCache = cache(ctx);
         this.uri = uri;
-        this.key = "tgv:" + uri.toString();
+        this.url = uri.toString();
         this.totalSize = totalSize;
+        this.blockCount = (int) Math.max(1, (totalSize + BLOCK - 1) / BLOCK);
+        this.have = new boolean[blockCount];
         this.maxBytes = maxBytes;
-        this.aheadBytes = Math.max(64L * 1024 * 1024, maxBytes - KEEP_BEHIND_BYTES - BLOCK_BYTES);
-        // Solo queda el vídeo actual
-        for (String k : new ArrayList<>(simpleCache.getKeys())) {
-            if (!k.equals(key)) { try { simpleCache.removeResource(k); } catch (Exception ignored) {} }
+        this.keepBehind = Math.min(KEEP_BEHIND_BYTES, maxBytes / 4);
+        this.aheadBytes = Math.max(maxBytes / 2, maxBytes - keepBehind - (long) (FAST_RUN_BLOCKS + 2) * BLOCK);
+        File root = new File(ctx.getCacheDir(), DIR_NAME);
+        synchronized (DiskBuffer.class) {
+            if (!cleanedAtStart) {
+                // Restos de una sesión anterior (la app se cerró con un vídeo abierto, o la caché de Media3
+                // de versiones anteriores): fuera
+                deleteTree(root);
+                cleanedAtStart = true;
+            } else {
+                // Solo queda el vídeo actual
+                File[] old = root.listFiles();
+                if (old != null) for (File f : old) deleteTree(f);
+            }
         }
-        DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
-                .setConnectTimeoutMs(10000)
-                .setReadTimeoutMs(60000);
-        writeFactory = new CacheDataSource.Factory()
-                .setCache(simpleCache)
-                .setUpstreamDataSourceFactory(http)
-                .setCacheKeyFactory(spec -> key);
-        // Lectura de lo ya guardado: nunca va a la red (se abre siempre con la longitud que hay en disco)
-        readFactory = new CacheDataSource.Factory()
-                .setCache(simpleCache)
-                .setUpstreamDataSourceFactory(PlaceholderDataSource.FACTORY)
-                .setCacheWriteDataSinkFactory(null)
-                .setCacheKeyFactory(spec -> key);
+        this.dir = new File(root, "s" + System.currentTimeMillis());
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
     }
 
     void start() {
@@ -144,13 +148,13 @@ final class DiskBuffer {
 
     void stop() {
         stopped = true;
-        CacheWriter w = currentWriter;
-        if (w != null) w.cancel();
+        abortConnection();
         synchronized (lock) { lock.notifyAll(); }
         if (thread != null) thread.interrupt();
+        final Thread t = thread;
         new Thread(() -> {
-            try { if (thread != null) thread.join(5000); } catch (InterruptedException ignored) {}
-            try { simpleCache.removeResource(key); } catch (Exception ignored) {}
+            try { if (t != null) t.join(5000); } catch (InterruptedException ignored) {}
+            deleteTree(dir);
         }, "tgv-disk-buffer-clean").start();
     }
 
@@ -159,27 +163,50 @@ final class DiskBuffer {
         return Reader::new;
     }
 
+    // ---------------- Consultas (memoria, sin disco: se pueden llamar desde el hilo principal) ----------------
+
+    private static int blockOf(long pos) { return (int) (pos / BLOCK); }
+    private long blockStart(int b) { return (long) b * BLOCK; }
+    private int blockLen(int b) { return (int) Math.min(BLOCK, totalSize - blockStart(b)); }
+
+    private boolean isHave(int b) {
+        synchronized (lock) { return b >= 0 && b < blockCount && have[b]; }
+    }
+
     /** Bytes seguidos ya guardados a partir de pos (como mucho limit). */
     long cachedFrom(long pos, long limit) {
-        if (pos < 0 || limit <= 0) return 0;
-        long n = simpleCache.getCachedLength(key, pos, limit);
-        return n > 0 ? n : 0;
+        if (pos < 0 || limit <= 0 || pos >= totalSize) return 0;
+        long end = Math.min(totalSize, pos + limit);
+        long n = 0;
+        synchronized (lock) {
+            int b = blockOf(pos);
+            long p = pos;
+            while (p < end && b < blockCount && have[b]) {
+                long bEnd = Math.min(end, blockStart(b) + blockLen(b));
+                n += bEnd - p;
+                p = bEnd;
+                b++;
+            }
+        }
+        return n;
     }
 
     long readerPosition() { return readerPos; }
     long aheadOfReader() { return cachedFrom(readerPos, totalSize - readerPos); }
     long capacityAhead() { return aheadBytes; }
+    long totalSize() { return totalSize; }
+
     /** Velocidad de descarga reciente; 0 si hay un bloque en curso y no termina desde hace más de 10 s. */
     double speedBytesPerSec() {
-        if (currentWriter != null && lastBlockAt > 0 && System.currentTimeMillis() - lastBlockAt > 10000) return 0;
+        if (downloading && lastBlockAt > 0 && System.currentTimeMillis() - lastBlockAt > 10000) return 0;
         return speedBps;
     }
+
     /** Milisegundos que lleva la descarga sin completar ningún bloque (0 si está al día o esperando a ExoPlayer). */
     long stalledMs() {
-        if (currentWriter == null || lastBlockAt == 0) return 0;
+        if (!downloading || lastBlockAt == 0) return 0;
         return Math.max(0, System.currentTimeMillis() - lastBlockAt);
     }
-    long totalSize() { return totalSize; }
 
     /**
      * Estado de la reproducción, que el plugin pasa cada 400 ms: duración (para el ritmo del vídeo),
@@ -195,14 +222,12 @@ final class DiskBuffer {
         }
     }
 
-    /** Bytes por delante que se bajan sin límite de ritmo. */
     private long fastAheadBytes() {
         long rate = mediaBytesPerSec;
         long b = rate > 0 ? Math.max(FAST_AHEAD_MIN_BYTES, rate * fastAheadSec) : FAST_AHEAD_UNKNOWN_BYTES;
         return Math.min(b, aheadBytes);
     }
 
-    /** Ritmo de descarga una vez superado fastAheadBytes(). */
     private long pacedBytesPerSec() {
         long rate = mediaBytesPerSec;
         if (paused) {
@@ -221,121 +246,214 @@ final class DiskBuffer {
         lastBlockAt = winStart;
         while (!stopped) {
             try {
+                int first;
+                int count;
+                long pacedBps = 0;
                 long demand = demandPos;
-                long start;
-                long length;
-                long pacedBps = 0; // > 0: bloque con ritmo limitado
-                if (demand >= 0 && demand < totalSize && cachedFrom(demand, 1) == 0) {
-                    // ExoPlayer espera este trozo (arranque, salto, índice al final del MKV): primero
-                    start = demand;
-                    length = Math.min(DEMAND_BLOCK_BYTES, holeLength(demand));
+                if (demand >= 0 && demand < totalSize && !isHave(blockOf(demand))) {
+                    // ExoPlayer espera este trozo (arranque, salto, índice al final del archivo): primero
+                    first = blockOf(demand);
+                    count = 1;
                 } else {
                     long from = readerPos;
-                    long have = cachedFrom(from, aheadBytes);
-                    if (have >= aheadBytes || from + have >= totalSize) {
+                    long ahead = cachedFrom(from, aheadBytes);
+                    if (ahead >= aheadBytes || from + ahead >= totalSize) {
                         lastBlockAt = System.currentTimeMillis(); // al día: no cuenta como descarga parada
-                        waitMs(250); // colchón completo: se espera a que ExoPlayer avance
+                        waitMs(250);
                         continue;
                     }
-                    start = from + have;
-                    if (have >= fastAheadBytes()) {
-                        // Ya hay colchón: se baja a ritmo, en bloques pequeños, dejando libre el procesador
+                    first = blockOf(from + ahead);
+                    if (ahead >= fastAheadBytes()) {
                         long now = System.currentTimeMillis();
                         if (now < nextPacedAt) {
-                            lastBlockAt = now; // espera buscada: no cuenta como descarga parada
+                            lastBlockAt = now; // espera buscada
                             waitMs(Math.min(250, nextPacedAt - now));
                             continue;
                         }
                         pacedBps = pacedBytesPerSec();
-                        length = Math.min(PACED_BLOCK_BYTES, holeLength(start));
+                        count = 1;
                     } else {
                         nextPacedAt = 0;
-                        length = Math.min(BLOCK_BYTES, holeLength(start));
+                        count = FAST_RUN_BLOCKS;
                     }
                 }
-                if (length <= 0) { waitMs(100); continue; }
-                evict(start);
-                DataSpec spec = new DataSpec.Builder().setUri(uri).setPosition(start).setLength(length).setKey(key).build();
-                CacheWriter w = new CacheWriter(writeFactory.createDataSourceForDownloading(), spec, null, null);
-                writerStart = start;
-                writerEnd = start + length;
-                currentWriter = w;
+                // Solo bloques que faltan y seguidos
+                int last = first;
+                while (last + 1 < blockCount && last + 1 < first + count && !isHave(last + 1)) last++;
+                if (isHave(first)) { waitMs(50); continue; }
+                if (!makeRoom(first, last - first + 1)) {
+                    lastBlockAt = System.currentTimeMillis();
+                    waitMs(500); // sin sitio (todo lo guardado aún hace falta): se espera a que ExoPlayer avance
+                    continue;
+                }
                 long t0 = System.currentTimeMillis();
-                w.cache();
-                currentWriter = null;
-                errors = 0;
-                downloadedBytes += length;
-                winBytes += length;
+                int done = fetchRun(first, last);
                 long now = System.currentTimeMillis();
-                lastBlockAt = now;
-                // Turno del siguiente bloque a ritmo: lo que este bloque «debía» tardar a esa velocidad
-                nextPacedAt = pacedBps > 0 ? t0 + length * 1000L / pacedBps : 0;
+                if (done > 0) errors = 0;
+                long bytes = 0;
+                for (int b = first; b < first + done; b++) bytes += blockLen(b);
+                winBytes += bytes;
+                nextPacedAt = pacedBps > 0 && bytes > 0 ? t0 + bytes * 1000L / pacedBps : 0;
                 if (now - winStart >= 3000) {
                     speedBps = winBytes * 1000.0 / (now - winStart);
                     winStart = now;
                     winBytes = 0;
                 }
-                if (now - t0 > 15000) Log.w(TAG, "Bloque de " + (length >> 10) + " KB tardó " + (now - t0) + " ms");
-                synchronized (lock) { lock.notifyAll(); }
+                if (now - t0 > 15000) Log.w(TAG, "Bloques " + first + "-" + last + " tardaron " + (now - t0) + " ms");
             } catch (InterruptedIOException e) {
-                currentWriter = null;
                 if (stopped) break;
             } catch (Exception e) {
-                currentWriter = null;
                 if (stopped) break;
+                if (abortRequested) { abortRequested = false; continue; } // salto: se atiende ya la nueva posición
                 errors++;
                 Log.w(TAG, "Error descargando al archivo temporal (" + errors + "): " + e.getMessage());
                 waitMs(Math.min(3000, 300L * errors)); // wifi caído: se reintenta sin rendirse
+            } finally {
+                downloading = false;
+                runFirst = -1;
+                runLast = -1;
+                currentConn = null;
             }
         }
     }
 
-    /** Longitud del hueco (sin guardar) que empieza en pos, hasta el siguiente trozo guardado o el final. */
-    private long holeLength(long pos) {
-        long rest = totalSize - pos;
-        if (rest <= 0) return 0;
-        long n = simpleCache.getCachedLength(key, pos, rest);
-        return n < 0 ? -n : 0;
+    /**
+     * Baja los bloques first..last con una sola petición al túnel local y los va guardando uno a uno
+     * (cada bloque se puede leer en cuanto se completa). Devuelve cuántos bloques completó.
+     */
+    private int fetchRun(int first, int last) throws IOException {
+        long start = blockStart(first);
+        long end = blockStart(last) + blockLen(last) - 1;
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        c.setReadTimeout(READ_TIMEOUT_MS);
+        c.setUseCaches(false);
+        c.setRequestProperty("Range", "bytes=" + start + "-" + end);
+        c.setRequestProperty("Accept-Encoding", "identity");
+        abortRequested = false;
+        currentConn = c;
+        runFirst = first;
+        runLast = last;
+        downloading = true;
+        int done = 0;
+        byte[] buf = new byte[64 * 1024];
+        try {
+            int code = c.getResponseCode();
+            if (code != 206 && code != 200) throw new IOException("HTTP " + code);
+            if (code == 200 && start > 0) throw new IOException("El túnel no admite rangos");
+            InputStream in = c.getInputStream();
+            for (int b = first; b <= last && !stopped; b++) {
+                int len = blockLen(b);
+                File tmp = new File(dir, "b" + b + ".tmp");
+                int got = 0;
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    while (got < len) {
+                        if (stopped) throw new InterruptedIOException();
+                        int r = in.read(buf, 0, Math.min(buf.length, len - got));
+                        if (r < 0) break;
+                        out.write(buf, 0, r);
+                        got += r;
+                    }
+                }
+                if (got < len) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                    if (done == 0) throw new IOException("Bloque incompleto (" + got + " de " + len + " bytes)");
+                    break;
+                }
+                File fin = new File(dir, "b" + b);
+                if (!tmp.renameTo(fin)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                    throw new IOException("No se pudo guardar el bloque " + b);
+                }
+                synchronized (lock) {
+                    if (!have[b]) { have[b] = true; bytesOnDisk += len; }
+                    lock.notifyAll();
+                }
+                lastBlockAt = System.currentTimeMillis();
+                done++;
+            }
+        } finally {
+            try { c.disconnect(); } catch (Exception ignored) {}
+        }
+        return done;
     }
 
-    /** Mantiene el archivo por debajo del tamaño elegido: borra lo visto y, si hace falta, lo más lejano. */
-    private void evict(long nextWrite) {
-        if (simpleCache.getCacheSpace() + BLOCK_BYTES <= maxBytes) return;
-        NavigableSet<CacheSpan> set = simpleCache.getCachedSpans(key);
-        List<CacheSpan> spans = new ArrayList<>(set);
-        long keepFrom = Math.max(0, readerPos - KEEP_BEHIND_BYTES);
-        // 1. Lo que ya quedó atrás
-        for (CacheSpan s : spans) {
-            if (simpleCache.getCacheSpace() + BLOCK_BYTES <= maxBytes) return;
-            if (s.position + s.length <= keepFrom) safeRemove(s);
-        }
-        // 2. Lo que está más allá de la ventana (restos de antes de un salto), empezando por lo más lejano
-        Collections.reverse(spans);
-        long keepTo = readerPos + aheadBytes + BLOCK_BYTES;
-        for (CacheSpan s : spans) {
-            if (simpleCache.getCacheSpace() + BLOCK_BYTES <= maxBytes) return;
-            if (s.position >= keepTo || (s.position > nextWrite + BLOCK_BYTES && s.position > readerPos)) safeRemove(s);
+    private void abortConnection() {
+        HttpURLConnection c = currentConn;
+        if (c != null) {
+            abortRequested = true;
+            // disconnect() desde otro hilo corta la lectura en curso (salto o cierre)
+            new Thread(() -> { try { c.disconnect(); } catch (Exception ignored) {} }, "tgv-disk-abort").start();
         }
     }
 
-    private void safeRemove(CacheSpan s) {
-        try { simpleCache.removeSpan(s); } catch (Exception ignored) {}
+    /**
+     * Deja sitio para `count` bloques nuevos sin pasar del tamaño elegido: borra lo ya visto y, si hace
+     * falta, lo más lejano por delante (restos de antes de un salto). false si no hay nada que borrar.
+     */
+    private boolean makeRoom(int firstNew, int count) {
+        long need = (long) count * BLOCK;
+        int readerBlock = blockOf(readerPos);
+        int keepFrom = blockOf(Math.max(0, readerPos - keepBehind));
+        int keepTo = blockOf(Math.min(totalSize - 1, readerPos + aheadBytes)) + FAST_RUN_BLOCKS;
+        java.util.ArrayList<Integer> victims = new java.util.ArrayList<>();
+        synchronized (lock) {
+            long used = bytesOnDisk;
+            if (used + need <= maxBytes) return true;
+            // 1. Lo que ya quedó atrás (lo más antiguo primero)
+            for (int b = 0; b < keepFrom && used + need > maxBytes; b++) {
+                if (have[b]) { have[b] = false; used -= blockLen(b); victims.add(b); }
+            }
+            // 2. Lo que está más allá de la ventana, empezando por lo más lejano
+            for (int b = blockCount - 1; b > Math.max(keepTo, firstNew + count) && used + need > maxBytes; b--) {
+                if (b <= readerBlock) break;
+                if (have[b]) { have[b] = false; used -= blockLen(b); victims.add(b); }
+            }
+            // 3. ExoPlayer espera este trozo (salto) y aún no hay sitio: se borra lo más alejado de donde lee
+            if (used + need > maxBytes && demandPos >= 0 && blockOf(demandPos) == firstNew) {
+                int guardLo = readerBlock - 2, guardHi = readerBlock + FAST_RUN_BLOCKS + 4;
+                int lo = 0, hi = blockCount - 1;
+                while (used + need > maxBytes && lo <= hi) {
+                    int b = (readerBlock - lo) >= (hi - readerBlock) ? lo++ : hi--;
+                    if (b >= guardLo && b <= guardHi) continue;
+                    if (have[b]) { have[b] = false; used -= blockLen(b); victims.add(b); }
+                }
+            }
+            bytesOnDisk = used;
+        }
+        // Borrado de archivos fuera del cerrojo
+        for (int b : victims) {
+            //noinspection ResultOfMethodCallIgnored
+            new File(dir, "b" + b).delete();
+        }
+        // Si aún faltara un poco de sitio, se permite pasarse por unos pocos MB (no se para la descarga)
+        return !victims.isEmpty();
+    }
+
+    /** Un bloque que se creía guardado no se puede leer: se marca como que falta (se volverá a bajar). */
+    private void forget(int b) {
+        synchronized (lock) {
+            if (b >= 0 && b < blockCount && have[b]) { have[b] = false; bytesOnDisk -= blockLen(b); }
+        }
     }
 
     private void waitMs(long ms) {
         synchronized (lock) {
-            try { lock.wait(ms); } catch (InterruptedException ignored) {}
+            try { lock.wait(Math.max(1, ms)); } catch (InterruptedException ignored) {}
         }
     }
 
     // ---------------- Lector para ExoPlayer ----------------
 
-    /** DataSource que sirve el vídeo desde el archivo temporal, esperando a que el hilo de descarga lo traiga. */
+    /** DataSource que sirve el vídeo desde los bloques guardados, esperando a que el hilo de descarga los traiga. */
     private final class Reader implements DataSource {
         private long pos;
         private long remaining;
         private boolean opened;
-        @Nullable private DataSource inner;
+        private int fileBlock = -1;
+        @Nullable private RandomAccessFile file;
 
         @Override public void addTransferListener(TransferListener transferListener) { /* sin medidor de ancho de banda */ }
 
@@ -346,11 +464,11 @@ final class DiskBuffer {
             if (pos > totalSize) throw new IOException("Posición fuera del archivo");
             remaining = dataSpec.length != C.LENGTH_UNSET ? Math.min(dataSpec.length, totalSize - pos) : totalSize - pos;
             readerPos = pos;
-            if (cachedFrom(pos, 1) == 0) {
+            if (pos < totalSize && !isHave(blockOf(pos))) {
                 demandPos = pos;
-                // Salto: el bloque que se estaba bajando ya no hace falta ahora; se corta para atender este
-                CacheWriter w = currentWriter;
-                if (w != null && (pos < writerStart || pos >= writerEnd)) w.cancel();
+                // Salto: lo que se estaba bajando ya no hace falta ahora; se corta para atender esto
+                int b = blockOf(pos);
+                if (downloading && (b < runFirst || b > runLast)) abortConnection();
                 synchronized (lock) { lock.notifyAll(); }
             }
             opened = true;
@@ -360,13 +478,24 @@ final class DiskBuffer {
         @Override
         public int read(byte[] buffer, int offset, int length) throws IOException {
             if (length == 0) return 0;
-            if (remaining == 0) return C.RESULT_END_OF_INPUT;
+            if (remaining <= 0) return C.RESULT_END_OF_INPUT;
             while (true) {
-                if (inner == null) openInner();
-                int n = inner.read(buffer, offset, (int) Math.min(length, remaining));
-                if (n == C.RESULT_END_OF_INPUT) {
-                    closeInner();
-                    if (remaining == 0) return C.RESULT_END_OF_INPUT;
+                int b = blockOf(pos);
+                if (fileBlock != b || file == null) openBlock(b);
+                long inBlock = pos - blockStart(b);
+                int toRead = (int) Math.min(Math.min(length, remaining), blockLen(b) - inBlock);
+                int n;
+                try {
+                    file.seek(inBlock);
+                    n = file.read(buffer, offset, toRead);
+                } catch (IOException e) {
+                    closeFile();
+                    throw e;
+                }
+                if (n <= 0) {
+                    // El archivo del bloque se borró o quedó corto (no debería pasar): se vuelve a pedir
+                    closeFile();
+                    forget(b);
                     continue;
                 }
                 pos += n;
@@ -376,13 +505,24 @@ final class DiskBuffer {
             }
         }
 
-        /** Espera a que haya datos guardados en pos y abre la lectura del disco solo sobre lo que ya hay. */
-        private void openInner() throws IOException {
+        /** Espera a que el bloque b esté guardado y lo abre. */
+        private void openBlock(int b) throws IOException {
+            closeFile();
             long waitedFrom = System.currentTimeMillis();
-            long avail;
-            while ((avail = cachedFrom(pos, remaining)) == 0) {
+            while (true) {
                 if (stopped) throw new IOException("Búfer en archivo temporal cerrado");
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+                if (isHave(b)) {
+                    try {
+                        file = new RandomAccessFile(new File(dir, "b" + b), "r");
+                        fileBlock = b;
+                        if (demandPos >= 0 && blockOf(demandPos) == b) demandPos = -1;
+                        return;
+                    } catch (IOException e) {
+                        // Borrado justo ahora: se marca como que falta y se espera de nuevo
+                        forget(b);
+                    }
+                }
                 if (System.currentTimeMillis() - waitedFrom > READ_WAIT_MS) {
                     throw new IOException("Sin datos del vídeo tras " + (READ_WAIT_MS / 1000) + " s");
                 }
@@ -392,16 +532,13 @@ final class DiskBuffer {
                     try { lock.wait(100); } catch (InterruptedException e) { throw new InterruptedIOException(); }
                 }
             }
-            if (demandPos == pos) demandPos = -1;
-            DataSource ds = readFactory.createDataSource();
-            ds.open(new DataSpec.Builder().setUri(uri).setPosition(pos).setLength(avail).setKey(key).build());
-            inner = ds;
         }
 
-        private void closeInner() throws IOException {
-            DataSource ds = inner;
-            inner = null;
-            if (ds != null) ds.close();
+        private void closeFile() {
+            RandomAccessFile f = file;
+            file = null;
+            fileBlock = -1;
+            if (f != null) { try { f.close(); } catch (IOException ignored) {} }
         }
 
         @Nullable @Override public Uri getUri() { return opened ? uri : null; }
@@ -409,9 +546,9 @@ final class DiskBuffer {
         @Override public Map<String, List<String>> getResponseHeaders() { return Collections.emptyMap(); }
 
         @Override
-        public void close() throws IOException {
+        public void close() {
             opened = false;
-            closeInner();
+            closeFile();
         }
     }
 }

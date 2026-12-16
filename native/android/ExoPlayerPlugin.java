@@ -88,6 +88,22 @@ public class ExoPlayerPlugin extends Plugin {
     private long bufferingPositionMs = 0;
     private boolean bufferingAfterSeek = false;
 
+    // v0.9.82: vigilante de congelaciones. ExoPlayer dice «listo y reproduciendo» pero la posición no avanza
+    // (decodificador o tele atascados, aunque haya datos de sobra): se avisa al log y se recupera con un salto
+    // al mismo punto. También se mide si el hilo principal de la app se queda bloqueado (mando y barra de tiempo).
+    private static final long FREEZE_REPORT_MS = 3000;
+    private static final long FREEZE_RECOVER_MS = 6000;
+    private static final long FREEZE_RECOVER_GAP_MS = 10000;
+    private static final int FREEZE_MAX_RECOVERIES = 3;
+    private static final long UI_LAG_REPORT_MS = 1500;
+    private long wdLastPos = -1;
+    private long wdLastMoveAt = 0;
+    private long wdFreezeStartedAt = 0;
+    private long wdLastRecoveryAt = 0;
+    private int wdRecoveries = 0;
+    private long tickLastAt = 0;
+    private long tickExpectedMs = 0;
+
     // Búfer ampliado para archivos grandes
     private static final long BIG_FILE_BYTES = 4L * 1024L * 1024L * 1024L; // > 4 GB
     private static final int BIG_TARGET_BUFFER_BYTES = 256 * 1024 * 1024;  // 256 MB
@@ -345,6 +361,7 @@ public class ExoPlayerPlugin extends Plugin {
                 }
                 // Vídeo nuevo (el reproductor puede reutilizarse): el arranque no cuenta como corte
                 hasBeenReady = false;
+                resetFreezeWatch();
                 bufferingStartedAt = 0;
 
                 if (url != null) {
@@ -519,6 +536,7 @@ public class ExoPlayerPlugin extends Plugin {
     private void initExoPlayer(boolean bigFile) {
         bigBufferActive = bigFile;
         hasBeenReady = false;
+        resetFreezeWatch();
         bufferingStartedAt = 0;
         // 1. Configuración de búfer ajustada (LoadControl)
         DefaultLoadControl loadControl;
@@ -662,6 +680,10 @@ public class ExoPlayerPlugin extends Plugin {
                 ev.put("type", "audioUnderrun");
                 ev.put("bufferMs", bufferSizeMs);
                 ev.put("sinceFeedMs", elapsedSinceLastFeedMs);
+                // v0.9.82: lo que había en memoria y en disco en ese momento (¿faltaban datos o no?)
+                if (player != null) ev.put("memAheadMs", Math.max(0, player.getBufferedPosition() - player.getCurrentPosition()));
+                if (diskBuffer != null) ev.put("diskAheadMB", diskBuffer.aheadOfReader() / 1048576.0);
+                putMemory(ev);
                 notifyListeners("onPerformanceMetric", ev);
             }
 
@@ -986,11 +1008,99 @@ public class ExoPlayerPlugin extends Plugin {
         });
     }
 
+    private void resetFreezeWatch() {
+        wdLastPos = -1;
+        wdLastMoveAt = 0;
+        wdFreezeStartedAt = 0;
+        wdLastRecoveryAt = 0;
+        wdRecoveries = 0;
+    }
+
+    /** RAM libre del equipo (para saber si la tele va justa de memoria cuando hay cortes). */
+    private void putMemory(JSObject ev) {
+        try {
+            ActivityManager am = (ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            am.getMemoryInfo(mi);
+            ev.put("availMemMB", mi.availMem >> 20);
+            ev.put("lowMemory", mi.lowMemory);
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * Vigilante (cada 400 ms): si ExoPlayer está listo, con orden de reproducir, sin esperas propias y la
+     * posición no se mueve, es una congelación (no un corte por falta de datos, que sería STATE_BUFFERING).
+     */
+    private void checkFreeze(long cur, long buf, int st) {
+        long now = SystemClock.uptimeMillis();
+        boolean shouldMove = st == Player.STATE_READY && player.getPlayWhenReady() && !holdForPrebuffer
+                && !isScrubbing && player.getPlaybackParameters().speed > 0f;
+        if (!shouldMove || cur != wdLastPos) {
+            if (wdFreezeStartedAt > 0 && shouldMove) {
+                JSObject ev = new JSObject();
+                ev.put("type", "freezeEnd");
+                ev.put("stuckMs", now - wdFreezeStartedAt);
+                ev.put("recoveries", wdRecoveries);
+                notifyListeners("onPerformanceMetric", ev);
+            }
+            if (shouldMove || st != Player.STATE_BUFFERING) wdFreezeStartedAt = 0; // un salto de recuperación pasa por «cargando»
+            wdLastPos = cur;
+            wdLastMoveAt = now;
+            return;
+        }
+        long stuck = now - wdLastMoveAt;
+        if (stuck >= FREEZE_REPORT_MS && wdFreezeStartedAt == 0) {
+            wdFreezeStartedAt = wdLastMoveAt;
+            JSObject ev = new JSObject();
+            ev.put("type", "freeze");
+            ev.put("stuckMs", stuck);
+            ev.put("positionMs", cur);
+            ev.put("memAheadMs", Math.max(0, buf - cur));
+            ev.put("isLoading", player.isLoading());
+            ev.put("decoder", activeVideoDecoder);
+            if (diskBuffer != null) {
+                ev.put("diskAheadMB", diskBuffer.aheadOfReader() / 1048576.0);
+                ev.put("diskStalledMs", diskBuffer.stalledMs());
+            }
+            putMemory(ev);
+            Log.w(TAG, "Congelación: listo pero sin avanzar " + stuck + " ms en " + cur + " ms · memoria por delante "
+                    + Math.max(0, buf - cur) + " ms");
+            notifyListeners("onPerformanceMetric", ev);
+        }
+        if (stuck >= FREEZE_RECOVER_MS && wdRecoveries < FREEZE_MAX_RECOVERIES
+                && now - wdLastRecoveryAt >= FREEZE_RECOVER_GAP_MS) {
+            wdRecoveries++;
+            wdLastRecoveryAt = now;
+            wdLastMoveAt = now; // se da margen al salto antes de volver a contar
+            Log.w(TAG, "Congelación de " + stuck + " ms: recuperando con salto al mismo punto (" + wdRecoveries + ")");
+            JSObject ev = new JSObject();
+            ev.put("type", "freezeRecover");
+            ev.put("stuckMs", stuck);
+            ev.put("attempt", wdRecoveries);
+            notifyListeners("onPerformanceMetric", ev);
+            player.seekTo(cur);
+        }
+    }
+
     private void startProgressTimer() {
         stopProgressTimer();
+        tickLastAt = 0;
         progressRunnable = new Runnable() {
             @Override
             public void run() {
+                long tickNow = SystemClock.uptimeMillis();
+                if (tickLastAt > 0) {
+                    long late = tickNow - tickLastAt - tickExpectedMs;
+                    if (late >= UI_LAG_REPORT_MS) {
+                        // El hilo principal estuvo bloqueado: mando, barra de tiempo y avisos se paran
+                        Log.w(TAG, "Hilo principal bloqueado " + late + " ms");
+                        JSObject ev = new JSObject();
+                        ev.put("type", "uiLag");
+                        ev.put("ms", late);
+                        notifyListeners("onPerformanceMetric", ev);
+                    }
+                }
+                tickLastAt = tickNow;
                 if (player != null) {
                     long cur = player.getCurrentPosition();
                     long dur = player.getDuration();
@@ -1019,6 +1129,7 @@ public class ExoPlayerPlugin extends Plugin {
                     }
                     ret.put("isScrubbing", isScrubbing);
                     notifyListeners("onPlaybackProgress", ret);
+                    checkFreeze(cur, buf, st);
                 }
                 if (player != null && diskBuffer != null) {
                     // Ritmo del archivo temporal: más despacio en pausa (la espera inicial no cuenta como pausa)
@@ -1026,7 +1137,8 @@ public class ExoPlayerPlugin extends Plugin {
                             !player.getPlayWhenReady() && !holdForPrebuffer, startBufferSec);
                 }
                 checkPrebuffer();
-                progressHandler.postDelayed(this, isScrubbing ? 200 : 400);
+                tickExpectedMs = isScrubbing ? 200 : 400;
+                progressHandler.postDelayed(this, tickExpectedMs);
             }
         };
         progressHandler.post(progressRunnable);
