@@ -334,6 +334,11 @@ jobs:
           shutil.copyfile("native/android/ExoPlayerPlugin.java", plugin_file)
           print("ExoPlayerPlugin.java copiado desde native/android/.")
 
+          # DiskBuffer.java (búfer en archivo temporal; lo usa ExoPlayerPlugin)
+          disk_buffer_file = os.path.join(java_pkg_dir, "DiskBuffer.java")
+          shutil.copyfile("native/android/DiskBuffer.java", disk_buffer_file)
+          print("DiskBuffer.java copiado desde native/android/.")
+
           # AppUpdaterPlugin: una sola fuente en native/android/ (también la usa scripts/prepare-android.js)
           updater_plugin_file = os.path.join(java_pkg_dir, "AppUpdaterPlugin.java")
           shutil.copyfile("native/android/AppUpdaterPlugin.java", updater_plugin_file)
