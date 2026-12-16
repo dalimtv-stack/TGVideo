@@ -85,6 +85,15 @@ public class ExoPlayerPlugin extends Plugin {
     private static final int BIG_TARGET_BUFFER_BYTES = 256 * 1024 * 1024;  // 256 MB
     private boolean bigBufferActive = false;
 
+    // Ajuste de búfer de este dispositivo (Ajustes de dispositivo → Búfer): "auto", "large" o "disk"
+    private String bufferMode = "auto";
+    private String activeLoadProfile = "";
+    private int startBufferSec = 0;          // segundos de vídeo que se juntan antes de empezar (0 = como siempre)
+    private DiskBuffer diskBuffer;           // modo "disk": vídeo guardado por delante en un archivo temporal
+    private boolean holdForPrebuffer = false;
+    private long holdStartedAt = 0;
+    private static final long MAX_HOLD_MS = 5 * 60 * 1000; // nunca esperar más de 5 min para empezar
+
     /** Hasta 256 MB, pero nunca más de un tercio de la memoria disponible para la app. */
     private static int bigTargetBufferBytes() {
         long maxHeap = Runtime.getRuntime().maxMemory();
@@ -139,6 +148,10 @@ public class ExoPlayerPlugin extends Plugin {
         long resumeAtMs = (long) (call.getData().optDouble("resumeAt", 0.0) * 1000.0);
         // Tamaño del archivo: los vídeos de más de 4 GB (mucho bitrate) usan un búfer mayor
         final long fileSize = call.getData().optLong("size", 0L);
+        // Búfer elegido en este dispositivo (wifi inestable): "auto", "large" (memoria) o "disk" (archivo temporal)
+        final String reqMode = call.getString("bufferMode", "auto");
+        final int reqStartSec = Math.max(0, Math.min(300, call.getData().optInt("startBufferSec", 0)));
+        final long reqDiskBytes = Math.max(0L, call.getData().optLong("diskBufferMb", 2048L)) * 1024L * 1024L;
         playbackRequestedAt = System.currentTimeMillis();
 
         // Cabeceras HTTP opcionales (Referer, Origin, User-Agent, Cookie...)
@@ -160,12 +173,31 @@ public class ExoPlayerPlugin extends Plugin {
         getActivity().runOnUiThread(() -> {
             try {
                 boolean wantBig = fileSize > BIG_FILE_BYTES;
-                if (player != null && wantBig != bigBufferActive) {
-                    // El búfer se fija al crear el reproductor: se recrea si cambia el tipo de archivo
+                // Archivo temporal: solo para vídeos de Telegram (túnel local) con tamaño conocido y espacio libre
+                long diskBytes = 0;
+                boolean useDisk = "disk".equals(reqMode) && url != null && isLocalTunnel(url)
+                        && httpHeaders.isEmpty() && userAgent == null && fileSize > 0;
+                if (useDisk) {
+                    diskBytes = DiskBuffer.usableBytes(getContext(), reqDiskBytes);
+                    if (diskBytes < DiskBuffer.MIN_USEFUL_BYTES) {
+                        Log.w(TAG, "Sin espacio para el búfer en archivo temporal (" + (diskBytes >> 20) + " MB): se usa búfer ampliado en memoria");
+                        useDisk = false;
+                    }
+                }
+                String mode = useDisk ? "disk" : ("large".equals(reqMode) || "disk".equals(reqMode) ? "large" : "auto");
+                String profile = mode + "|" + wantBig + "|" + reqStartSec;
+                // Con archivo temporal el reproductor se recrea siempre: el lector del vídeo anterior no debe
+                // seguir vivo leyendo de un búfer que se va a borrar
+                if (player != null && (!profile.equals(activeLoadProfile) || diskBuffer != null)) {
+                    // El búfer se fija al crear el reproductor: se recrea si cambia el tipo de archivo o el ajuste
                     stopPlayback();
                 }
+                releaseDiskBuffer();
+                bufferMode = mode;
+                startBufferSec = reqStartSec;
                 if (player == null) {
                     initExoPlayer(wantBig);
+                    activeLoadProfile = profile;
                 }
                 // Vídeo nuevo (el reproductor puede reutilizarse): el arranque no cuenta como corte
                 hasBeenReady = false;
@@ -184,6 +216,12 @@ public class ExoPlayerPlugin extends Plugin {
                     if (!httpHeaders.isEmpty() || userAgent != null) {
                         // Señal capturada de una web: peticiones con Referer/Origin/Cookie/User-Agent
                         player.setMediaSource(buildHttpMediaSource(mediaItem, httpHeaders, userAgent));
+                    } else if (useDisk) {
+                        // Vídeo de Telegram guardado por delante en un archivo temporal (wifi inestable)
+                        diskBuffer = new DiskBuffer(getContext(), Uri.parse(url), fileSize, diskBytes);
+                        diskBuffer.start();
+                        Log.i(TAG, "Búfer en archivo temporal: hasta " + (diskBytes >> 20) + " MB, espera inicial " + startBufferSec + " s");
+                        player.setMediaSource(buildDiskMediaSource(mediaItem, diskBuffer));
                     } else if (isLocalTunnel(url)) {
                         // Vídeo de Telegram por el servidor local: tiempos de espera y reintentos propios
                         player.setMediaSource(buildLocalTunnelMediaSource(mediaItem));
@@ -196,7 +234,15 @@ public class ExoPlayerPlugin extends Plugin {
                         player.setSeekParameters(SeekParameters.DEFAULT);
                     }
                     player.prepare();
-                    player.play();
+                    if (diskBuffer != null && startBufferSec > 0) {
+                        // Se prepara pero no arranca hasta juntar los segundos elegidos (ver checkPrebuffer)
+                        holdForPrebuffer = true;
+                        holdStartedAt = System.currentTimeMillis();
+                        player.pause();
+                    } else {
+                        holdForPrebuffer = false;
+                        player.play();
+                    }
                 }
 
                 startProgressTimer();
@@ -238,6 +284,73 @@ public class ExoPlayerPlugin extends Plugin {
                 .createMediaSource(item);
     }
 
+    /** MediaSource que lee solo del archivo temporal (DiskBuffer). Mismos reintentos que el túnel local. */
+    private MediaSource buildDiskMediaSource(MediaItem item, DiskBuffer disk) {
+        DefaultLoadErrorHandlingPolicy retry = new DefaultLoadErrorHandlingPolicy(12) {
+            @Override
+            public long getRetryDelayMsFor(LoadErrorHandlingPolicy.LoadErrorInfo info) {
+                long d = super.getRetryDelayMsFor(info);
+                if (d == C.TIME_UNSET) return d;
+                return Math.min(1500, 300L * info.errorCount);
+            }
+        };
+        return new DefaultMediaSourceFactory(getContext())
+                .setDataSourceFactory(disk.playerFactory())
+                .setLoadErrorHandlingPolicy(retry)
+                .createMediaSource(item);
+    }
+
+    private void releaseDiskBuffer() {
+        holdForPrebuffer = false;
+        if (diskBuffer != null) {
+            diskBuffer.stop();
+            diskBuffer = null;
+        }
+    }
+
+    /**
+     * Espera inicial con archivo temporal: arranca cuando hay por delante los segundos elegidos
+     * (calculados con el tamaño y la duración del vídeo), o a los 5 min como mucho.
+     * Mientras, avisa a la app de cuánto lleva para que lo muestre en pantalla.
+     */
+    private void checkPrebuffer() {
+        if (!holdForPrebuffer || player == null || diskBuffer == null) return;
+        long dur = player.getDuration();
+        long cur = Math.max(0, player.getCurrentPosition());
+        long total = diskBuffer.totalSize();
+        long needBytes;
+        if (dur > 0 && dur != C.TIME_UNSET) {
+            double bytesPerMs = (double) total / dur;
+            needBytes = (long) (bytesPerMs * startBufferSec * 1000L);
+            long buffMs = Math.max(0, player.getBufferedPosition() - cur);
+            long have = diskBuffer.aheadOfReader() + (long) (bytesPerMs * buffMs);
+            long remainingBytes = (long) (bytesPerMs * Math.max(0, dur - cur));
+            needBytes = Math.min(needBytes, Math.min(diskBuffer.capacityAhead(), remainingBytes));
+            boolean timedOut = System.currentTimeMillis() - holdStartedAt > MAX_HOLD_MS;
+            JSObject ev = new JSObject();
+            ev.put("haveMB", have / 1048576.0);
+            ev.put("needMB", needBytes / 1048576.0);
+            ev.put("speedMBps", diskBuffer.speedBytesPerSec() / 1048576.0);
+            ev.put("seconds", startBufferSec);
+            boolean ready = have >= needBytes && player.getPlaybackState() == Player.STATE_READY;
+            ev.put("done", ready || timedOut);
+            notifyListeners("onPrebuffer", ev);
+            if (ready || timedOut) {
+                holdForPrebuffer = false;
+                Log.i(TAG, "Espera inicial completada: " + (have >> 20) + " MB por delante" + (timedOut ? " (tiempo máximo)" : ""));
+                player.play();
+            }
+        } else {
+            JSObject ev = new JSObject();
+            ev.put("haveMB", diskBuffer.aheadOfReader() / 1048576.0);
+            ev.put("needMB", 0);
+            ev.put("speedMBps", diskBuffer.speedBytesPerSec() / 1048576.0);
+            ev.put("seconds", startBufferSec);
+            ev.put("done", false);
+            notifyListeners("onPrebuffer", ev);
+        }
+    }
+
     /**
      * Crea un MediaSource cuyas peticiones HTTP(S) incluyen las cabeceras indicadas.
      * Las cabeceras se aplican a la lista, los segmentos y las claves del stream.
@@ -265,7 +378,28 @@ public class ExoPlayerPlugin extends Plugin {
         bufferingStartedAt = 0;
         // 1. Configuración de búfer ajustada (LoadControl)
         DefaultLoadControl loadControl;
-        if (bigFile) {
+        int startMs = startBufferSec * 1000;
+        if ("disk".equals(bufferMode)) {
+            // Archivo temporal: el colchón grande está en disco; en memoria basta uno normal.
+            // La espera inicial la hace checkPrebuffer(); tras un corte se juntan 10 s.
+            loadControl = new DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(30000, 60000, 2500, 10000)
+                    .setTargetBufferBytes(bigTargetBufferBytes())
+                    .setBackBuffer(10000, true)
+                    .setPrioritizeTimeOverSizeThresholds(false)
+                    .build();
+        } else if ("large".equals(bufferMode)) {
+            // Búfer ampliado en memoria (wifi inestable): más colchón y espera inicial elegida (por defecto 10 s).
+            // El límite en MB manda: en equipos con poca memoria arranca al llenarlo aunque falten segundos.
+            int start = startMs > 0 ? startMs : 10000;
+            int min = Math.max(60000, start);
+            loadControl = new DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(min, Math.max(180000, min + 30000), start, Math.max(20000, Math.min(start, 60000)))
+                    .setTargetBufferBytes(bigTargetBufferBytes())
+                    .setBackBuffer(10000, true)
+                    .setPrioritizeTimeOverSizeThresholds(false)
+                    .build();
+        } else if (bigFile) {
             // Vídeos de más de 4 GB (remux 4K, 30-80 Mbps): búfer mucho mayor para aguantar los
             // altibajos de Telegram. Límite en MB para no agotar la memoria de los Android TV.
             loadControl = new DefaultLoadControl.Builder()
@@ -630,7 +764,8 @@ public class ExoPlayerPlugin extends Plugin {
     public void togglePlay(PluginCall call) {
         getActivity().runOnUiThread(() -> {
             if (player != null) {
-                if (player.isPlaying()) player.pause();
+                if (holdForPrebuffer) { holdForPrebuffer = false; player.play(); }
+                else if (player.isPlaying()) player.pause();
                 else player.play();
             }
             call.resolve();
@@ -648,6 +783,7 @@ public class ExoPlayerPlugin extends Plugin {
     @PluginMethod
     public void resume(PluginCall call) {
         getActivity().runOnUiThread(() -> {
+            holdForPrebuffer = false;
             if (player != null) player.play();
             call.resolve();
         });
@@ -718,9 +854,12 @@ public class ExoPlayerPlugin extends Plugin {
                     int st = player.getPlaybackState();
                     ret.put("state", st == Player.STATE_BUFFERING ? "buffering" : st == Player.STATE_READY ? "ready" : st == Player.STATE_ENDED ? "ended" : "idle");
                     ret.put("bigBuffer", bigBufferActive);
+                    ret.put("bufferMode", bufferMode);
+                    if (diskBuffer != null) ret.put("diskAheadMB", diskBuffer.aheadOfReader() / 1048576.0);
                     ret.put("isScrubbing", isScrubbing);
                     notifyListeners("onPlaybackProgress", ret);
                 }
+                checkPrebuffer();
                 progressHandler.postDelayed(this, isScrubbing ? 200 : 400);
             }
         };
@@ -745,6 +884,8 @@ public class ExoPlayerPlugin extends Plugin {
             player.release();
             player = null;
         }
+        activeLoadProfile = "";
+        releaseDiskBuffer();
         if (playerView != null) {
             ViewGroup parent = (ViewGroup) playerView.getParent();
             if (parent != null) parent.removeView(playerView);

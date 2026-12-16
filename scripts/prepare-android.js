@@ -14,6 +14,7 @@ const NATIVE_JAVA_FILES = [
   'AppUpdaterPlugin.java',
   'LocalStreamServer.java',
   'ExoPlayerPlugin.java',
+  'DiskBuffer.java',
   'StreamSnifferPlugin.java',
   'CleanWebViewPlugin.java',
 ];

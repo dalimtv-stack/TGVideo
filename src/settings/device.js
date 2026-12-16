@@ -61,3 +61,33 @@ export function resolveDevicePlayer({ localPlayer, legacyLocalPlayer, devicePlay
   const chosen = [localPlayer, legacyLocalPlayer, devicePlayer, profilePlayer].find(valid) || 'artplayer';
   return !androidApp && chosen === 'exoplayer' ? 'artplayer' : chosen;
 }
+
+// ---- Búfer del reproductor (solo APK con ExoPlayer, solo este dispositivo) ----
+// Pensado para equipos con wifi inestable: «Ampliado» guarda más en memoria y «Archivo temporal» guarda el
+// vídeo por delante en el almacenamiento del equipo (cientos de MB o varios GB), y puede esperar a tener
+// unos segundos guardados antes de empezar.
+export const BUFFER_MODES = ['auto', 'large', 'disk'];
+export const BUFFER_START_SECONDS = [0, 10, 30, 60, 120, 300];
+export const BUFFER_DISK_MB = [512, 1024, 2048, 4096, 8192];
+const BUFFER_KEY = 'tgvideo_device_buffer';
+const BUFFER_DEFAULTS = { mode: 'auto', startSec: 0, diskMb: 2048 };
+
+export function getDeviceBufferSettings() {
+  let raw = {};
+  try { raw = JSON.parse(localStorage.getItem(BUFFER_KEY) || '{}') || {}; } catch (_) { raw = {}; }
+  const mode = BUFFER_MODES.includes(raw.mode) ? raw.mode : BUFFER_DEFAULTS.mode;
+  const startSec = BUFFER_START_SECONDS.includes(Number(raw.startSec)) ? Number(raw.startSec) : BUFFER_DEFAULTS.startSec;
+  const diskMb = BUFFER_DISK_MB.includes(Number(raw.diskMb)) ? Number(raw.diskMb) : BUFFER_DEFAULTS.diskMb;
+  return { mode, startSec, diskMb };
+}
+
+export function setDeviceBufferSettings({ mode, startSec, diskMb } = {}) {
+  const cur = getDeviceBufferSettings();
+  const next = {
+    mode: BUFFER_MODES.includes(mode) ? mode : cur.mode,
+    startSec: BUFFER_START_SECONDS.includes(Number(startSec)) ? Number(startSec) : cur.startSec,
+    diskMb: BUFFER_DISK_MB.includes(Number(diskMb)) ? Number(diskMb) : cur.diskMb,
+  };
+  try { localStorage.setItem(BUFFER_KEY, JSON.stringify(next)); } catch (_) {}
+  return next;
+}

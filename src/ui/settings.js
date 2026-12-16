@@ -6,7 +6,7 @@ import { validateTvdbKey, clearTvdbCache } from '../metadata/tvdb.js';
 import { validateFanartKey } from '../metadata/fanart.js';
 import { loadProgress } from '../player/progress.js';
 import { getPosterCacheStats, optimizePosterCache, clearPosterCache, loadPoster } from '../metadata/posterCache.js';
-import { getDevicePosterSize, getDevicePosterQuality, setDevicePosterSettings, resolveDevicePlayer } from '../settings/device.js';
+import { getDevicePosterSize, getDevicePosterQuality, setDevicePosterSettings, resolveDevicePlayer, getDeviceBufferSettings, setDeviceBufferSettings, BUFFER_START_SECONDS, BUFFER_DISK_MB } from '../settings/device.js';
 import { getTelegramAccountType, setTelegramAccountType } from '../settings/account.js';
 import { pruneOverrides, getOverridesSizeBytes } from '../metadata/overrides.js';
 import { patchRemoteProfile, saveDeviceEntry } from '../settings/profileSync.js';
@@ -691,6 +691,49 @@ export async function accountSettings(sync, onGlobalChanged) {
   };
 }
 
+/** Bloque «Búfer (este dispositivo)» de Reproducción: solo en la APK (ExoPlayer). */
+function bufferFieldset() {
+  const b = getDeviceBufferSettings();
+  const opt = (value, label, cur) => `<option value="${value}" ${String(cur) === String(value) ? 'selected' : ''}>${label}</option>`;
+  const secLabel = { 0: 'Sin espera (como siempre)', 10: '10 segundos', 30: '30 segundos', 60: '1 minuto', 120: '2 minutos', 300: '5 minutos' };
+  const mbLabel = { 512: '512 MB', 1024: '1 GB', 2048: '2 GB', 4096: '4 GB', 8192: '8 GB' };
+  return `
+          <fieldset class="settings-section" data-sec="player">
+            <legend class="settings-legend">Búfer (este dispositivo)</legend>
+            <div class="settings-field-row">
+              <label class="settings-label-inline">
+                <span>Tipo de búfer:</span>
+                <select name="bufferMode" class="settings-select" data-focusable>
+                  ${opt('auto', 'Normal (automático)', b.mode)}
+                  ${opt('large', 'Ampliado en memoria', b.mode)}
+                  ${opt('disk', 'Archivo temporal (wifi inestable)', b.mode)}
+                </select>
+              </label>
+            </div>
+            <div class="settings-field-row" style="margin-top:0.45rem;">
+              <label class="settings-label-inline">
+                <span>Esperar antes de empezar:</span>
+                <select name="bufferStartSec" class="settings-select" data-focusable>
+                  ${BUFFER_START_SECONDS.map(v => opt(v, secLabel[v], b.startSec)).join('')}
+                </select>
+              </label>
+            </div>
+            <div class="settings-field-row" style="margin-top:0.45rem;">
+              <label class="settings-label-inline">
+                <span>Tamaño del archivo temporal:</span>
+                <select name="bufferDiskMb" class="settings-select" data-focusable>
+                  ${BUFFER_DISK_MB.map(v => opt(v, mbLabel[v], b.diskMb)).join('')}
+                </select>
+              </label>
+            </div>
+            <p class="settings-hint" style="margin-top:0.35rem;font-size:0.72rem;color:#94a3b8;line-height:1.3;">
+              Para equipos con mala conexión. <strong>Ampliado</strong> guarda hasta unos minutos en memoria (empieza tras 10 s si no eliges otra espera).
+              <strong>Archivo temporal</strong> guarda el vídeo por delante en el almacenamiento del equipo, sigue descargando en pausa y se borra al cerrar el vídeo; usa la espera elegida antes de empezar (puedes pulsar ▶ para empezar antes).
+              Si no hay espacio libre suficiente se usa el ampliado.
+            </p>
+          </fieldset>`;
+}
+
 export function deviceSettings(profile, sync, onChanged, opts = {}) {
   const devSettings = getDeviceSettings(profile);
   const isAndroidApp = typeof window !== 'undefined' &&
@@ -735,6 +778,8 @@ export function deviceSettings(profile, sync, onChanged, opts = {}) {
               </label>
             </div>
           </fieldset>
+
+          ${isAndroidApp ? bufferFieldset() : ''}
 
           <fieldset class="settings-section" data-sec="playback">
             <legend class="settings-legend">Reproducción e Interfaz</legend>
@@ -866,6 +911,13 @@ export function deviceSettings(profile, sync, onChanged, opts = {}) {
 
     // Guardado exclusivo en este dispositivo (no en perfil ni sincronización global)
     setDevicePosterSettings(posterSize, posterQuality);
+    if (form.elements.bufferMode) {
+      setDeviceBufferSettings({
+        mode: form.elements.bufferMode.value,
+        startSec: form.elements.bufferStartSec?.value,
+        diskMb: form.elements.bufferDiskMb?.value,
+      });
+    }
 
 
     // Guardado local inmediato para este dispositivo

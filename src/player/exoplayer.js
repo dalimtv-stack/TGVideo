@@ -8,6 +8,7 @@ import { formatTime, showToast, bindNextUp } from './ui-helpers.js';
 import { scheduleCreditsDetection } from './creditsDetector.js';
 import { saveProgress } from './progress.js';
 import { getDeviceSettings } from '../ui/settings.js';
+import { getDeviceBufferSettings } from '../settings/device.js';
 import { badgeText, badgeTitle, nextPlayerId, playerLabel, setDevicePlayer } from './playerPrefs.js';
 import { keepScreenOn } from './wakeLock.js';
 import { registerPlayerController, unregisterPlayerController } from '../ui/dpad.js';
@@ -169,7 +170,12 @@ export async function playExoPlayer(opts) {
     }
   };
 
+  // Búfer de este dispositivo (Ajustes de dispositivo → Búfer). Con «Archivo temporal» y espera inicial,
+  // el vídeo no arranca hasta juntar esos segundos: el aviso de precarga se queda en pantalla mientras.
+  const bufferPrefs = getDeviceBufferSettings();
+  let prebuffering = bufferPrefs.mode === 'disk' && bufferPrefs.startSec > 0;
   const hideLoading = () => {
+    if (prebuffering) return;
     if (loading) loading.style.display = 'none';
   };
 
@@ -180,7 +186,7 @@ export async function playExoPlayer(opts) {
     ? `${(n / 1073741824).toLocaleString('es-ES', { maximumFractionDigits: 1 })} GB`
     : fmtMB(n);
   const setStartupStatus = (main, detail = '') => {
-    if (startup.done || destroyed) return;
+    if (startup.done || destroyed || startup.prebufferShown) return; // el aviso de precarga manda
     if (loading) loading.style.display = 'flex';
     if (statusEl && main) statusEl.textContent = main;
     if (subStatusEl) subStatusEl.textContent = detail;
@@ -452,6 +458,7 @@ export async function playExoPlayer(opts) {
   let progressListener = null;
   let endedListener = null;
   let metricListener = null;
+  let prebufferListener = null;
   const rebuffers = { count: 0, totalMs: 0, startedAt: 0 }; // cortes reales de ExoPlayer tras empezar
   let nextUp = null;
   let stopCredits = null;
@@ -479,6 +486,7 @@ export async function playExoPlayer(opts) {
       if (progressListener?.remove) await progressListener.remove();
       if (endedListener?.remove) await endedListener.remove();
       if (metricListener?.remove) await metricListener.remove();
+      if (prebufferListener?.remove) await prebufferListener.remove();
       await ExoPlayerPlugin.removeAllListeners().catch(() => {});
     } catch (_) {}
 
@@ -625,6 +633,12 @@ export async function playExoPlayer(opts) {
 
     playingListener = await ExoPlayerPlugin.addListener('onPlayingChanged', (ev) => {
       isPlaying = !!ev.isPlaying;
+      if (isPlaying && prebuffering) {
+        // Empezó (precarga completa o el usuario pulsó ▶): fuera el aviso
+        prebuffering = false;
+        startup.prebufferShown = false;
+        hideLoading();
+      }
       keepScreenOn(isPlaying);
       if (iconPlay && iconPause) {
         iconPlay.style.display = isPlaying ? 'none' : 'block';
@@ -659,8 +673,38 @@ export async function playExoPlayer(opts) {
     });
     stopCredits = scheduleCreditsDetection(stream, (list) => nextUp?.setCredits(list));
 
+    prebufferListener = await ExoPlayerPlugin.addListener('onPrebuffer', (ev) => {
+      if (destroyed || !prebuffering) return;
+      startup.prebufferShown = true;
+      if (ev?.done) {
+        prebuffering = false;
+        startup.prebufferShown = false;
+        hideLoading();
+        return;
+      }
+      const have = Number(ev?.haveMB) || 0;
+      const need = Number(ev?.needMB) || 0;
+      const speed = Number(ev?.speedMBps) || 0;
+      const num = (n, d = 0) => n.toLocaleString('es-ES', { maximumFractionDigits: d });
+      const lines = [];
+      if (need > 0) {
+        lines.push(`${num(have)} de ${num(need)} MB guardados${speed > 0 ? ` · ${num(speed, 1)} MB/s` : ''}`);
+        if (speed > 0 && need > have) lines.push(`Empieza en unos ${formatTime((need - have) / speed)}`);
+      } else {
+        lines.push(`Leyendo el vídeo… ${num(have)} MB guardados`);
+      }
+      lines.push('Pulsa ▶ / OK para empezar ya');
+      if (loading) loading.style.display = 'flex';
+      if (statusEl) statusEl.textContent = `Precargando ${ev?.seconds || bufferPrefs.startSec} s en archivo temporal…`;
+      if (subStatusEl) subStatusEl.textContent = lines.join('\n');
+    });
+
     progressListener = await ExoPlayerPlugin.addListener('onPlaybackProgress', (ev) => {
       if (destroyed) return;
+      // El reproductor no pudo usar el archivo temporal (sin espacio, señal web…): no hay espera inicial
+      if (prebuffering && ev?.bufferMode && ev.bufferMode !== 'disk') {
+        prebuffering = false;
+      }
       if (!startup.done) {
         // Arranque: se muestra el progreso del búfer inicial en vez de ocultar el cargador
         setStartupStatus(ev?.state === 'buffering' || !ev?.state ? 'Cargando búfer inicial…' : 'Preparando la imagen…', startupDetail(ev));
@@ -732,6 +776,8 @@ export async function playExoPlayer(opts) {
     startup.sizeText = startup.big
       ? `Archivo grande (${fmtSize(size)}): búfer ampliado`
       : (size > 0 ? `Archivo de ${fmtSize(size)}` : '');
+    if (bufferPrefs.mode === 'disk') startup.sizeText = `${startup.sizeText}${startup.sizeText ? ' · ' : ''}búfer en archivo temporal`;
+    else if (bufferPrefs.mode === 'large') startup.sizeText = `${startup.sizeText}${startup.sizeText ? ' · ' : ''}búfer ampliado en memoria`;
     setStartupStatus(resumeAt > 5 ? `Iniciando ExoPlayer y saltando a ${formatTime(resumeAt)}…` : 'Iniciando ExoPlayer…', startupDetail(null));
     startup.timer = setInterval(() => {
       if (startup.done || destroyed) { clearInterval(startup.timer); return; }
@@ -741,7 +787,10 @@ export async function playExoPlayer(opts) {
       url: streamUrl,
       resumeAt: Math.floor(resumeAt),
       title: displayTitle,
-      size
+      size,
+      bufferMode: bufferPrefs.mode,
+      startBufferSec: bufferPrefs.startSec,
+      diskBufferMb: bufferPrefs.diskMb
     });
     if (!startup.done) setStartupStatus('Pidiendo los primeros datos a Telegram…', startupDetail(null));
 
