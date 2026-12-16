@@ -14,6 +14,9 @@
 // - Los fallos de red se reintentan sin límite de intentos (con espera creciente y esperando a que
 //   vuelva la conexión) hasta MAX_OFFLINE_MS seguidos sin poder leer nada.
 // - Al pausar la tarea se cortan las lecturas en curso y no se precarga nada; al reanudar se repiten.
+// - Jellyfin: la clave API se puede cambiar con la subida en marcha (setRemoteUrl). Si Jellyfin rechaza
+//   la clave (HTTP 401/403) la subida no falla: espera hasta AUTH_WAIT_MS a que se ponga otra con
+//   «🔗 URL › Cambiar clave» y sigue por el mismo bloque.
 import { CapacitorHttp } from '@capacitor/core';
 
 const BLOCK_SIZE = 2 * 1024 * 1024;  // Bloques de 2 MB (se trocean en partes de 512 KB para Telegram)
@@ -22,6 +25,7 @@ const STALL_MS = 25000;              // Web: sin recibir ningún byte en este ti
 const CONNECT_TIMEOUT_MS = 20000;
 const MIN_NATIVE_SPEED = 24 * 1024;  // APK: tiempo máximo por bloque suponiendo al menos 24 KB/s
 const MAX_OFFLINE_MS = 10 * 60 * 1000;
+const AUTH_WAIT_MS = 30 * 60 * 1000;  // Clave rechazada: tiempo máximo esperando una clave nueva
 
 export function isNativeAndroid() {
   return typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.() || window.Capacitor?.platform === 'android');
@@ -166,10 +170,12 @@ class PausedError extends Error {
 
 /** Origen compartido por todos los trozos (slice) de un mismo archivo remoto: caché de bloques. */
 class RemoteSource {
-  constructor(url, size, headers) {
+  constructor(url, size, headers, waitForAuth = false) {
     this.url = url;
     this.size = size;
     this.headers = headers || {};
+    this.waitForAuth = Boolean(waitForAuth);
+    this.urlVersion = 0;
     this.blocks = new Map(); // índice -> Promise<Uint8Array>
     this.inflight = new Set(); // AbortController de las lecturas en curso
     this.control = null;
@@ -204,6 +210,35 @@ class RemoteSource {
     for (const c of this.inflight) { try { c.abort(reason); } catch (_) {} }
     this.inflight.clear();
     // Las lecturas cortadas esperan a que se reanude y vuelven a pedir su bloque
+  }
+
+  /**
+   * Cambia la dirección de lectura (p. ej. la misma de Jellyfin con otra clave API). Los bloques ya
+   * leídos siguen valiendo; los que fallen con la dirección anterior se vuelven a pedir con la nueva.
+   */
+  setUrl(url) {
+    const next = String(url || '');
+    if (!next || next === this.url) return;
+    this.url = next;
+    this.urlVersion++;
+    console.info('[remoteFile] Dirección de origen actualizada (clave nueva); la subida sigue');
+  }
+
+  /** Clave rechazada: espera a que se cambie la dirección (o cancelación / AUTH_WAIT_MS). */
+  async waitForNewUrl(version, err) {
+    const since = Date.now();
+    console.warn(`[remoteFile] El servidor rechazó el acceso (HTTP ${err?.httpStatus}); esperando una clave nueva…`);
+    while (this.urlVersion === version) {
+      if (this.isCancelled()) throw new Error('Subida cancelada por el usuario');
+      if (Date.now() - since > AUTH_WAIT_MS) throw err;
+      if (this.isPaused() && typeof this.control?.waitIfPaused === 'function') {
+        await this.control.waitIfPaused();
+        continue;
+      }
+      const left = Math.max(1, Math.round((AUTH_WAIT_MS - (Date.now() - since)) / 60000));
+      this.status(`🔑 Jellyfin ha rechazado la clave API (HTTP ${err?.httpStatus}). Cámbiala en «🔗 URL › Cambiar clave»; la subida sigue donde iba (espera ${left} min más).`);
+      await sleep(1000);
+    }
   }
 
   isCancelled() {
@@ -251,6 +286,7 @@ class RemoteSource {
       }
       const ctrl = new AbortController();
       this.inflight.add(ctrl);
+      const version = this.urlVersion;
       try {
         const bytes = await fetchRange(this.url, start, end, this.headers, { signal: ctrl.signal });
         if (attempt > 0) console.info(`[remoteFile] Conexión con el origen recuperada tras ${attempt} reintento(s)`);
@@ -259,6 +295,11 @@ class RemoteSource {
         if (err?.paused || this.isPaused()) continue; // al reanudar se vuelve a pedir el bloque
         if (this.isCancelled()) throw new Error('Subida cancelada por el usuario');
         if (err?.fatal) throw err;
+        if (err?.httpStatus === 401 || err?.httpStatus === 403) {
+          // Se cambió la clave mientras se leía: repetir con la dirección nueva
+          if (this.urlVersion !== version) continue;
+          if (this.waitForAuth) { await this.waitForNewUrl(version, err); continue; }
+        }
         if (err?.httpStatus && [401, 403, 404, 410, 416].includes(err.httpStatus)) throw err;
         lastErr = err;
         attempt++;
@@ -311,7 +352,8 @@ export class RemoteFile {
     this.origin = origin;
     this.isRemote = true;
     this.probeInfo = probeInfo;
-    this._source = source || new RemoteSource(url, size, headers);
+    // Jellyfin: si rechaza la clave se espera a que se ponga otra (la de una URL directa no se cambia)
+    this._source = source || new RemoteSource(url, size, headers, origin === 'jellyfin');
     this._start = start;
     this._end = end == null ? size : end;
     this.size = this._end - this._start;
@@ -330,11 +372,22 @@ export class RemoteFile {
     this._source.detachTask();
   }
 
+  /** Cambia la dirección de lectura de este archivo y de todos sus trozos (misma fuente). */
+  setRemoteUrl(url) {
+    this._source.setUrl(url);
+    this.url = this._source.url;
+  }
+
+  /** Dirección actual de lectura (puede haber cambiado con setRemoteUrl). */
+  get currentUrl() {
+    return this._source.url;
+  }
+
   slice(start = 0, end = this.size) {
     const s = Math.max(0, Math.min(this.size, start < 0 ? this.size + start : start));
     const e = Math.max(s, Math.min(this.size, end < 0 ? this.size + end : end));
     return new RemoteFile({
-      url: this.url, name: this.name, type: this.type, origin: this.origin, probeInfo: this.probeInfo,
+      url: this._source.url, name: this.name, type: this.type, origin: this.origin, probeInfo: this.probeInfo,
       source: this._source, start: this._start + s, end: this._start + e, size: this._source.size,
     });
   }

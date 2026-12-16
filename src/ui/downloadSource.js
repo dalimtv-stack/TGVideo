@@ -8,6 +8,8 @@
 // - fetchTelegramMessageForLink(): comprueba que el nuevo enlace apunta a un vídeo/archivo y
 //   devuelve el mensaje con su nombre, tamaño y tipo.
 // - showTaskSourceModal(): ventana para ver, copiar, abrir y (si la tarea aún espera) editar la URL.
+//   Con keyEditor (subidas de Jellyfin) añade «Clave API de Jellyfin», que se puede cambiar aunque la
+//   tarea ya haya empezado, esté desforzada o interrumpida.
 // Sin estilos fijos de skin: usa las clases admin-modal-* y btn-* del tema.
 
 function esc(value) {
@@ -162,8 +164,10 @@ let openModal = null;
  * @param {Element} [opts.returnFocus]  Elemento al que vuelve el foco al cerrar
  * @param {object} [opts.texts]         Textos para otros orígenes (subidas de URL / Jellyfin):
  *                                      { heading, label, placeholder, help, openLabel }
+ * @param {object} [opts.keyEditor]     Clave API de Jellyfin: { onSave(key):Promise, help?, lockedReason? }.
+ *                                      Sin onSave solo se explica por qué no se puede cambiar.
  */
-export function showTaskSourceModal({ title = '', url = '', editable = false, lockedReason = '', onSave = null, returnFocus = null, texts = null } = {}) {
+export function showTaskSourceModal({ title = '', url = '', editable = false, lockedReason = '', onSave = null, returnFocus = null, texts = null, keyEditor = null } = {}) {
   const tx = {
     heading: '🔗 URL de descarga',
     label: 'Enlace del mensaje de Telegram',
@@ -177,6 +181,24 @@ export function showTaskSourceModal({ title = '', url = '', editable = false, lo
   overlay.className = 'admin-modal-overlay task-source-overlay';
   overlay.style.zIndex = '1000010';
   const canEdit = Boolean(editable && typeof onSave === 'function');
+  const canEditKey = Boolean(keyEditor && typeof keyEditor.onSave === 'function');
+  const keyBlock = keyEditor ? `
+      <div class="task-source-key" style="margin-top:1rem; padding-top:.75rem; border-top:1px solid rgba(255,255,255,0.12);">
+        <label class="admin-field-group" style="display:flex; flex-direction:column; gap:.35rem;">
+          <span>🔑 Clave API de Jellyfin</span>
+          <input type="password" class="admin-input" id="task-source-key" data-focusable value=""
+            ${canEditKey ? '' : 'disabled'} spellcheck="false" autocomplete="off" autocapitalize="off"
+            placeholder="Clave nueva (Jellyfin › Panel de control › Claves API)" style="width:100%; font-family:monospace;">
+        </label>
+        <p style="margin:.5rem 0 0; font-size:.8rem; opacity:.75;">${esc(canEditKey
+          ? (keyEditor.help || 'Se comprueba con Jellyfin y se aplica al momento, aunque la subida ya haya empezado: sigue por el mismo bloque.')
+          : (keyEditor.lockedReason || 'La clave ya no se puede cambiar en esta tarea.'))}</p>
+        <p id="task-source-key-msg" role="alert" style="margin:.4rem 0 0; color:#f87171; min-height:1.1em;"></p>
+        ${canEditKey ? `<div style="display:flex; justify-content:flex-end; gap:.6rem; flex-wrap:wrap;">
+          <button type="button" class="btn-secondary" data-focusable id="task-source-key-show">👁 Mostrar</button>
+          <button type="button" class="btn-primary" data-focusable id="task-source-key-save">🔑 Cambiar clave</button>
+        </div>` : ''}
+      </div>` : '';
   overlay.innerHTML = `
     <div class="admin-modal-card task-source-card" role="dialog" aria-modal="true" aria-label="${esc(tx.heading.replace(/^🔗\s*/, ''))}" style="max-width: 640px; width: 100%;">
       <h3 style="margin-top:0;">${esc(tx.heading)}</h3>
@@ -198,7 +220,7 @@ export function showTaskSourceModal({ title = '', url = '', editable = false, lo
         <button type="button" class="btn-secondary" data-focusable id="task-source-copy" ${url ? '' : 'disabled'}>📋 Copiar</button>
         <button type="button" class="btn-secondary" data-focusable id="task-source-open" ${url ? '' : 'disabled'}>${esc(tx.openLabel)}</button>
         ${canEdit ? '<button type="button" class="btn-primary" data-focusable id="task-source-save">Guardar</button>' : ''}
-      </div>
+      </div>${keyBlock}
     </div>`;
   document.body.appendChild(overlay);
   openModal = overlay;
@@ -265,8 +287,42 @@ export function showTaskSourceModal({ title = '', url = '', editable = false, lo
     }
   });
 
+  const keyInput = overlay.querySelector('#task-source-key');
+  const keyMsg = overlay.querySelector('#task-source-key-msg');
+  const keySave = overlay.querySelector('#task-source-key-save');
+  overlay.querySelector('#task-source-key-show')?.addEventListener('click', (e) => {
+    const show = keyInput.type === 'password';
+    keyInput.type = show ? 'text' : 'password';
+    e.currentTarget.textContent = show ? '🙈 Ocultar' : '👁 Mostrar';
+  });
+  const saveKey = async () => {
+    if (!canEditKey || !keySave || keySave.disabled) return;
+    const value = keyInput.value.trim();
+    keyMsg.style.color = '#f87171';
+    keyMsg.textContent = '';
+    if (!value) { keyMsg.textContent = 'Escribe la clave API nueva'; keyInput.focus?.({ preventScroll: true }); return; }
+    keySave.disabled = true;
+    const prevText = keySave.textContent;
+    keySave.textContent = 'Comprobando…';
+    try {
+      const res = await keyEditor.onSave(value);
+      keyInput.value = '';
+      keyMsg.style.color = '#34d399';
+      keyMsg.textContent = res?.message || 'Clave cambiada';
+      if (res?.url !== undefined) input.value = res.url;
+      setTimeout(() => { if (overlay.isConnected) close(); }, 1200);
+    } catch (err) {
+      keyMsg.textContent = err?.message || String(err);
+      keySave.disabled = false;
+      keySave.textContent = prevText;
+      keyInput.focus?.({ preventScroll: true });
+    }
+  };
+  keySave?.addEventListener('click', saveKey);
+  keyInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveKey(); } });
+
   setTimeout(() => {
-    const first = canEdit ? input : overlay.querySelector('#task-source-copy:not([disabled])') || overlay.querySelector('#modal-cancel-btn');
+    const first = canEdit ? input : canEditKey ? keyInput : overlay.querySelector('#task-source-copy:not([disabled])') || overlay.querySelector('#modal-cancel-btn');
     first?.focus?.({ preventScroll: true });
     first?.classList?.add('dpad-focused');
   }, 50);

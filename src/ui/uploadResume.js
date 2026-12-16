@@ -3,9 +3,10 @@
 // cortaron en este o en otro equipo de la misma cuenta. Se retoman con un botón, sin volver a pegar
 // el enlace ni la clave: la ficha guardada en Telegram lo lleva todo (uploadJobs.js).
 // «🔗 URL»: ver el enlace de origen y cambiarlo antes de retomar (mismo archivo, p. ej. si el servidor
-// cambió de dirección o el enlace caducó). El cambio se guarda en la ficha al reanudar.
+// cambió de dirección o el enlace caducó) o la clave API de Jellyfin. El cambio se guarda en la ficha al
+// reanudar. Si la clave de la ficha ya no vale se prueba la guardada en este equipo.
 import { listUploadJobs, deleteUploadJob, isJobActiveHere, deviceId, STALE_MS } from '../upload/uploadJobs.js';
-import { resolveJellyfinItem, saveJellyfinKey } from '../upload/jellyfinSource.js';
+import { resolveJellyfinItem, saveJellyfinKey, getSavedJellyfinKey } from '../upload/jellyfinSource.js';
 import { resolveDirectUrl } from '../upload/urlSource.js';
 import { startUploadTask } from './uploadTasks.js';
 import { describeRemoteSource, showInterruptedSourceModal } from './remoteSourceEdit.js';
@@ -35,9 +36,24 @@ async function reopenSource(job) {
   const src = changed?.source || job.source || {};
   let file;
   if (src.kind === 'jellyfin') {
-    ({ file } = await resolveJellyfinItem(`${src.baseUrl}/Items/${src.itemId}/Download`, src.apiKey || ''));
+    const link = `${src.baseUrl}/Items/${src.itemId}/Download`;
+    let key = src.apiKey || '';
+    try {
+      ({ file } = await resolveJellyfinItem(link, key));
+    } catch (err) {
+      // La clave de la ficha ya no vale: probar la guardada en este equipo (p. ej. cambiada después)
+      const saved = getSavedJellyfinKey(src.baseUrl);
+      if (!(err?.httpStatus === 401 || err?.httpStatus === 403) || !saved || saved === key) {
+        if (err?.httpStatus === 401 || err?.httpStatus === 403) {
+          throw new Error(`${err.message}. Pon la clave nueva con «🔗 URL › Cambiar clave».`);
+        }
+        throw err;
+      }
+      key = saved;
+      ({ file } = await resolveJellyfinItem(link, key));
+    }
     // Así este equipo también recuerda la clave para próximas subidas desde ese servidor
-    if (src.apiKey) { try { saveJellyfinKey(src.baseUrl, src.apiKey); } catch (_) {} }
+    if (key) { try { saveJellyfinKey(src.baseUrl, key); } catch (_) {} }
   } else if (src.kind === 'url') {
     ({ file } = await resolveDirectUrl(src.url));
   } else {

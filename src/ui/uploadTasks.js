@@ -386,7 +386,7 @@ function render() {
                 ${Math.round(Number(t.percent) || 0)}%
               </span>
               ${t.source ? `
-                <button type="button" data-source-task="${esc(t.id)}" title="${isSourceEditable(t) ? 'Ver o cambiar la URL' : 'Ver la URL'} ${t.source.texts ? 'de origen' : 'de descarga'}" aria-label="URL ${t.source.texts ? 'de origen' : 'de descarga'}" data-focusable tabindex="0" style="${smallBtnStyle('rgba(255,255,255,0.08)', 'rgba(255,255,255,0.25)', '#e2e8f0')}">
+                <button type="button" data-source-task="${esc(t.id)}" title="${isSourceEditable(t) ? 'Ver o cambiar la URL' : isKeyEditable(t) ? 'Ver la URL o cambiar la clave API' : 'Ver la URL'} ${t.source.texts ? 'de origen' : 'de descarga'}" aria-label="URL ${t.source.texts ? 'de origen' : 'de descarga'}" data-focusable tabindex="0" style="${smallBtnStyle('rgba(255,255,255,0.08)', 'rgba(255,255,255,0.25)', '#e2e8f0')}">
                   <span>🔗</span><span>URL</span>
                 </button>
               ` : ''}
@@ -499,12 +499,22 @@ export function startUploadTask(title, status = 'Iniciando…', percent = 0, onC
  * la tarea espera en la cola: debe comprobarla, llamar a stillQueued() antes de aplicarla y devolver
  * { url, title? } o lanzar un error legible.
  */
-export function setTaskSource(id, { url = '', onSave = null, texts = null } = {}) {
+export function setTaskSource(id, { url = '', onSave = null, texts = null, onSaveKey = null } = {}) {
   const current = tasks.get(String(id));
   if (!current) return;
   // texts: textos de la ventana para otros orígenes (subidas de URL / Jellyfin, remoteSourceEdit.js)
-  current.source = url || typeof onSave === 'function' ? { url: String(url || ''), onSave: typeof onSave === 'function' ? onSave : null, texts: texts || null } : null;
+  // onSaveKey(clave): cambia la clave API de Jellyfin; vale en cualquier momento hasta que la tarea acaba
+  current.source = url || typeof onSave === 'function' ? {
+    url: String(url || ''),
+    onSave: typeof onSave === 'function' ? onSave : null,
+    onSaveKey: typeof onSaveKey === 'function' ? onSaveKey : null,
+    texts: texts || null,
+  } : null;
   render();
+}
+
+function isKeyEditable(t) {
+  return Boolean(t?.source?.onSaveKey && !t.done && !t.error && !t.cancelled);
 }
 
 function isSourceEditable(t) {
@@ -521,14 +531,28 @@ function openTaskSource(id, btn) {
     : t.done || t.error || t.cancelled
       ? 'La tarea ya ha terminado.'
       : t.held
-        ? 'La tarea ya había empezado (desforzada): no se puede cambiar el enlace.'
-        : `${what} ya ha empezado: solo se puede cambiar mientras espera en la cola.`;
+        ? `La tarea ya había empezado (desforzada): no se puede cambiar el enlace${t.source.onSaveKey ? ', pero sí la clave API (abajo).' : '.'}`
+        : `${what} ya ha empezado: el enlace solo se puede cambiar mientras espera en la cola${t.source.onSaveKey ? '; la clave API sí se puede cambiar (abajo).' : '.'}`;
+  const keyEditor = t.source.onSaveKey ? {
+    lockedReason: t.done ? 'La tarea ya ha terminado.' : 'La tarea ha fallado o se ha cancelado: cambia la clave en «Subidas interrumpidas» antes de retomarla.',
+    onSave: isKeyEditable(t) ? async (key) => {
+      const cur = tasks.get(String(id));
+      if (!isKeyEditable(cur)) throw new Error('La tarea ya ha terminado: no se puede cambiar la clave.');
+      const res = await cur.source.onSaveKey(key);
+      const after = tasks.get(String(id));
+      if (after?.source && res?.url) after.source.url = res.url;
+      render();
+      setTimeout(() => focusTaskButton(id, [`[data-source-task="${cssId(id)}"]`]), 1300);
+      return res;
+    } : null,
+  } : null;
   showTaskSourceModal({
     title: t.title,
     url: t.source.url,
     texts: t.source.texts,
     editable,
     lockedReason,
+    keyEditor,
     returnFocus: btn,
     onSave: editable ? async (text) => {
       const cur = tasks.get(String(id));

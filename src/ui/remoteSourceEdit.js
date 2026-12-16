@@ -8,7 +8,10 @@
 //  - Al retomar una subida interrumpida tiene que ser el mismo archivo (mismo tamaño), porque se sigue
 //    desde el bloque en que se quedó.
 //  - La clave API de Jellyfin nunca se muestra en el enlace.
-import { resolveJellyfinItem, parseJellyfinUrl, getSavedJellyfinKey, saveJellyfinKey } from '../upload/jellyfinSource.js';
+//  - «🔑 Cambiar clave» (solo Jellyfin): cambia la clave API en cualquier momento, también con la subida
+//    en marcha o desforzada; se aplica al momento y la subida sigue por el mismo bloque. Se guarda en
+//    este equipo y en la ficha de la subida (para retomarla en otro equipo).
+import { resolveJellyfinItem, parseJellyfinUrl, getSavedJellyfinKey, saveJellyfinKey, checkJellyfinKey } from '../upload/jellyfinSource.js';
 import { resolveDirectUrl } from '../upload/urlSource.js';
 import { setTaskSource } from './uploadTasks.js';
 import { showTaskSourceModal } from './downloadSource.js';
@@ -52,6 +55,8 @@ export async function openRemoteSource(text, prevSource = null) {
   return file;
 }
 
+const KEY_OK = 'Clave cambiada: la subida sigue con la clave nueva.';
+
 const fmtSize = (n) => {
   const v = Number(n) || 0;
   if (v >= 1024 ** 3) return `${(v / 1024 ** 3).toFixed(2)} GB`;
@@ -85,7 +90,27 @@ export function attachRemoteSourceEditor(taskId, item) {
       if (item.resumeJob) item.resumeJob = { ...item.resumeJob, source: file.resumeSource };
       return { url: describeRemoteSource(file.resumeSource) };
     },
+    onSaveKey: src.kind === 'jellyfin' ? (key) => changeRunningKey(item, src, key) : null,
   });
+}
+
+/**
+ * Cambia la clave API de una subida de Jellyfin en cola, en marcha o desforzada.
+ * Se modifica el mismo archivo que está leyendo la subida (y sus trozos) y la ficha de retomar
+ * (uploadJobs.js usa el mismo objeto `source` y lo guarda en Telegram en la siguiente actualización).
+ */
+async function changeRunningKey(item, fallbackSrc, key) {
+  const cur = item.file?.resumeSource || item.resumeJob?.source || fallbackSrc;
+  if (cur?.kind !== 'jellyfin') throw new Error('Esta subida no es de Jellyfin.');
+  const clean = String(key || '').trim();
+  const { url } = await checkJellyfinKey(cur, clean, item.resumeJob?.size || item.file?.size || 0);
+  try { saveJellyfinKey(cur.baseUrl, clean); } catch (_) {}
+  if (typeof item.file?.setRemoteUrl === 'function') item.file.setRemoteUrl(url);
+  for (const s of new Set([item.file?.resumeSource, item.resumeJob?.source, fallbackSrc])) {
+    if (s?.kind === 'jellyfin' && s.baseUrl === cur.baseUrl && s.itemId === cur.itemId) s.apiKey = clean;
+  }
+  console.info('[jellyfin] Clave API de la subida cambiada');
+  return { url: describeRemoteSource(cur), message: KEY_OK };
 }
 
 /**
@@ -107,5 +132,17 @@ export function showInterruptedSourceModal({ job, source, returnFocus, onChanged
       checkSameFile(file, job.size);
       onChanged?.(file.resumeSource, file);
     },
+    keyEditor: (source || job.source)?.kind === 'jellyfin' ? {
+      help: 'Pon la clave nueva si Jellyfin rechazó la anterior o la has cambiado. Se comprueba con Jellyfin y se usará al pulsar «▶ Reanudar».',
+      onSave: async (key) => {
+        const src = source || job.source;
+        const clean = String(key || '').trim();
+        const { file } = await resolveJellyfinItem(`${String(src.baseUrl).replace(/\/+$/, '')}/Items/${src.itemId}/Download`, clean);
+        checkSameFile(file, job.size);
+        try { saveJellyfinKey(src.baseUrl, clean); } catch (_) {}
+        onChanged?.(file.resumeSource, file);
+        return { message: 'Clave cambiada: se usará al reanudar.' };
+      },
+    } : null,
   });
 }

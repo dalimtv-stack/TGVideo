@@ -256,9 +256,11 @@ export async function resolveJellyfinItem(rawUrl, apiKeyOverride = '', opts = {}
   const thumbCandidates = item.Type === 'Episode'
     ? ['Primary', 'Thumb']
     : ['Backdrop', 'Thumb', 'Primary'];
+  // La clave puede cambiarse después con la subida en marcha (file.resumeSource.apiKey)
   const getThumb = async () => {
+    const key = file?.resumeSource?.apiKey || apiKey;
     for (const kind of thumbCandidates) {
-      const bytes = await getBytes(withKey(`${baseUrl}/Items/${itemId}/Images/${kind}?maxWidth=320&quality=80&format=Jpg`, apiKey)).catch(() => null);
+      const bytes = await getBytes(withKey(`${baseUrl}/Items/${itemId}/Images/${kind}?maxWidth=320&quality=80&format=Jpg`, key)).catch(() => null);
       if (bytes && bytes.length > 500) return new File([bytes], 'thumb.jpg', { type: 'image/jpeg' });
     }
     return null;
@@ -296,4 +298,35 @@ export async function resolveJellyfinItem(rawUrl, apiKeyOverride = '', opts = {}
     rating: item.CommunityRating || '',
   };
   return { file, info };
+}
+
+/**
+ * Comprueba una clave API nueva para un elemento ya elegido (subida en cola, en marcha o interrumpida).
+ * Valida que Jellyfin la acepta, que el archivo sigue teniendo el mismo tamaño y que se puede leer por
+ * partes. Devuelve { url } con la dirección de descarga que usa esa clave.
+ * @param {{ baseUrl: string, itemId: string }} source
+ * @param {string} apiKey
+ * @param {number} [expectedSize]
+ */
+export async function checkJellyfinKey(source, apiKey, expectedSize = 0) {
+  const key = String(apiKey || '').trim();
+  if (!key) throw new Error('Escribe la clave API de Jellyfin');
+  const baseUrl = String(source?.baseUrl || '').replace(/\/+$/, '');
+  const itemId = String(source?.itemId || '');
+  if (!baseUrl || !itemId) throw new Error('La subida no tiene los datos del servidor Jellyfin');
+  let item;
+  try {
+    item = await fetchItem(baseUrl, itemId, key);
+  } catch (err) {
+    if (err?.httpStatus === 401 || err?.httpStatus === 403) throw new Error(`Jellyfin rechaza esa clave API (HTTP ${err.httpStatus})`);
+    throw err;
+  }
+  if (!item) throw new Error('Jellyfin no devolvió datos de ese elemento con esa clave');
+  const ms = Array.isArray(item.MediaSources) ? item.MediaSources[0] : null;
+  const size = Number(ms?.Size || 0);
+  if (expectedSize && size && size !== Number(expectedSize)) {
+    throw new Error('Con esa clave Jellyfin da un archivo de otro tamaño: no es el mismo archivo.');
+  }
+  const url = await pickDownloadUrl(baseUrl, itemId, key, ms?.Id);
+  return { url };
 }
