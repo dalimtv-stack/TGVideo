@@ -1,54 +1,47 @@
 // src/settings/loadMode.js
-// Modo de carga del equipo (Ajustes > Reproducción > «Carga del equipo»). Se guarda por dispositivo
-// (localStorage), no en el perfil: un Fire TV justo de CPU puede ir en «suave» y el PC en «normal».
+// «Modo de carga» de este dispositivo: cuánto trabajo en paralelo hace TGVideo con Telegram.
+// En televisores modestos (Xiaomi MiTV, Fire TV…) 8 descargas a la vez + 3-4 Workers de descifrado
+// compiten por la CPU con el decodificador de vídeo/audio y se pierden fotogramas aunque sobre búfer.
+// Se guarda solo en este equipo (localStorage), como el búfer.
 //
-// Cada modo limita a la vez:
-//   - concurrency:    descargas simultáneas por archivo al reproducir (player/readAhead.js)
-//   - connections:    conexiones por DC del pool de descarga (player/tgSenderPool.js)
-//   - decryptWorkers: Web Workers de descifrado AES-IGE (core/igeWorkerPool.js; se aplica al abrir la app)
-//   - uploadWorkers:  partes que se suben a la vez a Telegram (ui/adminUpload.js)
-//   - partChunks:     trozos a la vez al descargar un vídeo por partes (ui/multiPartDownload.js)
-// «Normal» deja los valores de siempre (los propios módulos ponen el máximo). Sin DOM.
+//   normal → lo de siempre (máxima velocidad)
+//   leve   → recorte moderado
+//   suave  → lo mínimo razonable: prioriza que el vídeo vaya fluido sobre la velocidad de descarga
+//
+// Quien lo usa: player/readAhead.js (descargas del reproductor), player/tgSenderPool.js (conexiones
+// por DC), core/igeWorkerPool.js (Workers de descifrado), ui/adminUpload.js (subidas) y
+// ui/multiPartDownload.js (descargas por partes). Los ajustes manuales de desarrollador
+// (localStorage 'tgvideo_tune' / window.__tgTune) siguen mandando sobre esto.
 
-const KEY = 'tgvideo_load_mode_v1';
+const KEY = 'tgvideo_device_load_mode';
 
 export const LOAD_MODES = ['normal', 'leve', 'suave'];
 
 export const LOAD_MODE_PROFILES = {
-  normal: { label: 'Normal', concurrency: 8, connections: 4, decryptWorkers: 4, uploadWorkers: 4, partChunks: 4 },
-  leve:   { label: 'Leve',   concurrency: 4, connections: 3, decryptWorkers: 2, uploadWorkers: 3, partChunks: 2 },
-  suave:  { label: 'Suave',  concurrency: 2, connections: 2, decryptWorkers: 1, uploadWorkers: 2, partChunks: 1 },
+  normal: { label: 'Modo normal', concurrency: 8, connections: 4, decryptWorkers: 4, uploadWorkers: 4, partChunks: 4 },
+  leve:   { label: 'Modo leve',   concurrency: 4, connections: 3, decryptWorkers: 2, uploadWorkers: 3, partChunks: 3 },
+  suave:  { label: 'Modo suave',  concurrency: 2, connections: 2, decryptWorkers: 1, uploadWorkers: 2, partChunks: 2 },
 };
 
-const DEFAULT_MODE = 'normal';
-let cached = null;
-
-function readStored() {
-  try { return localStorage.getItem(KEY) || ''; } catch (_) { return ''; }
-}
-
-/** Modo actual de este equipo ('normal' | 'leve' | 'suave'). */
 export function getLoadMode() {
-  if (cached) return cached;
-  const v = readStored();
-  cached = LOAD_MODES.includes(v) ? v : DEFAULT_MODE;
-  return cached;
+  try {
+    const v = localStorage.getItem(KEY);
+    return LOAD_MODES.includes(v) ? v : 'normal';
+  } catch (_) {
+    return 'normal';
+  }
 }
 
-/** Guarda el modo de este equipo. Valores desconocidos vuelven a «normal». */
 export function setLoadMode(mode) {
-  const m = LOAD_MODES.includes(mode) ? mode : DEFAULT_MODE;
-  const changed = m !== getLoadMode();
-  cached = m;
-  try { localStorage.setItem(KEY, m); } catch (_) {}
-  if (changed) {
-    console.info(`[loadMode] Modo de carga: ${LOAD_MODE_PROFILES[m].label}`);
-    try { window.dispatchEvent(new CustomEvent('tgvideo:load-mode', { detail: { mode: m } })); } catch (_) {}
-  }
+  const m = LOAD_MODES.includes(mode) ? mode : 'normal';
+  try {
+    if (m === 'normal') localStorage.removeItem(KEY);
+    else localStorage.setItem(KEY, m);
+  } catch (_) { /* sin localStorage */ }
   return m;
 }
 
-/** Límites del modo actual (copia: quien la use no puede cambiar la tabla). */
-export function getLoadProfile() {
-  return { mode: getLoadMode(), ...LOAD_MODE_PROFILES[getLoadMode()] };
+/** Límites del modo actual (o del indicado). */
+export function getLoadProfile(mode = getLoadMode()) {
+  return LOAD_MODE_PROFILES[mode] || LOAD_MODE_PROFILES.normal;
 }
