@@ -16,6 +16,7 @@ import { startAppUpdate } from '../core/updater.js';
 import { getTelegramAccountType } from '../settings/account.js';
 import { getGlobalConfig, getCacheMaxMb } from '../settings/global.js';
 import { SKIN_OPTIONS, getDeviceSkin } from '../skins/androidtv/tvSkinPrefs.js';
+import { cleanupOldDevLogs } from '../utils/devLogger.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -43,6 +44,8 @@ export function showSettingsPanel({ profile, sync, onSwitch, onChanged, onGlobal
   const isApk = isAndroidApp();
   let updateInfo = null;
   let updateState = 'idle'; // idle | checking | latest | available | error
+  let logsCleanText = '';    // estado de «Borrar logs antiguos» (se ve a la derecha de la opción)
+  let logsCleaning = false;
 
   const overlay = document.createElement('div');
   const isTvSkin = document.documentElement.classList.contains('skin-androidtv');
@@ -144,6 +147,12 @@ export function showSettingsPanel({ profile, sync, onSwitch, onChanged, onGlobal
         rows: () => [
           { label: 'Diagnóstico y logs', run: () => developerSettings(profile, sync) },
           {
+            label: 'Borrar logs antiguos',
+            hint: 'Deja los 5 más recientes en Perfiles::TGVideo::tgstorage',
+            value: logsCleanText,
+            run: () => runLogsCleanup(),
+          },
+          {
             label: 'Estado Telegram',
             hint: 'Bloqueos por flood, reducción de velocidad, conexiones y transferencias',
             run: () => import('./tgStatusView.js').then(m => m.showTelegramStatus()),
@@ -159,6 +168,31 @@ export function showSettingsPanel({ profile, sync, onSwitch, onChanged, onGlobal
       });
     }
     return list;
+  }
+
+  async function runLogsCleanup() {
+    if (logsCleaning) return;
+    logsCleaning = true;
+    const say = (text) => {
+      logsCleanText = text;
+      if (document.body.contains(overlay) && activeId === 'dev') refreshDetail(true);
+    };
+    say('Buscando…');
+    try {
+      const { found, deleted } = await cleanupOldDevLogs({
+        getClient: typeof window !== 'undefined' && window.tg?.getClient,
+        peerOf: typeof window !== 'undefined' && window.tg?.peerOf,
+        sync,
+        keep: 5,
+        onProgress: ({ found: f, deleted: d }) => say(d ? `Borrando ${d} de ${Math.max(0, f - 5)}…` : `Buscando… ${f}`),
+      });
+      say(deleted ? `✓ ${deleted} borrados` : `✓ Nada que borrar (${found})`);
+    } catch (err) {
+      console.warn('[devLogger] Error al borrar logs:', err?.message || err);
+      say('Error, reintenta');
+    } finally {
+      logsCleaning = false;
+    }
   }
 
   function updateRow() {

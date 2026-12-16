@@ -1,6 +1,6 @@
 // src/ui/settings.js
 import { isAndroidTV } from '../core/platform.js';
-import { isDevLogEnabled, setDevLogEnabled, startDevLogging, stopDevLogging, uploadDevLog, cleanupOldDevLogs } from '../utils/devLogger.js';
+import { isDevLogEnabled, setDevLogEnabled, startDevLogging, stopDevLogging, uploadDevLog } from '../utils/devLogger.js';
 import { getGlobalConfig, getTmdbKey, getFanartKey, getTvdbKey, getTvdbPin, getCacheMaxMb, saveGlobalConfig } from '../settings/global.js';
 import { validateTvdbKey, clearTvdbCache } from '../metadata/tvdb.js';
 import { validateFanartKey } from '../metadata/fanart.js';
@@ -529,7 +529,6 @@ export function developerSettings(profile, sync) {
       <p class="settings-status" role="status" style="margin-top:0.75rem;font-size:0.85rem;color:#4ade80;display:none;"></p>
 
       <div class="settings-actions" style="margin-top:1.5rem;display:flex;flex-wrap:wrap;gap:0.75rem;justify-content:flex-end;">
-        <button type="button" class="btn-ghost" data-focusable id="btn-clean-logs">Borrar logs antiguos (dejar 5)</button>
         <button type="button" class="btn-ghost" data-focusable id="btn-send-log-now">Enviar log ahora</button>
         <button type="submit" class="btn" data-focusable>Guardar</button>
       </div>
@@ -538,35 +537,6 @@ export function developerSettings(profile, sync) {
 
   const form = overlay.querySelector('form');
   const statusEl = overlay.querySelector('.settings-status');
-
-  const cleanBtn = overlay.querySelector('#btn-clean-logs');
-  cleanBtn.onclick = async () => {
-    if (cleanBtn.disabled) return;
-    cleanBtn.disabled = true;
-    const say = (color, text) => {
-      if (!statusEl) return;
-      statusEl.style.display = 'block';
-      statusEl.style.color = color;
-      statusEl.textContent = text;
-    };
-    say('#93c5fd', 'Buscando logs en Perfiles::TGVideo::tgstorage…');
-    try {
-      const { found, deleted } = await cleanupOldDevLogs({
-        getClient: typeof window !== 'undefined' && window.tg?.getClient,
-        peerOf: typeof window !== 'undefined' && window.tg?.peerOf,
-        sync,
-        keep: 5,
-        onProgress: ({ found: f, deleted: d }) => say('#93c5fd', d ? `Borrando… ${d} de ${Math.max(0, f - 5)}` : `Buscando… ${f} logs`),
-      });
-      say('#4ade80', deleted
-        ? `✓ ${deleted} logs antiguos borrados; quedan los ${found - deleted} más recientes.`
-        : `✓ No había nada que borrar (${found} logs).`);
-    } catch (err) {
-      say('#f87171', 'Error al borrar logs: ' + (err?.message || err));
-    } finally {
-      cleanBtn.disabled = false;
-    }
-  };
 
   overlay.querySelector('#btn-send-log-now').onclick = async () => {
     if (statusEl) {
