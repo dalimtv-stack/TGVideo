@@ -24,6 +24,7 @@ export function needsTmdbEnrichment(t) {
  * Capa de datos: convierte canales (dedicados, contenedores de año y macro) en "Títulos" unificados.
  * No toca el DOM.
  */
+import { applyLibraryCustomizations } from './libraryCustom.js';
 import { isVideoMessage, parseEpisode, prettyEpisodeName, detectTrailingSeriesMap, getTrailingSeriesForFile, detectNumberedSeriesMap, getNumberedSeriesForFile, isSeriesSynopsis, cleanMultiPartBaseName } from './parse.js';
 import { buildFileRecord, rawFromMessage, applyNumberedSeries } from './fileRecord.js';
 import { applySeriesMoves } from '../ui/externalTitlesCache.js';
@@ -501,11 +502,16 @@ export function attachAutoCollections(titles) {
     if (distinctMovies.size < 2) continue;
 
     // Comprobar si ya existe una saga física (por canal) que cubra esta colección
+    // También cuenta como la misma saga el canal de saga del que salen estas películas: si el canal
+    // quedó identificado con otra cosa (p. ej. como la película «RoboCop 3» en vez de la colección),
+    // antes se creaba una segunda colección automática con los mismos archivos.
+    const movieChannels = new Set(movies.map(m => String(m.channel?.id || m.sagaChannelId || '')).filter(Boolean));
     const existingSaga = baseTitles.find(t => t.isSaga && !t.isVirtualSaga && (
       String(t.tmdbId) === String(colId) ||
       String(t.metadata?.id) === String(colId) ||
       (t.nombre && collection.name && normalizeMovieKey(t.nombre) === normalizeMovieKey(collection.name))
-    ));
+    )) || baseTitles.find(t => t.isSaga && !t.isVirtualSaga && !isExternalTitle(t) &&
+      t.metadata?.type !== 'collection' && movieChannels.has(String(t.channel?.id || t.id)));
 
     if (!existingSaga) {
       const allFiles = [];
@@ -583,7 +589,8 @@ export function attachAutoCollections(titles) {
     }
   }
 
-  return result;
+  // Nombres personalizados y colecciones propias (libraryCustom.js), sincronizados entre equipos
+  return applyLibraryCustomizations(result);
 }
 
 export async function buildTitles(client, channels, peerOf, onProgress, cache = {}) {

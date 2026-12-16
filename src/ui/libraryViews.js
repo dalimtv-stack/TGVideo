@@ -18,7 +18,11 @@ import { showCollectionPicker } from './collectionPicker.js';
 import { assignMovieToCollection, removeMovieFromCollection } from '../metadata/collections.js';
 import { renderAgeBadgeHtml } from './ageRating.js';
 import { getTitleTrailers, openFullscreenTrailer } from './carouselView.js';
-import { fetchTmdbAgeRating, fetchImdbRating, fetchExternalIds } from '../metadata/tmdb.js';
+import { fetchTmdbAgeRating } from '../metadata/tmdb.js';
+import { ensureDetailImdbRating } from './detailImdb.js';
+import { customNameForFile } from '../library/libraryCustom.js';
+import { showLibraryEditModal } from './libraryEditModal.js';
+import { openCustomCollection } from './customCollectionView.js';
 import { watchProgressiveLoad } from './progressiveLoad.js';
 import { sportsVideoLabel } from '../upload/sportsCaption.js';
 import { showSportsArtModal, setSportsDetailRefresher } from './sportsArtModal.js';
@@ -50,7 +54,7 @@ export function createLibraryViews(deps) {
   function showGroupGrid(tg, sync, profile, row, { focusTitleId = null, initialSearch = null } = {}) {
     applyProfileScale(profile);
     const isExt = Boolean(row.isExternal || String(row.id || "").startsWith("ext-"));
-    const back = () => isExt ? showHome(tg, sync, profile, { fast: true, selectedSection: "externos" }) : showHome(tg, sync, profile, { fast: true, focusRowId: row.id, focusExpandBtn: true });
+    const back = row.onBack || (() => isExt ? showHome(tg, sync, profile, { fast: true, selectedSection: "externos" }) : showHome(tg, sync, profile, { fast: true, focusRowId: row.id, focusExpandBtn: true }));
     setBackHandler(back);
     if (isExt) rememberExternalGrid(profile, row);
 
@@ -347,6 +351,7 @@ export function createLibraryViews(deps) {
       </div>`);
 
     document.getElementById("grid-btn-back").onclick = back;
+    row.afterRender?.(); // p. ej. botón «✎ Editar colección» de las colecciones propias
 
     const appendGridBatch = (mainEl, items) => {
       if (!mainEl || renderedCount >= items.length) return;
@@ -826,13 +831,13 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
       if (ov) {
         f.metadata = ov;
         f.tmdbId = ov.id;
-        if (ov.name) f.sagaName = ov.name;
+        if (ov.name) f.sagaName = customNameForFile(f.key) || ov.name;
       } else {
         const loose = allTitles.find(x => !x.isSaga && x.archivos?.some(a => a.key === f.key));
         if (loose?.metadata) {
           f.metadata = loose.metadata;
           f.tmdbId = loose.tmdbId || loose.metadata.id;
-          if (loose.metadata.name) f.sagaName = loose.metadata.name;
+          if (loose.metadata.name) f.sagaName = customNameForFile(f.key) || loose.metadata.name;
         }
       }
     }
@@ -844,6 +849,9 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
       showHome(tg, sync, profile, { fast: true, focusTitleId: t.id, focusRowId: fromRowId, focusCardIndex: fromCardIndex });
     }
   });
+  // Colección propia: cuadrícula de sus películas y series (customCollectionView.js)
+  if (t.isCustomCollection && openCustomCollection({ title: t, getTitles, back, showGrid: (row) => showGroupGrid(tg, sync, profile, row),
+    regroup: () => { if (getTitles()) setTitles((attachAutoCollections || (x => x))(mergeMoviesByTmdb(getTitles()))); persistMetadata?.(); } })) return;
   // Competición deportiva («Mundial 2026»): primero el carrusel de sus partidos (sportsCompetitionView.js)
   if (t.tipo === 'deporte' && !t.isSportsMatch && !allVideos && showCompetitionView({ deps, profile, title: t, back,
     openMatch: (m, reopen) => showDetail(tg, sync, profile, m, { onBack: reopen }),
@@ -888,6 +896,7 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
         <button class="btn-ghost" data-focusable id="d-back">← Volver</button>
         <div class="detail-nav-actions">
           <button class="btn-icon-circle" data-focusable id="d-fix-meta" title="${t.tipo === 'deporte' ? 'Datos del evento' : 'Corregir identificación (TMDB)'}" aria-label="${t.tipo === 'deporte' ? 'Datos del evento' : 'Identificación TMDB'}">ⓘ</button>
+          ${t.tipo === 'deporte' ? '' : '<button class="btn-icon-circle" data-focusable id="d-edit-names" title="Nombre que se muestra y mis colecciones" aria-label="Nombre y colecciones">✎</button>'}
           <button class="btn-icon-circle" data-focusable id="d-images" title="Cambiar cartel, fondo o logo" aria-label="Imágenes de la ficha">⚙</button>
         </div>
       </div>
@@ -966,6 +975,9 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
       } : undefined,
     });
   };
+  // ✎ Nombre que se muestra y colecciones propias (libraryEditModal.js)
+  const editNamesBtn = document.getElementById('d-edit-names');
+  if (editNamesBtn) editNamesBtn.onclick = () => showLibraryEditModal({ title: t, getTitles, onChanged: () => { regroupCollections(); showDetail(tg, sync, profile, t, { fromRowId, fromCardIndex, fromGrid, savedSearch, onBack, allVideos }); setTimeout(() => document.getElementById('d-edit-names')?.focus({ preventScroll: true }), 60); } });
   // Deportes: portada compartida de la competición (para todos); el perfil puede poner la suya encima
   document.getElementById('d-images').onclick = t.tipo === 'deporte'
     ? () => showSportsArtModal({ title: t, onProfileImage: openProfileImages })
@@ -1461,35 +1473,8 @@ function showDetail(tg, sync, profile, t, { fromRowId = null, fromCardIndex = nu
     }).catch(() => {});
   }
 
-  // Asegurar puntuación de IMDb en la ficha de detalle
-  if (t?.metadata && !t.metadata.hasImdbRating) {
-    const imdbId = t.metadata.imdbId;
-    if (imdbId) {
-      fetchImdbRating(imdbId, t.tipo).then(r => {
-        if (r && Number.isFinite(r) && r > 0) {
-          t.metadata.rating = r;
-          t.metadata.imdbRating = r;
-          t.metadata.hasImdbRating = true;
-          updateDetailMetadataView();
-          persistMetadata?.();
-        }
-      }).catch(() => {});
-    } else if (t.metadata.id) {
-      fetchExternalIds(t.tipo, t.metadata.id).then(async ext => {
-        if (ext?.imdb_id) {
-          t.metadata.imdbId = ext.imdb_id;
-          const r = await fetchImdbRating(ext.imdb_id, t.tipo).catch(() => null);
-          if (r && Number.isFinite(r) && r > 0) {
-            t.metadata.rating = r;
-            t.metadata.imdbRating = r;
-            t.metadata.hasImdbRating = true;
-            updateDetailMetadataView();
-            persistMetadata?.();
-          }
-        }
-      }).catch(() => {});
-    }
-  }
+  // Asegurar puntuación de IMDb en la ficha de detalle (detailImdb.js)
+  ensureDetailImdbRating(t, { onUpdate: updateDetailMetadataView, persist: persistMetadata });
 
   focusFirst('#d-play, .season-btn.active, #ep-list .ep[data-focusable]');
 }

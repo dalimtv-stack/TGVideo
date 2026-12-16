@@ -1,4 +1,5 @@
 // src/metadata/tmdb.js
+import { stripCustomName } from '../library/libraryCustom.js';
 import { createKV } from "../core/kv.js";
 import { getTmdbKey, isTvdbConfigured } from "../settings/global.js";
 import { fetchTvdbSeasonEpisodes } from "./tvdb.js";
@@ -502,6 +503,8 @@ const normalize = s => String(s || "")
 
 export async function setManualMetadata(title, metadata) {
   if (!title || !metadata) return null;
+  // El nombre personalizado (libraryCustom.js) va aparte: no se guarda dentro de la identificación
+  metadata = stripCustomName(metadata) || metadata;
   const key = `manual_tmdb:${title.id}`;
   await kv.set(key, metadata).catch(e => console.warn("[tmdb] Error guardando identificación manual", e));
   // Sincronizar con otros dispositivos (sirve también para mensajes reenviados)

@@ -18,6 +18,7 @@ import { showUrlUploadPanel } from './urlUpload.js';
 import { trackUploadJob, lostPartsInfo, fileIdFromString } from '../upload/uploadJobs.js';
 import { renderPendingUploads } from './uploadResume.js';
 import { createTaskQueue } from './taskQueue.js';
+import { attachRemoteSourceEditor } from './remoteSourceEdit.js';
 import {
   startUploadTask,
   updateUploadTask,
@@ -1256,7 +1257,10 @@ export async function startBackgroundUpload(params) {
     finalFilename,
   } = params;
   const taskId = existingTaskId || startUploadTask(`Subiendo: ${finalFilename}`, `En cola (esperando turno)…`, 0);
-  globalUploadQueue.enqueue(taskId, { ...params, taskId });
+  const item = { ...params, taskId };
+  // URL / Jellyfin: «🔗 URL» en la barra para ver el origen y cambiarlo mientras espera (remoteSourceEdit.js)
+  attachRemoteSourceEditor(taskId, item);
+  globalUploadQueue.enqueue(taskId, item);
   return taskId;
 }
 

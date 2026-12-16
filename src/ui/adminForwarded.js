@@ -2,7 +2,8 @@
 // Listado y gestión real de vídeos reenviados en canales ::tgstorage.
 import { loadLibrary } from '../library/channels.js';
 import { Api } from 'telegram';
-import { startUploadTask, updateUploadTask, finishUploadTask, failUploadTask, isTaskCancelled, waitIfPaused } from './uploadTasks.js';
+import { startUploadTask, updateUploadTask, finishUploadTask, failUploadTask, isTaskCancelled, waitIfPaused, setTaskSource } from './uploadTasks.js';
+import { buildTelegramMessageLink, fetchTelegramMessageForLink } from './downloadSource.js';
 import { showForwardModal, isGenericCategory } from './forwardModal.js';
 import { createTaskQueue } from './taskQueue.js';
 import { parseEpisode, parseCaption } from '../library/parse.js';
@@ -270,6 +271,40 @@ export async function renderForwardedTab({ mainPanel, client, tg, titles = [], g
   });
 }
 
+// «🔗 URL» de la barra inferior: enlace del mensaje original. Mientras la tarea espera se puede
+// cambiar por otro mensaje; solo se cambia el ORIGEN (item.msg). El canal donde se resube sigue
+// siendo el mismo (item.peer).
+function attachForwardedSource(taskId, item, client, { reupload = false } = {}) {
+  setTaskSource(taskId, {
+    url: buildTelegramMessageLink(item),
+    onSave: async (text, stillQueued) => {
+      const res = await fetchTelegramMessageForLink(client, item, text, async (target) => {
+        if (target && typeof target === 'object') return target;
+        return client.getInputEntity(target);
+      });
+      if (!stillQueued()) throw new Error('La tarea ya ha salido de la cola: no se ha cambiado el enlace.');
+      const oldName = item.filename;
+      item.msg = res.msg;
+      item.messageId = res.messageId;
+      item.size = res.size;
+      item.filename = res.fileName;
+      item.fileName = res.fileName;
+      item.captionFileName = res.fileName;
+      if (!res.same) {
+        item.sourceChannelId = res.channelId || '';
+        item.sourceUsername = res.parsed.username || '';
+        item.sourcePeer = res.peer;
+      }
+      // El nombre nuevo de la resubida se respeta si el usuario lo había cambiado
+      if (reupload && (!item.newName || item.newName === oldName)) item.newName = res.fileName;
+      const url = res.parsed.username
+        ? `https://t.me/${res.parsed.username}/${res.messageId}`
+        : res.same ? buildTelegramMessageLink(item) : `https://t.me/c/${res.parsed.channelId}/${res.messageId}`;
+      return { url, title: reupload ? `Resubiendo ${item.newName}` : `Descargando ${item.filename}` };
+    },
+  });
+}
+
 // Descargas: una cada vez; «Forzar» en la barra inferior inicia otra en paralelo (taskQueue.js)
 async function downloadSelected(selected, byChannel, client) {
   const entries = selectedEntries(selected, byChannel);
@@ -282,6 +317,7 @@ async function downloadSelected(selected, byChannel, client) {
   });
   entries.forEach((item, index) => {
     const taskId = startUploadTask(`Descargando ${item.filename}`, 'En cola…', 0);
+    attachForwardedSource(taskId, item, client);
     queue.enqueue(taskId, { item, index });
   });
 }
@@ -350,6 +386,7 @@ async function reuploadQueue(entries, client) {
   });
   entries.forEach((item, index) => {
     const taskId = startUploadTask(`Resubiendo ${item.newName}`, 'En cola…', 0);
+    attachForwardedSource(taskId, item, client, { reupload: true });
     queue.enqueue(taskId, { item, index });
   });
 }

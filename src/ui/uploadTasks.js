@@ -5,8 +5,12 @@
 // - en marcha → «Pausar»/«Reanudar», «Reiniciar» y «Parar»; si se forzó, además «Desforzar»
 //   (se detiene sin perder lo transferido y vuelve a la cola como la primera en salir);
 // - terminada → «×».
+// Descargas: botón «🔗 URL» para ver el enlace del mensaje de Telegram del que sale el archivo; mientras
+// la tarea espera en la cola, también para cambiarlo (lo da setTaskSource; ventana en downloadSource.js).
+// Subidas desde URL o Jellyfin: el mismo botón muestra y cambia el enlace de origen (remoteSourceEdit.js).
 
 import { isShown } from './visibility.js';
+import { showTaskSourceModal } from './downloadSource.js';
 const tasks = new Map();
 let bar = null;
 let showBtn = null;
@@ -133,6 +137,14 @@ function ensureBar() {
         const dir = moveTaskBtn.dataset.dir;
         moveTask(id, dir);
         setTimeout(() => focusTaskButton(id, [`[data-move-task="${cssId(id)}"][data-dir="${dir}"]:not([disabled])`, `[data-move-task="${cssId(id)}"]:not([disabled])`, `[data-force-task="${cssId(id)}"]`]), 50);
+        return;
+      }
+
+      const sourceTaskBtn = e.target.closest('[data-source-task]');
+      if (sourceTaskBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        openTaskSource(sourceTaskBtn.dataset.sourceTask, sourceTaskBtn);
         return;
       }
 
@@ -373,6 +385,11 @@ function render() {
               <span class="admin-upload-bar-pct" style="width: 38px; text-align: right; color: #fff; font-size: 0.82rem; font-weight: 600;">
                 ${Math.round(Number(t.percent) || 0)}%
               </span>
+              ${t.source ? `
+                <button type="button" data-source-task="${esc(t.id)}" title="${isSourceEditable(t) ? 'Ver o cambiar la URL' : 'Ver la URL'} ${t.source.texts ? 'de origen' : 'de descarga'}" aria-label="URL ${t.source.texts ? 'de origen' : 'de descarga'}" data-focusable tabindex="0" style="${smallBtnStyle('rgba(255,255,255,0.08)', 'rgba(255,255,255,0.25)', '#e2e8f0')}">
+                  <span>🔗</span><span>URL</span>
+                </button>
+              ` : ''}
               ${t.done || t.error ? `
                 <button type="button" data-close-task="${esc(t.id)}" title="Quitar de la lista" aria-label="Cerrar tarea" data-focusable tabindex="0" style="background: transparent; border: 0; color: #94a3b8; font-size: 1.15rem; cursor: pointer; padding: 0 5px; line-height: 1;">×</button>
               ` : `
@@ -471,9 +488,63 @@ export function startUploadTask(title, status = 'Iniciando…', percent = 0, onC
     onPause: null,
     onResume: null,
     onRestart: null,
+    source: null,
   });
   render();
   return id;
+}
+
+/**
+ * URL de descarga de una tarea (enlace t.me del mensaje). onSave(texto, stillQueued) la cambia mientras
+ * la tarea espera en la cola: debe comprobarla, llamar a stillQueued() antes de aplicarla y devolver
+ * { url, title? } o lanzar un error legible.
+ */
+export function setTaskSource(id, { url = '', onSave = null, texts = null } = {}) {
+  const current = tasks.get(String(id));
+  if (!current) return;
+  // texts: textos de la ventana para otros orígenes (subidas de URL / Jellyfin, remoteSourceEdit.js)
+  current.source = url || typeof onSave === 'function' ? { url: String(url || ''), onSave: typeof onSave === 'function' ? onSave : null, texts: texts || null } : null;
+  render();
+}
+
+function isSourceEditable(t) {
+  return Boolean(t?.source?.onSave && t.queued && !t.held && !t.done && !t.error && !t.cancelled);
+}
+
+function openTaskSource(id, btn) {
+  const t = tasks.get(String(id));
+  if (!t?.source) return;
+  const editable = isSourceEditable(t);
+  const what = t.source.texts ? 'La subida' : 'La descarga';
+  const lockedReason = !t.source.onSave
+    ? `${what} no admite cambiar el enlace.`
+    : t.done || t.error || t.cancelled
+      ? 'La tarea ya ha terminado.'
+      : t.held
+        ? 'La tarea ya había empezado (desforzada): no se puede cambiar el enlace.'
+        : `${what} ya ha empezado: solo se puede cambiar mientras espera en la cola.`;
+  showTaskSourceModal({
+    title: t.title,
+    url: t.source.url,
+    texts: t.source.texts,
+    editable,
+    lockedReason,
+    returnFocus: btn,
+    onSave: editable ? async (text) => {
+      const cur = tasks.get(String(id));
+      if (!isSourceEditable(cur)) throw new Error('La tarea ya ha salido de la cola: no se puede cambiar el enlace.');
+      // stillQueued(): el que guarda lo comprueba justo antes de aplicar el cambio (la comprobación en
+      // Telegram tarda y la tarea puede haber arrancado mientras tanto)
+      const stillQueued = () => isSourceEditable(tasks.get(String(id)));
+      const res = await cur.source.onSave(text, stillQueued);
+      const after = tasks.get(String(id));
+      if (!after) return;
+      if (res?.url) after.source.url = res.url;
+      if (res?.title) after.title = res.title;
+      render();
+      setTimeout(() => focusTaskButton(id, [`[data-source-task="${cssId(id)}"]`]), 50);
+    } : null,
+  });
 }
 
 export function updateUploadTask(id, patch = {}) {

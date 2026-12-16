@@ -2,12 +2,17 @@
 // «Subidas interrumpidas» en Administración › Subir archivos: subidas de Jellyfin / URL que se
 // cortaron en este o en otro equipo de la misma cuenta. Se retoman con un botón, sin volver a pegar
 // el enlace ni la clave: la ficha guardada en Telegram lo lleva todo (uploadJobs.js).
+// «🔗 URL»: ver el enlace de origen y cambiarlo antes de retomar (mismo archivo, p. ej. si el servidor
+// cambió de dirección o el enlace caducó). El cambio se guarda en la ficha al reanudar.
 import { listUploadJobs, deleteUploadJob, isJobActiveHere, deviceId, STALE_MS } from '../upload/uploadJobs.js';
 import { resolveJellyfinItem, saveJellyfinKey } from '../upload/jellyfinSource.js';
 import { resolveDirectUrl } from '../upload/urlSource.js';
 import { startUploadTask } from './uploadTasks.js';
+import { describeRemoteSource, showInterruptedSourceModal } from './remoteSourceEdit.js';
 
 const REFRESH_MS = 60000;
+/** Orígenes cambiados con «🔗 URL» y aún sin retomar (id de la ficha → { source, file }). */
+const changedSources = new Map();
 
 function esc(str) {
   return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -25,7 +30,9 @@ function ago(ts) {
 
 /** Vuelve a abrir el origen (Jellyfin o URL) y comprueba que sigue siendo el mismo archivo. */
 async function reopenSource(job) {
-  const src = job.source || {};
+  const changed = changedSources.get(job.id);
+  if (changed?.file && Number(changed.file.size) === Number(job.size)) return changed.file;
+  const src = changed?.source || job.source || {};
   let file;
   if (src.kind === 'jellyfin') {
     ({ file } = await resolveJellyfinItem(`${src.baseUrl}/Items/${src.itemId}/Download`, src.apiKey || ''));
@@ -82,12 +89,14 @@ export function renderPendingUploads({ container, client, tg, startBackgroundUpl
             <div style="display:flex;justify-content:space-between;align-items:center;gap:0.6rem;padding:0.45rem 0;border-top:1px solid rgba(255,255,255,0.08);flex-wrap:wrap;">
               <div style="min-width:0;flex:1;">
                 <div style="font-weight:600;word-break:break-all;">${esc(j.finalFilename || j.name)}</div>
-                <div style="color:#aaa;font-size:0.82rem;">→ ${esc(j.target?.title || 'canal')} · ${j.pct || 0}% · ${origin}</div>
+                <div style="color:#aaa;font-size:0.82rem;">→ ${esc(j.target?.title || 'canal')} · ${j.pct || 0}% · ${origin}${changedSources.has(j.id) ? ' · <span style="color:#86efac;">enlace cambiado</span>' : ''}</div>
+                <div style="color:#94a3b8;font-size:0.75rem;font-family:monospace;overflow-wrap:anywhere;">${esc(describeRemoteSource(changedSources.get(j.id)?.source || j.source))}</div>
                 <div style="color:#cbd5e1;font-size:0.82rem;" data-status="${i}">${state}</div>
               </div>
               ${here ? '' : `
                 <div style="display:flex;gap:0.4rem;">
                   <button class="btn-primary admin-btn-sm" data-focusable data-act="resume" data-i="${i}">▶ Reanudar</button>
+                  <button class="btn-secondary admin-btn-sm" data-focusable data-act="source" data-i="${i}" title="Ver o cambiar el enlace de origen">🔗 URL</button>
                   <button class="btn-secondary admin-btn-sm" data-focusable data-act="discard" data-i="${i}">Descartar</button>
                 </div>`}
             </div>`;
@@ -95,6 +104,7 @@ export function renderPendingUploads({ container, client, tg, startBackgroundUpl
       </div>`;
     container.querySelector('[data-act="refresh"]')?.addEventListener('click', () => refresh());
     container.querySelectorAll('[data-act="resume"]').forEach(btn => btn.addEventListener('click', () => resume(jobs[Number(btn.dataset.i)], btn)));
+    container.querySelectorAll('[data-act="source"]').forEach(btn => btn.addEventListener('click', () => editSource(jobs[Number(btn.dataset.i)], btn)));
     container.querySelectorAll('[data-act="discard"]').forEach(btn => btn.addEventListener('click', () => discard(jobs[Number(btn.dataset.i)], btn)));
   }
 
@@ -114,6 +124,8 @@ export function renderPendingUploads({ container, client, tg, startBackgroundUpl
     setRowStatus(btn, job.source?.kind === 'jellyfin' ? 'Conectando con Jellyfin…' : 'Comprobando el enlace…');
     try {
       const file = await reopenSource(job);
+      const changed = changedSources.get(job.id);
+      if (changed) { job = { ...job, source: changed.source }; changedSources.delete(job.id); }
       const taskId = startUploadTask(`Subiendo: ${job.finalFilename}`, 'Retomando subida interrumpida…', job.pct || 0);
       startBackgroundUpload({
         existingTaskId: taskId,
@@ -136,11 +148,25 @@ export function renderPendingUploads({ container, client, tg, startBackgroundUpl
     }
   }
 
+  function editSource(job, btn) {
+    if (!job) return;
+    showInterruptedSourceModal({
+      job,
+      source: changedSources.get(job.id)?.source || job.source,
+      returnFocus: btn,
+      onChanged: (source, file) => {
+        changedSources.set(job.id, { source, file });
+        refresh().then(() => container.querySelector(`[data-act="resume"][data-i="${btn.dataset.i}"]`)?.focus({ preventScroll: true }));
+      },
+    });
+  }
+
   async function discard(job, btn) {
     if (!job) return;
     if (!confirm('Se olvida esta subida en todos los equipos. Lo que ya se había enviado no se publicará. ¿Descartarla?')) return;
     btn.disabled = true;
     await deleteUploadJob(job);
+    changedSources.delete(job.id);
     refresh();
   }
 

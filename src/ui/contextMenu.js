@@ -9,7 +9,8 @@ import { isExternalTitle } from '../library/titles.js';
 import bigInt from 'big-integer';
 import { ensureConnected } from '../core/telegram.js';
 import { parseEpisode, parseCaption, identifiedMediaKind } from '../library/parse.js';
-import { startUploadTask, updateUploadTask, isTaskCancelled, waitIfPaused } from './uploadTasks.js';
+import { startUploadTask, updateUploadTask, isTaskCancelled, waitIfPaused, setTaskSource } from './uploadTasks.js';
+import { buildTelegramMessageLink, fetchTelegramMessageForLink } from './downloadSource.js';
 import { createTaskQueue } from './taskQueue.js';
 import { extractTitleAndYear, extractTitlesFromCaption } from '../metadata/tmdb.js';
 import { showMetadataModal } from './metadataModal.js';
@@ -220,6 +221,8 @@ async function triggerFileDownload(client, tg, file) {
   }
   const filename = file.fileName || file.captionFileName || file.label || `video_${file.messageId}.mp4`;
   const taskId = startUploadTask(`Descargando: ${filename}`, 'Conectando con Telegram…', 0);
+  // Empieza al momento (no pasa por la cola): la URL solo se puede ver
+  setTaskSource(taskId, { url: buildTelegramMessageLink(file) });
   await runFileDownload(client, tg, file, taskId);
 }
 
@@ -308,10 +311,48 @@ async function triggerBatchDownload(client, tg, files, batchTitle) {
   files.forEach((file, index) => {
     const filename = file.fileName || file.captionFileName || file.label || `video_${file.messageId}.mp4`;
     const taskId = startUploadTask(`Descargando: ${filename}`, `En cola · ${index + 1} de ${count} (${batchTitle})`, 0);
-    queue.enqueue(taskId, { file, index });
+    const item = { file, index };
+    attachFileSource(client, tg, taskId, item);
+    queue.enqueue(taskId, item);
   });
 
   alert(`Se han añadido ${count} episodios de «${batchTitle}» a la cola de descargas.\nSe descargan uno a uno; pulsa «Forzar» en la barra inferior para iniciar otro a la vez.`);
+}
+
+/**
+ * «🔗 URL» de una descarga en cola: muestra el enlace del mensaje y, mientras espera, deja cambiarlo
+ * por otro mensaje (se comprueba en Telegram y se actualizan nombre, tamaño y tipo).
+ * Los vídeos guardados en varias partes solo se pueden ver: su enlace es el de la primera parte.
+ */
+function attachFileSource(client, tg, taskId, item) {
+  const multi = isMultiPartDownloadFile(item.file);
+  setTaskSource(taskId, {
+    url: buildTelegramMessageLink(item.file),
+    onSave: multi ? null : async (text, stillQueued) => {
+      const cur = item.file;
+      const res = await fetchTelegramMessageForLink(client, cur, text, (target) => resolvePeer(client, tg, target));
+      if (!stillQueued()) throw new Error('La tarea ya ha salido de la cola: no se ha cambiado el enlace.');
+      const next = {
+        ...cur,
+        messageId: res.messageId,
+        fileName: res.fileName,
+        captionFileName: res.fileName,
+        label: res.fileName,
+        size: res.size,
+        mimeType: res.mimeType,
+      };
+      if (!res.same) {
+        next.channel = res.peer;
+        next.channelId = res.channelId || '';
+        next.channelUsername = res.parsed.username || '';
+      }
+      item.file = next;
+      const url = res.parsed.username
+        ? `https://t.me/${res.parsed.username}/${res.messageId}`
+        : res.same ? buildTelegramMessageLink(next) : `https://t.me/c/${res.parsed.channelId}/${res.messageId}`;
+      return { url, title: `Descargando: ${res.fileName}` };
+    },
+  });
 }
 
 /**

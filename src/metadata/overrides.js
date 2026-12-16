@@ -19,6 +19,10 @@ let pushTimer = null;
 const TOMBSTONE_TTL_MS = 120 * 24 * 3600 * 1000; // las marcas de borrado se olvidan a los 120 días
 
 const isDeleted = (v) => Boolean(v && v.deleted);
+// Claves «lib:…»: nombres personalizados y colecciones propias (library/libraryCustom.js). No son
+// identificaciones de ningún título: la limpieza de identificaciones huérfanas no las toca.
+const LIB_PREFIX = 'lib:';
+const isLibKey = (k) => String(k).startsWith(LIB_PREFIX);
 
 export function getOverride(key) {
   if (key == null) return null;
@@ -143,6 +147,9 @@ export async function pruneOverrides(validKeys = [], sync) {
     if (next[k]) continue;
     if (v?.id != null && validTmdb.has(String(v.id))) next[k] = v;
   }
+  for (const [k, v] of Object.entries(state.overrides)) {
+    if (!next[k] && isLibKey(k)) next[k] = v;
+  }
   // Lo que se poda también se marca como borrado, para que la copia remota no lo devuelva
   for (const k of Object.keys(state.overrides)) {
     if (!next[k]) next[k] = { deleted: true, updated_at: now };
@@ -161,5 +168,11 @@ export function getOverridesSizeBytes() {
 }
 
 export function getAllOverrideKeys() {
-  return Object.keys(state.overrides || {}).filter(k => !isDeleted(state.overrides[k]));
+  return Object.keys(state.overrides || {}).filter(k => !isDeleted(state.overrides[k]) && !isLibKey(k));
+}
+
+/** Entradas vivas [clave, valor] cuyas claves empiezan por `prefix` (p. ej. «lib:ccol:»). */
+export function listOverrideEntries(prefix = '') {
+  const p = String(prefix);
+  return Object.entries(state.overrides || {}).filter(([k, v]) => k.startsWith(p) && !isDeleted(v));
 }
