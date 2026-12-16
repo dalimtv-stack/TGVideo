@@ -166,6 +166,33 @@ export function seriesNameFromFile(fileName = '', trailingMap = null, numberedMa
   return name;
 }
 
+/**
+ * Serie que indica el caption cuando trae temporada/episodio ("LA CASA DEL DRAGÓN TEMPORADA 3 EPISODIO 1").
+ * Devuelve { name, year } o null.
+ */
+export function captionSeriesName(rawCaption = '') {
+  const cap = String(rawCaption || '');
+  if (!cap.trim()) return null;
+  const ep = parseEpisode(cap);
+  if (!(ep?.episode > 0)) return null;
+  // Solo la primera línea con texto: ahí suele ir "Serie Temporada X Episodio Y"
+  const firstLine = cap.split(/\r?\n/).map(l => l.trim()).find(l => /\p{L}/u.test(l)) || cap;
+  const name = seriesNameFromFile(firstLine);
+  if (!name || name.length < 2 || name.length > 80 || isGenericFileName(name)) return null;
+  if (normalizeMovieKey(name) === normalizeMovieKey(firstLine)) return null; // no había marcador de episodio delante
+  return { name, year: extractTitleAndYear(firstLine).year || null };
+}
+
+/**
+ * El nombre de archivo no trae temporada/episodio pero el caption sí trae serie y episodio:
+ * el caption manda (archivos llamados "online - Movistar Plus+.mp4" con caption real).
+ */
+export function preferCaptionSeriesName(fileName = '', rawCaption = '') {
+  const epFile = parseEpisode(fileName || '');
+  if (epFile?.season > 0 || epFile?.episode > 0) return null;
+  return captionSeriesName(rawCaption);
+}
+
 function movieName(file) {
   const target = cleanMultiPartBaseName(file.captionFileName || file.fileName || file.label || `video_${file.messageId}`);
   const parsed = extractTitleAndYear(target);
@@ -788,7 +815,14 @@ export async function buildTitles(client, channels, peerOf, onProgress, cache = 
           const fileTmdb = f.tmdbId ? String(f.tmdbId).trim() : null;
 
           let sName = null;
-          if (isValidSeriesCandidate(trailingInfo?.candidate)) sName = trailingInfo.candidate;
+          const capPreferred = (!trailingInfo?.candidate && !numberedInfo?.candidate)
+            ? preferCaptionSeriesName(f.captionFileName || f.fileName || '', f.rawCaption || f.caption || '')
+            : null;
+          if (capPreferred && isValidSeriesCandidate(capPreferred.name)) {
+            sName = capPreferred.name;
+            if (capPreferred.year && !f.yearHint) f.yearHint = capPreferred.year;
+          }
+          else if (isValidSeriesCandidate(trailingInfo?.candidate)) sName = trailingInfo.candidate;
           else if (isValidSeriesCandidate(numberedInfo?.candidate)) {
             sName = numberedInfo.candidate;
             if (!f.season || f.season === 0) f.season = numberedInfo.season;

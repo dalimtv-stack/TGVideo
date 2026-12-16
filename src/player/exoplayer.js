@@ -111,6 +111,7 @@ export async function playExoPlayer(opts) {
           <div class="player-timeline-row">
             <span class="player-osd-time" id="pl-time-cur">0:00</span>
             <div class="player-scrubber-track" id="pl-scrubber" tabindex="0" data-focusable role="slider" aria-label="Línea de tiempo">
+              <div class="player-scrubber-disk" id="pl-scrubber-disk"></div>
               <div class="player-scrubber-buffered" id="pl-scrubber-buf"></div>
               <div class="player-scrubber-fill" id="pl-scrubber-fill">
                 <div class="player-scrubber-thumb"></div>
@@ -136,6 +137,10 @@ export async function playExoPlayer(opts) {
         </div>
       </div>
       <div class="player-osd-toast" id="pl-osd-toast"></div>
+      <div class="player-rebuffer" id="pl-rebuffer" role="status" aria-live="polite" hidden>
+        <span class="player-rebuffer-spinner"></span>
+        <span class="player-rebuffer-text" id="pl-rebuffer-text">Cargando…</span>
+      </div>
       <div class="player-loading" id="pl-loading">
         <div class="spinner"></div>
         <p id="pl-status">Abriendo túnel de streaming para ExoPlayer…</p>
@@ -153,6 +158,10 @@ export async function playExoPlayer(opts) {
   const titleEl = mount.querySelector('#pl-title');
   const scrubber = mount.querySelector('#pl-scrubber');
   const scrubberBuf = mount.querySelector('#pl-scrubber-buf');
+  const scrubberDisk = mount.querySelector('#pl-scrubber-disk');
+  const rebufferEl = mount.querySelector('#pl-rebuffer');
+  const rebufferText = mount.querySelector('#pl-rebuffer-text');
+  let rebufferShown = false;
   const scrubberFill = mount.querySelector('#pl-scrubber-fill');
   const timeCur = mount.querySelector('#pl-time-cur');
   const timeDur = mount.querySelector('#pl-time-dur');
@@ -222,6 +231,31 @@ export async function playExoPlayer(opts) {
     hideLoading();
   };
   if (subStatusEl) subStatusEl.style.whiteSpace = 'pre-line';
+
+  // ---- Aviso de corte: cuando ya estaba reproduciendo y se queda sin datos, se dice qué pasa ----
+  const updateRebuffer = (ev) => {
+    if (!rebufferEl) return;
+    const waiting = startup.done && !prebuffering && !isScrubbing && ev?.state === 'buffering';
+    if (!waiting) {
+      if (rebufferShown) { rebufferShown = false; rebufferEl.hidden = true; }
+      return;
+    }
+    if (!rebufferShown) { rebufferShown = true; rebufferEl.hidden = false; showOsd(); }
+    const num = (n, d = 1) => Number(n).toLocaleString('es-ES', { maximumFractionDigits: d, minimumFractionDigits: d });
+    const ahead = Math.max(0, (Number(ev.bufferedTime) || 0) - (Number(ev.currentTime) || 0));
+    const parts = [`Cargando… ${num(ahead)} s listos`];
+    if (ev.diskAheadMB != null) {
+      parts.push(`disco ${num(ev.diskAheadMB, 0)} MB por delante`);
+      const speed = Number(ev.diskSpeedMBps) || 0;
+      const stalledS = Math.round((Number(ev.diskStalledMs) || 0) / 1000);
+      if (stalledS >= 10) parts.push(`sin recibir datos desde hace ${stalledS} s`);
+      else if (speed > 0) parts.push(`${num(speed)} MB/s`);
+    } else {
+      const st = (typeof window !== 'undefined' && window.__tgStreamStats) || {};
+      if (st.mBps != null) parts.push(`${st.mBps} MB/s`);
+    }
+    if (rebufferText) rebufferText.textContent = parts.join(' · ');
+  };
 
   // 1. Gestión de Scrubbing interactivo
   const startScrubbing = async (initialTarget) => {
@@ -613,8 +647,11 @@ export async function playExoPlayer(opts) {
         rebuffers.count++;
         rebuffers.totalMs += Number(ev.durationMs) || 0;
         const st = (typeof window !== 'undefined' && window.__tgStreamStats) || {};
+        const diskInfo = ev.diskAheadMB != null
+          ? ` · disco ${Number(ev.diskAheadMB).toFixed(0)} MB por delante a ${Number(ev.diskSpeedMBps || 0).toFixed(2)} MB/s`
+          : '';
         console.warn(`[exoplayer] Corte ${rebuffers.count}: ${((Number(ev.durationMs) || 0) / 1000).toFixed(1)} s parado en ${formatTime((Number(ev.positionMs) || 0) / 1000)}`
-          + `${ev.afterSeek ? ' (tras un salto)' : ''} · descarga ${st.mBps ?? '?'} MB/s · total ${(rebuffers.totalMs / 1000).toFixed(1)} s`);
+          + `${ev.afterSeek ? ' (tras un salto)' : ''} · descarga ${st.mBps ?? '?'} MB/s${diskInfo} · total ${(rebuffers.totalMs / 1000).toFixed(1)} s`);
       } else if (ev?.type === 'decoderInit') {
         console.info(`[exoplayer] Decodificador hardware: ${ev.decoder} (${ev.durationMs} ms)`);
       } else if (ev?.type === 'audioFormat') {
@@ -717,11 +754,19 @@ export async function playExoPlayer(opts) {
         timeDur.textContent = formatTime(currentDuration);
       }
 
-      // Actualizar búfer cargado
+      // Actualizar búfer cargado: gris claro = lo que ExoPlayer ya tiene en memoria;
+      // gris más oscuro = lo guardado por delante en el archivo temporal (búfer de disco)
       if (scrubberBuf && ev.bufferedTime && currentDuration > 0) {
         const bufPct = Math.min(100, Math.max(0, (ev.bufferedTime / currentDuration) * 100));
         scrubberBuf.style.width = `${bufPct}%`;
       }
+      if (scrubberDisk && currentDuration > 0) {
+        const diskEnd = Math.max(Number(ev.diskBufferedTime) || 0, Number(ev.bufferedTime) || 0);
+        scrubberDisk.style.width = ev.diskBufferedTime != null
+          ? `${Math.min(100, Math.max(0, (diskEnd / currentDuration) * 100))}%`
+          : '0%';
+      }
+      updateRebuffer(ev);
 
       // Durante scrubbing no sobreescribir la posición visual interactiva
       if (!isScrubbing) {

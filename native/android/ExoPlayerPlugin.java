@@ -549,6 +549,10 @@ public class ExoPlayerPlugin extends Plugin {
                     ev.put("durationMs", stalled);
                     ev.put("positionMs", bufferingPositionMs);
                     ev.put("afterSeek", bufferingAfterSeek);
+                    if (diskBuffer != null) {
+                        ev.put("diskAheadMB", diskBuffer.aheadOfReader() / 1048576.0);
+                        ev.put("diskSpeedMBps", diskBuffer.speedBytesPerSec() / 1048576.0);
+                    }
                     notifyListeners("onPerformanceMetric", ev);
                 }
                 if (state == Player.STATE_READY) {
@@ -855,7 +859,19 @@ public class ExoPlayerPlugin extends Plugin {
                     ret.put("state", st == Player.STATE_BUFFERING ? "buffering" : st == Player.STATE_READY ? "ready" : st == Player.STATE_ENDED ? "ended" : "idle");
                     ret.put("bigBuffer", bigBufferActive);
                     ret.put("bufferMode", bufferMode);
-                    if (diskBuffer != null) ret.put("diskAheadMB", diskBuffer.aheadOfReader() / 1048576.0);
+                    if (diskBuffer != null) {
+                        // Hasta dónde llega lo guardado en el archivo temporal, pasado a tiempo del vídeo
+                        // (aproximado: bytes → segundos en proporción al tamaño del archivo)
+                        long ahead = diskBuffer.aheadOfReader();
+                        long total = diskBuffer.totalSize();
+                        ret.put("diskAheadMB", ahead / 1048576.0);
+                        ret.put("diskSpeedMBps", diskBuffer.speedBytesPerSec() / 1048576.0);
+                        ret.put("diskStalledMs", diskBuffer.stalledMs());
+                        if (total > 0 && dur > 0) {
+                            double frac = Math.min(1.0, (diskBuffer.readerPosition() + ahead) / (double) total);
+                            ret.put("diskBufferedTime", frac * dur / 1000.0);
+                        }
+                    }
                     ret.put("isScrubbing", isScrubbing);
                     notifyListeners("onPlaybackProgress", ret);
                 }

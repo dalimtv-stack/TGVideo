@@ -3,7 +3,7 @@
 import { applyEpisodeOverrides, applySeriesMoves, getEpisodeSeriesMove } from './externalTitlesCache.js';
 import { isVideoMessage, getFileName, parseCaption, parseEpisode, identifiedMediaKind, detectTrailingSeriesMap, getTrailingSeriesForFile, detectNumberedSeriesMap, getNumberedSeriesForFile } from '../library/parse.js';
 import { extractTitleAndYear, extractTitlesFromCaption, metadataMatchesNames, isGenreOnlyLine, parseTmdbId } from '../metadata/tmdb.js';
-import { seriesNameFromFile, normalizeMovieKey, isGenericFileName } from '../library/titles.js';
+import { seriesNameFromFile, normalizeMovieKey, isGenericFileName, preferCaptionSeriesName } from '../library/titles.js';
 import { getOverride, getOverrideByTmdbId } from '../metadata/overrides.js';
 
 /** Nombres reales del archivo (nombre de fichero y títulos del caption) para validar identificaciones. */
@@ -422,7 +422,14 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
       // Nombre de serie que trae el propio archivo (nombre de fichero o, si es genérico, el caption)
       let fileSeriesName = null;
       let fromNumbered = false;
-      if (isValidSeriesCandidate(trailingInfo?.candidate)) {
+      const capPreferred = (!trailingInfo?.candidate && !numberedInfo?.candidate)
+        ? preferCaptionSeriesName(f.captionFileName || f.fileName || '', f.rawCaption || f.caption || '')
+        : null;
+      if (capPreferred && isValidSeriesCandidate(capPreferred.name)) {
+        // El archivo no trae temporada/episodio ("online - Movistar Plus+.mp4") y el caption sí
+        fileSeriesName = capPreferred.name;
+        if (capPreferred.year && !f.yearHint) f.yearHint = capPreferred.year;
+      } else if (isValidSeriesCandidate(trailingInfo?.candidate)) {
         fileSeriesName = trailingInfo.candidate;
       } else if (isValidSeriesCandidate(numberedInfo?.candidate)) {
         fileSeriesName = numberedInfo.candidate;

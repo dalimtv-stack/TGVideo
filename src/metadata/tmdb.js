@@ -226,6 +226,9 @@ export function extractTitlesFromCaption(caption = "") {
     if (/^(sinopsis|synopsis|argumento|resumen)\b/i.test(line)) break;
     if (skipLine.test(line) || promoPattern.test(line) || isGenreOnlyLine(line) || labelLine.test(line) || noticeLine.test(line)) continue;
     if (/^(?:t[ií]tulo|pel[ií]cula|movie|nombre\s+de\s+archivo)\s*[:\-]/i.test(line)) continue; // ya tratado arriba
+    // "LA CASA DEL DRAGÓN TEMPORADA 3 EPISODIO 1 …": el título es lo anterior al marcador de episodio
+    const mEp = line.match(/^(.+?)[\s\-–—,:]+(?:temporada|season|temp\.?)\s*\d{1,2}\b|^(.+?)[\s\-–—,:]+(?:cap[ií]tulo|episodio)\s*\d{1,4}\b/i);
+    if (mEp && countLetters(mEp[1] || mEp[2]) >= 2) { const pe = extractTitleAndYear(mEp[1] || mEp[2]); push(pe.title, pe.year); continue; }
     // 1) "Título (1976) ..." o "Título [1976] ..."
     const m = line.match(/^(.+?)\s*[\(\[]\s*((?:19\d{2}|20[0-3]\d))\s*[\)\]]/);
     if (m) { push(m[1], m[2]); continue; }

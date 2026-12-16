@@ -156,6 +156,15 @@ export async function startAppUpdate(updateInfo) {
             if (statusEl) statusEl.textContent = 'Falta el permiso «Instalar apps desconocidas». La descarga está guardada.';
             if (bytesEl) bytesEl.textContent = '';
             showRetryInstall();
+          } else if (state === 'up-to-date') {
+            updateInProgress = false;
+            const installed = data?.installedVersion ? ` (${data.installedVersion})` : '';
+            if (statusEl) statusEl.textContent = `Ya tienes instalada esta versión${installed}. No hace falta actualizar.`;
+            if (bytesEl) bytesEl.textContent = '';
+            if (barEl) barEl.style.width = '100%';
+            overlay.querySelector('#update-retry-btn')?.remove();
+            cancelBtn.textContent = 'Cerrar';
+            cancelBtn.focus();
           } else if (state === 'installer') {
             if (statusEl) statusEl.textContent = 'Instalador de Android abierto. Pulsa «Actualizar» para terminar.';
             if (bytesEl) bytesEl.textContent = '';

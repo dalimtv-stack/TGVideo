@@ -88,6 +88,7 @@ final class DiskBuffer {
     private volatile long writerStart = -1, writerEnd = -1;
     private volatile long downloadedBytes = 0;
     private volatile double speedBps = 0;
+    private volatile long lastBlockAt = 0;    // cuándo terminó el último bloque descargado
     private Thread thread;
 
     DiskBuffer(Context ctx, Uri uri, long totalSize, long maxBytes) {
@@ -150,7 +151,16 @@ final class DiskBuffer {
     long readerPosition() { return readerPos; }
     long aheadOfReader() { return cachedFrom(readerPos, totalSize - readerPos); }
     long capacityAhead() { return aheadBytes; }
-    double speedBytesPerSec() { return speedBps; }
+    /** Velocidad de descarga reciente; 0 si hay un bloque en curso y no termina desde hace más de 10 s. */
+    double speedBytesPerSec() {
+        if (currentWriter != null && lastBlockAt > 0 && System.currentTimeMillis() - lastBlockAt > 10000) return 0;
+        return speedBps;
+    }
+    /** Milisegundos que lleva la descarga sin completar ningún bloque (0 si está al día o esperando a ExoPlayer). */
+    long stalledMs() {
+        if (currentWriter == null || lastBlockAt == 0) return 0;
+        return Math.max(0, System.currentTimeMillis() - lastBlockAt);
+    }
     long totalSize() { return totalSize; }
 
     // ---------------- Hilo de descarga ----------------
@@ -159,6 +169,7 @@ final class DiskBuffer {
         long errors = 0;
         long winStart = System.currentTimeMillis();
         long winBytes = 0;
+        lastBlockAt = winStart;
         while (!stopped) {
             try {
                 long demand = demandPos;
@@ -172,6 +183,7 @@ final class DiskBuffer {
                     long from = readerPos;
                     long have = cachedFrom(from, aheadBytes);
                     if (have >= aheadBytes || from + have >= totalSize) {
+                        lastBlockAt = System.currentTimeMillis(); // al día: no cuenta como descarga parada
                         waitMs(250); // colchón completo: se espera a que ExoPlayer avance
                         continue;
                     }
@@ -192,6 +204,7 @@ final class DiskBuffer {
                 downloadedBytes += length;
                 winBytes += length;
                 long now = System.currentTimeMillis();
+                lastBlockAt = now;
                 if (now - winStart >= 3000) {
                     speedBps = winBytes * 1000.0 / (now - winStart);
                     winStart = now;

@@ -1073,3 +1073,58 @@ body.platform-android #pl-btn-fullscreen {
   background: #ffffff !important;
   box-shadow: 0 0 16px #e50914 !important;
 }
+
+/* ExoPlayer (APK): la barra distingue lo cargado. Fondo oscuro = sin cargar;
+   gris = guardado en el archivo temporal (búfer de disco); gris claro = listo en memoria para reproducir. */
+.player-exoplayer .player-scrubber-track {
+  background: rgba(255, 255, 255, 0.16);
+}
+.player-exoplayer .player-scrubber-disk {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  width: 0%;
+  background: rgba(255, 255, 255, 0.32);
+  border-radius: 4px;
+  pointer-events: none;
+  transition: width 0.4s linear;
+}
+.player-exoplayer .player-scrubber-buffered {
+  background: rgba(255, 255, 255, 0.62);
+}
+
+/* Aviso de corte mientras se reproduce: no tapa la imagen ni recibe teclas */
+.player-rebuffer {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 45; /* sobre la imagen y bajo el OSD (50) */
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  max-width: 85%;
+  padding: 0.65rem 1.1rem;
+  border-radius: 9999px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-size: 0.95rem;
+  line-height: 1.3;
+  pointer-events: none;
+}
+.player-rebuffer[hidden] {
+  display: none;
+}
+.player-rebuffer-spinner {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 3px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: player-rebuffer-spin 0.9s linear infinite;
+}
+@keyframes player-rebuffer-spin {
+  to { transform: rotate(360deg); }
+}

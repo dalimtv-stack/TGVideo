@@ -13,10 +13,20 @@ package com.tgvideo.app;
 //     justo cuando el instalador iba a leerlo.
 // Ahora: se comprueba el permiso, se guarda la instalación pendiente y se reanuda sola al volver de
 // los ajustes; el APK tiene nombre por versión, se verifica su tamaño y solo se borran APK antiguos.
+//
+// v0.9.75: el instalador saltaba solo con la app ya actualizada. Se abría dentro de la tarea de TGVideo
+// y podía volver a aparecer al regresar a la app (por ejemplo tras un vídeo parado o el salvapantallas),
+// y el APK seguía en caché 6 horas. Ahora:
+//  - nunca se abre el instalador si el APK descargado no es más nuevo que la versión instalada;
+//  - el instalador se abre en su propia tarea, fuera de la pila de TGVideo;
+//  - la instalación pendiente solo se reanuda sola si se pidió hace menos de 15 minutos;
+//  - al arrancar se borran los APK de actualización que ya no son más nuevos que lo instalado.
 
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -43,15 +53,18 @@ public class AppUpdaterPlugin extends Plugin {
 
     private static final String PREFIX = "tgvideo_update";
     private static final long STALE_MS = 6L * 60L * 60L * 1000L; // 6 horas
+    private static final long PENDING_RESUME_MS = 15L * 60L * 1000L; // reanudar sola solo si es reciente
 
     private volatile boolean downloading = false;
     private File pendingApk = null;
     private boolean waitingPermission = false;
+    private long pendingSince = 0;
 
     @Override
     public void load() {
         super.load();
-        cleanOldUpdateApks();
+        // En segundo plano: leer la versión de un APK no debe frenar el arranque
+        new Thread(this::cleanOldUpdateApks, "tgv-updater-clean").start();
     }
 
     // Solo borra APK de actualización antiguos: nunca uno recién descargado que el instalador
@@ -68,12 +81,77 @@ public class AppUpdaterPlugin extends Plugin {
                 if (files == null) continue;
                 for (File f : files) {
                     String n = f.getName();
-                    if (n.startsWith(PREFIX) && n.endsWith(".apk") && now - f.lastModified() > STALE_MS) {
-                        f.delete();
-                    }
+                    if (!n.startsWith(PREFIX)) continue;
+                    if (n.endsWith(".part") && now - f.lastModified() > STALE_MS) { f.delete(); continue; }
+                    if (!n.endsWith(".apk")) continue;
+                    // Antiguo, o ya instalado (o anterior): no sirve y no debe poder reabrirse
+                    if (now - f.lastModified() > STALE_MS || compareWithInstalled(f) <= 0) f.delete();
                 }
             }
         } catch (Exception ignored) {}
+    }
+
+    // ---------------- Versión del APK frente a la instalada ----------------
+
+    private static long codeOf(PackageInfo info) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) return info.getLongVersionCode();
+        return info.versionCode;
+    }
+
+    /** Compara «0.9.75», «v0.9.75-dev»…: >0 si a es mayor, <0 si menor, 0 si igual. */
+    private static int compareVersionNames(String a, String b) {
+        String[] pa = cleanVersion(a).split("\\.");
+        String[] pb = cleanVersion(b).split("\\.");
+        int len = Math.max(pa.length, pb.length);
+        for (int i = 0; i < len; i++) {
+            int x = i < pa.length ? parseIntSafe(pa[i]) : 0;
+            int y = i < pb.length ? parseIntSafe(pb[i]) : 0;
+            if (x != y) return x > y ? 1 : -1;
+        }
+        return 0;
+    }
+
+    private static String cleanVersion(String v) {
+        if (v == null) return "0";
+        String s = v.replaceAll("^[^0-9]*", "");
+        int dash = s.indexOf('-');
+        if (dash >= 0) s = s.substring(0, dash);
+        return s.isEmpty() ? "0" : s;
+    }
+
+    private static int parseIntSafe(String s) {
+        try { return Integer.parseInt(s.replaceAll("[^0-9]", "")); } catch (Exception e) { return 0; }
+    }
+
+    /**
+     * 1 si el APK es más nuevo que la app instalada, 0 si es la misma versión, -1 si es anterior.
+     * Si no se puede leer el APK se devuelve 1 y decide el instalador de Android (como antes).
+     */
+    private int compareWithInstalled(File apk) {
+        try {
+            Context context = getContext();
+            PackageManager pm = context.getPackageManager();
+            PackageInfo archive = pm.getPackageArchiveInfo(apk.getAbsolutePath(), 0);
+            if (archive == null) return 1;
+            if (archive.packageName != null && !archive.packageName.equals(context.getPackageName())) return 1;
+            PackageInfo installed = pm.getPackageInfo(context.getPackageName(), 0);
+            int byName = compareVersionNames(archive.versionName, installed.versionName);
+            if (byName != 0) return byName;
+            long a = codeOf(archive);
+            long b = codeOf(installed);
+            return a > b ? 1 : 0; // mismo número de versión: solo es nuevo si es una compilación posterior
+        } catch (Exception e) {
+            return 1;
+        }
+    }
+
+    private String installedVersionName() {
+        try {
+            Context context = getContext();
+            return context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private boolean canInstallPackages() {
@@ -218,8 +296,10 @@ public class AppUpdaterPlugin extends Plugin {
     }
 
     private void installOrAskPermission(File apkFile) {
+        if (!isNewerThanInstalled(apkFile)) return;
         if (!canInstallPackages()) {
             pendingApk = apkFile;
+            pendingSince = System.currentTimeMillis();
             waitingPermission = true;
             JSObject obj = new JSObject();
             obj.put("state", "permission");
@@ -239,21 +319,37 @@ public class AppUpdaterPlugin extends Plugin {
         launchInstaller(apkFile);
     }
 
+    /** Si el APK no es más nuevo que lo instalado, lo borra, avisa a la app y devuelve false. */
+    private boolean isNewerThanInstalled(File apkFile) {
+        if (compareWithInstalled(apkFile) > 0) return true;
+        try { apkFile.delete(); } catch (Exception ignored) {}
+        pendingApk = null;
+        waitingPermission = false;
+        JSObject obj = new JSObject();
+        obj.put("state", "up-to-date");
+        obj.put("installedVersion", installedVersionName());
+        notifyListeners("onUpdateState", obj);
+        return false;
+    }
+
     private void launchInstaller(File apkFile) {
+        if (!isNewerThanInstalled(apkFile)) return;
         try {
             Context context = getContext();
             Uri apkUri = FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", apkFile);
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            // Tarea propia: el instalador no se queda en la pila de TGVideo ni reaparece al volver a la app
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             Activity activity = getActivity();
             if (activity != null) {
                 activity.startActivity(intent);
             } else {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 context.startActivity(intent);
             }
             pendingApk = null;
+            waitingPermission = false;
             JSObject obj = new JSObject();
             obj.put("state", "installer");
             notifyListeners("onUpdateState", obj);
@@ -271,6 +367,10 @@ public class AppUpdaterPlugin extends Plugin {
         if (waitingPermission && pendingApk != null) {
             waitingPermission = false;
             File apk = pendingApk;
+            if (System.currentTimeMillis() - pendingSince > PENDING_RESUME_MS) {
+                // Se pidió hace mucho: no se abre el instalador por sorpresa (queda «Instalar ahora» en la app)
+                return;
+            }
             if (!apk.exists()) {
                 JSObject errObj = new JSObject();
                 errObj.put("error", "El archivo descargado ya no existe. Vuelve a intentarlo.");
