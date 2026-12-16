@@ -26,6 +26,7 @@ import bigInt from 'big-integer';
 import { Api, utils } from 'telegram';
 import { MTProtoSender } from 'telegram/network';
 import { LAYER } from 'telegram/tl/AllTLObjects';
+import { getLoadProfile } from '../settings/loadMode.js';
 
 const POOL_SIZE = 4;              // conexiones por DC
 const IDLE_CLOSE_MS = 60000;      // se cierran tras 1 min sin uso
@@ -41,7 +42,8 @@ function tune() {
     const v = Number(w.connections ?? t.connections);
     if (Number.isFinite(v) && v >= 0) return Math.min(8, Math.floor(v));
   } catch (_) { /* sin localStorage */ }
-  return POOL_SIZE;
+  // Modo de carga del dispositivo (Ajustes > Reproducción)
+  return Math.min(POOL_SIZE, getLoadProfile().connections);
 }
 
 function withTimeout(promise, ms, label) {

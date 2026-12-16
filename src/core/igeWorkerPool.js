@@ -19,6 +19,7 @@ import { BinaryReader } from 'telegram/extensions';
 import { TLMessage } from 'telegram/tl/core';
 import { SecurityError, InvalidBufferError } from 'telegram/errors';
 import { igeDecrypt } from './fastAes.js';
+import { getLoadProfile } from '../settings/loadMode.js';
 
 const MIN_WORKER_BYTES = 32 * 1024;
 const JOB_TIMEOUT_MS = 15000;
@@ -36,7 +37,8 @@ function wanted() {
 
 function poolSize() {
   const cores = Number(typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2;
-  return Math.max(1, Math.min(4, cores - 1));
+  // Modo de carga del dispositivo (Ajustes > Reproducción): leve 2, suave 1. Se aplica al abrir la app.
+  return Math.max(1, Math.min(4, cores - 1, getLoadProfile().decryptWorkers));
 }
 
 function spawn() {

@@ -15,6 +15,7 @@ import { isStreamDiagEnabled, setStreamDiagEnabled, isBenchPending, setBenchPend
 import { openSelectPicker } from './tvSelect.js';
 import { showSkinSettings } from './skinSettings.js';
 import { revealInSheet } from './sheetScroll.js';
+import { getLoadMode, setLoadMode, LOAD_MODES, LOAD_MODE_PROFILES } from '../settings/loadMode.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -166,6 +167,13 @@ export function getDeviceSettings(profile) {
     posterSize: getDevicePosterSize(),
     posterQuality: getDevicePosterQuality(),
   };
+}
+
+/** ¿Está el control en la botonera fija (sticky) del final de un formulario? */
+function isStickyFooterItem(el) {
+  const bar = el.closest?.('.settings-actions');
+  if (!bar) return false;
+  try { return getComputedStyle(bar).position === 'sticky'; } catch (_) { return false; }
 }
 
 export function applyProfileScale(profile) {
@@ -358,7 +366,27 @@ export function modal(title, body, subtitle = '', onClose = null) {
     let bestScore = Infinity;
     const isHoriz = dir === 'left' || dir === 'right';
 
-    for (const el of items) {
+    // Botonera fija abajo (Guardar, Estado…): en TV queda pegada encima del contenido que se desplaza.
+    // Antes competía por geometría con las opciones que quedaban debajo y el mando se las saltaba
+    // (p. ej. «Tamaño del archivo temporal» o «Salto» en Reproducción). Ahora solo se entra en ella
+    // al bajar desde la última opción, y al subir se vuelve a donde se estaba.
+    const footer = items.filter(isStickyFooterItem);
+    const content = items.filter(el => !footer.includes(el));
+    const curInFooter = footer.includes(cur);
+    if (curInFooter && dir === 'up') {
+      const back = overlay._beforeFooter && content.includes(overlay._beforeFooter) ? overlay._beforeFooter : content.at(-1);
+      if (back) {
+        e.preventDefault();
+        e.stopPropagation();
+        back.focus({ preventScroll: true });
+        revealInSheet(back, { root: overlay });
+      }
+      return;
+    }
+    if (curInFooter && dir === 'down') { e.preventDefault(); e.stopPropagation(); return; }
+    const pool = curInFooter ? footer : content;
+
+    for (const el of pool) {
       if (el === cur) continue;
       const r = el.getBoundingClientRect();
       const p = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
@@ -390,7 +418,7 @@ export function modal(title, body, subtitle = '', onClose = null) {
 
     if (!best) {
       if (dir === 'up') {
-        const above = items.filter(el => el.getBoundingClientRect().bottom <= curRect.top + 4);
+        const above = pool.filter(el => el.getBoundingClientRect().bottom <= curRect.top + 4);
         if (above.length) {
           best = above.reduce((cClosest, el) => {
             const d = curRect.top - el.getBoundingClientRect().bottom;
@@ -399,13 +427,21 @@ export function modal(title, body, subtitle = '', onClose = null) {
         } else {
           best = overlay.querySelector('[aria-label="Cerrar"]');
         }
-      } else if (dir === 'down') {
-        const below = items.filter(el => el.getBoundingClientRect().top >= curRect.bottom - 4);
+      } else if (dir === 'down' && !curInFooter) {
+        const below = pool.filter(el => el.getBoundingClientRect().top >= curRect.bottom - 4);
         if (below.length) {
           best = below.reduce((cClosest, el) => {
             const d = el.getBoundingClientRect().top - curRect.bottom;
             return (!cClosest || d < cClosest.d) ? { el, d } : cClosest;
           }, null)?.el;
+        } else if (footer.length) {
+          // Última opción: se baja a la botonera, al botón más cercano en horizontal (o al principal)
+          best = footer.reduce((cClosest, el) => {
+            const r = el.getBoundingClientRect();
+            const d = Math.abs(r.left + r.width / 2 - c.x);
+            return (!cClosest || d < cClosest.d) ? { el, d } : cClosest;
+          }, null)?.el;
+          overlay._beforeFooter = cur;
         }
       }
     }
@@ -492,8 +528,7 @@ export function developerSettings(profile, sync) {
 
       <p class="settings-status" role="status" style="margin-top:0.75rem;font-size:0.85rem;color:#4ade80;display:none;"></p>
 
-      <div class="settings-actions" style="margin-top:1.5rem;display:flex;gap:0.75rem;justify-content:flex-end;">
-        <button type="button" class="btn-ghost" data-focusable id="btn-tg-status">Estado Telegram</button>
+      <div class="settings-actions" style="margin-top:1.5rem;display:flex;flex-wrap:wrap;gap:0.75rem;justify-content:flex-end;">
         <button type="button" class="btn-ghost" data-focusable id="btn-clean-logs">Borrar logs antiguos (dejar 5)</button>
         <button type="button" class="btn-ghost" data-focusable id="btn-send-log-now">Enviar log ahora</button>
         <button type="submit" class="btn" data-focusable>Guardar</button>
@@ -503,11 +538,6 @@ export function developerSettings(profile, sync) {
 
   const form = overlay.querySelector('form');
   const statusEl = overlay.querySelector('.settings-status');
-
-  // Estado Telegram: bloqueos por flood, reducción de velocidad, conexiones… (ui/tgStatusView.js)
-  overlay.querySelector('#btn-tg-status').onclick = () => {
-    import('./tgStatusView.js').then(m => m.showTelegramStatus()).catch(err => console.warn('[settings] Estado Telegram:', err?.message || err));
-  };
 
   const cleanBtn = overlay.querySelector('#btn-clean-logs');
   cleanBtn.onclick = async () => {
@@ -767,6 +797,23 @@ function bufferFieldset() {
               <strong>Archivo temporal</strong> guarda el vídeo por delante en el almacenamiento del equipo, sigue descargando en pausa y se borra al cerrar el vídeo; usa la espera elegida antes de empezar (puedes pulsar ▶ para empezar antes).
               Si no hay espacio libre suficiente se usa el ampliado.
             </p>
+          </fieldset>
+          <fieldset class="settings-section" data-sec="player">
+            <legend class="settings-legend">Carga del equipo (este dispositivo)</legend>
+            <div class="settings-field-row">
+              <label class="settings-label-inline">
+                <span>Descargas y workers:</span>
+                <select name="loadMode" class="settings-select" data-focusable>
+                  ${LOAD_MODES.map(m => opt(m, LOAD_MODE_PROFILES[m].label, getLoadMode())).join('')}
+                </select>
+              </label>
+            </div>
+            <p class="settings-hint" style="margin-top:0.35rem;font-size:0.72rem;color:#94a3b8;line-height:1.3;">
+              Si el vídeo se salta fotogramas aunque haya búfer de sobra, el equipo va justo de CPU: <strong>leve</strong> y <strong>suave</strong>
+              hacen menos descargas a la vez y usan menos workers de descifrado, a cambio de bajar más despacio. También limita subidas y descargas a Telegram.
+              ${LOAD_MODES.map(m => { const p = LOAD_MODE_PROFILES[m]; return `${p.label}: ${p.concurrency} descargas, ${p.decryptWorkers} ${p.decryptWorkers === 1 ? 'worker' : 'workers'}`; }).join(' · ')}.
+              Las descargas cambian en el próximo vídeo; los workers, al volver a abrir la app.
+            </p>
           </fieldset>`;
 }
 
@@ -954,6 +1001,7 @@ export function deviceSettings(profile, sync, onChanged, opts = {}) {
         diskMb: form.elements.bufferDiskMb?.value,
       });
     }
+    if (form.elements.loadMode) setLoadMode(form.elements.loadMode.value);
 
 
     // Guardado local inmediato para este dispositivo

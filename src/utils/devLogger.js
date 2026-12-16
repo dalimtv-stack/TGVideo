@@ -155,6 +155,9 @@ function messageFileName(msg) {
  * más recientes (de todos los dispositivos). Solo toca mensajes con un archivo debug_log_*.txt.
  * Devuelve { found, deleted }.
  */
+const AUTO_CLEAN_EVERY = 10; // subidas (≈ 10 min)
+const AUTO_CLEAN_KEEP = 10;  // logs que se conservan en la limpieza automática
+
 export async function cleanupOldDevLogs({ getClient, peerOf, sync, keep = 5, onProgress } = {}) {
   if (!getClient || !peerOf) throw new Error('Telegram no disponible');
   const client = await getClient();
@@ -240,12 +243,20 @@ export function startDevLogging({ getClient, peerOf, profile, sync }) {
   if (!isDevLogEnabled()) return;
 
   console.info('[devLogger] Modo Desarrollador activo: el log se enviará cada 60 segundos a Telegram.');
+  let uploads = 0;
   logInterval = setInterval(() => {
     if (!isDevLogEnabled()) {
       stopDevLogging();
       return;
     }
-    uploadDevLog({ getClient, peerOf, profile, sync }).catch(() => {});
+    uploadDevLog({ getClient, peerOf, profile, sync }).then(() => {
+      // Limpieza automática: un log por minuto llenaba el canal de sincronización y los perfiles
+      // guardados quedaban enterrados. Cada AUTO_CLEAN_EVERY subidas se dejan los AUTO_CLEAN_KEEP más recientes.
+      uploads++;
+      if (uploads % AUTO_CLEAN_EVERY !== 0) return;
+      return cleanupOldDevLogs({ getClient, peerOf, sync, keep: AUTO_CLEAN_KEEP })
+        .catch(err => console.warn('[devLogger] Limpieza automática de logs fallida:', err?.message || err));
+    }).catch(() => {});
   }, 60000);
 }
 

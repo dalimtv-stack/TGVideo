@@ -5,6 +5,7 @@ import { loadFavorites, loadProgress, writeFullProgress } from '../player/progre
 import { mergeImagePrefMaps, readImagePrefs } from '../metadata/imagePrefs.js';
 import { createImagePrefsSync } from './imagePrefsSync.js';
 import { mergeSharedProfileFields, stripDeviceOnlyFields, localDeviceFields } from './profileFields.js';
+import { createSyncFileScanner } from './syncFileScan.js';
 
 const SYNC_CHANNEL_TITLE = 'Perfiles::TGVideo::tgstorage';
 const MAX_VERSIONS = 5; // 1 versión activa + 4 backups (5 en total)
@@ -270,6 +271,30 @@ export function createTelegramSync({ getClient, peerOf }) {
   let listFilesCache = null;
   let listFilesCacheTime = 0;
   let listFilesPromise = null;
+  const fileScanner = createSyncFileScanner();
+
+  function messageToSyncFile(msg) {
+    const doc = msg?.media?.document;
+    if (!doc) return null;
+    const attr = doc.attributes?.find((a) => a.className === 'DocumentAttributeFilename');
+    const filename = attr?.fileName;
+    if (!filename) return null;
+    const parsed = parseSyncFilename(filename);
+    if (!parsed) return null;
+    if (parsed.profileId === 'perfil' || parsed.profileId === 'default') return null;
+    return {
+      ...parsed,
+      messageId: msg.id,
+      date: msg.date || 0,
+      caption: msg.message || '',
+      media: msg.media || null,
+    };
+  }
+
+  // Más reciente = id de mensaje mayor (Telegram lo asigna en orden de llegada). Antes se
+  // ordenaba por la hora escrita en el nombre, que es la hora LOCAL de cada dispositivo: con un
+  // reloj o zona horaria distinta (TV, móvil…) se leía como «último» un perfil antiguo.
+  const sortSyncFiles = (files) => files.sort((a, b) => ((b.messageId || 0) - (a.messageId || 0)) || String(b.timestamp).localeCompare(String(a.timestamp)));
 
   async function listSyncFiles({ force = false } = {}) {
     const now = Date.now();
@@ -284,50 +309,33 @@ export function createTelegramSync({ getClient, peerOf }) {
       try {
         const client = await getClient();
         const ch = await findOrCreateSyncChannel();
-        if (!ch) return [];
+        if (!ch) return listFilesCache || [];
         const peer = peerOf(ch);
-        const files = [];
 
-        // Obtener mensajes de forma directa y atómica sin bloqueos de async generator
-        const messages = await Promise.race([
-          client.getMessages(peer, { limit: 100 }),
-          new Promise(r => setTimeout(() => r([]), 4500))
-        ]);
-
-        for (const msg of (messages || [])) {
-          const doc = msg.media?.document;
-          if (!doc) continue;
-
-          const attr = doc.attributes?.find(
-            (a) => a.className === 'DocumentAttributeFilename'
-          );
-          const filename = attr?.fileName;
-          if (!filename) continue;
-
-          const parsed = parseSyncFilename(filename);
-          if (!parsed) continue;
-          if (parsed.profileId === 'perfil' || parsed.profileId === 'default') continue;
-
-          files.push({
-            ...parsed,
-            messageId: msg.id,
-            date: msg.date || 0,
-            caption: msg.message || '',
-            media: msg.media || null,
-          });
+        // Ya no solo los 100 últimos mensajes: ver sync/syncFileScan.js
+        const files = await fileScanner.scan({
+          client,
+          peer,
+          channelId: ch.id,
+          toFile: messageToSyncFile,
+          onBackground: (all) => {
+            listFilesCache = sortSyncFiles(all);
+            listFilesCacheTime = Date.now();
+          },
+        });
+        if (!files) {
+          // Telegram no respondió a tiempo: no es «no hay perfiles». Se conserva lo anterior sin cachear.
+          console.warn('[sync] listSyncFiles: Telegram no respondió a tiempo; se mantiene la lista anterior.');
+          return listFilesCache || [];
         }
 
-        // Más reciente = id de mensaje mayor (Telegram lo asigna en orden de llegada). Antes se
-        // ordenaba por la hora escrita en el nombre, que es la hora LOCAL de cada dispositivo: con un
-        // reloj o zona horaria distinta (TV, móvil…) se leía como «último» un perfil antiguo.
-        const sorted = files.sort((a, b) => ((b.messageId || 0) - (a.messageId || 0)) || String(b.timestamp).localeCompare(String(a.timestamp)));
-
+        const sorted = sortSyncFiles(files);
         listFilesCache = sorted;
         listFilesCacheTime = Date.now();
         return sorted;
       } catch (err) {
         console.warn('[sync] listSyncFiles falló', err);
-        return [];
+        return listFilesCache || [];
       } finally {
         listFilesPromise = null;
       }

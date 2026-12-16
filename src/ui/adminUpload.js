@@ -18,6 +18,7 @@ import { showUrlUploadPanel } from './urlUpload.js';
 import { trackUploadJob, lostPartsInfo, fileIdFromString } from '../upload/uploadJobs.js';
 import { renderPendingUploads } from './uploadResume.js';
 import { createTaskQueue } from './taskQueue.js';
+import { getLoadProfile } from '../settings/loadMode.js';
 import { attachRemoteSourceEditor } from './remoteSourceEdit.js';
 import {
   startUploadTask,
@@ -969,6 +970,7 @@ async function uploadFileChunked(client, { file, name, onProgress, isCancelled, 
   const workerCount = Math.max(1, Math.min(
     workers || (size > 50 * 1024 * 1024 ? 4 : 3),
     4,
+    getLoadProfile().uploadWorkers, // Modo de carga (Ajustes > Reproducción)
     partCount
   ));
   let nextPartIndex = resumeFrom;

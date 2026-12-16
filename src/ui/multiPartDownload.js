@@ -8,6 +8,7 @@
 import { ensureConnected } from '../core/telegram.js';
 import { isAndroidApp } from '../core/platform.js';
 import { fetchTelegramChunk, TG_CHUNK } from '../player/tgDownloadPool.js';
+import { getLoadProfile } from '../settings/loadMode.js';
 
 const PARALLEL_CHUNKS = 4;
 
@@ -142,8 +143,9 @@ export async function downloadMultiPartFile(client, getPeer, file, { onProgress,
       // Ventana de bloques en paralelo, escritos siempre en orden
       const pending = new Map();
       let next = 0;
+      const parallel = Math.max(1, Math.min(PARALLEL_CHUNKS, getLoadProfile().partChunks)); // Modo de carga
       const fill = () => {
-        while (next < chunkCount && pending.size < PARALLEL_CHUNKS) {
+        while (next < chunkCount && pending.size < parallel) {
           pending.set(next, fetchChunk(next));
           next++;
         }

@@ -20,6 +20,7 @@
 // trozos entre varias conexiones sin tocar este archivo.
 
 import { TG_CHUNK } from './tgDownloadPool.js';
+import { getLoadProfile } from '../settings/loadMode.js';
 
 export const CHUNK = TG_CHUNK;          // 512 KB: tamaño de petición que admite iterDownload de GramJS
 
@@ -53,6 +54,10 @@ function isIOSWeb() {
   return /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 
+function hasManualTune(key) {
+  try { return (JSON.parse(localStorage.getItem('tgvideo_tune') || '{}') || {})[key] != null; } catch (_) { return false; }
+}
+
 function tune() {
   let t = isIOSWeb() ? { ...IOS_DEFAULTS } : {};
   try { t = { ...t, ...(JSON.parse(localStorage.getItem('tgvideo_tune') || '{}') || {}) }; } catch (_) { /* sin localStorage */ }
@@ -62,6 +67,10 @@ function tune() {
     const v = Number(t[k]);
     if (Number.isFinite(v) && v >= 1) out[k] = Math.floor(v);
   }
+  // Modo de carga del dispositivo (Ajustes > Reproducción): limita las descargas a la vez.
+  // Un ajuste manual de desarrollador (tgvideo_tune / __tgTune, p. ej. la prueba de velocidad) manda.
+  const manual = (typeof window !== 'undefined' && window.__tgTune?.concurrency != null) || hasManualTune('concurrency');
+  if (!manual) out.concurrency = Math.max(1, Math.min(out.concurrency, getLoadProfile().concurrency));
   out.maxCached = Math.max(out.maxCached, out.aheadChunks + 16);
   return out;
 }
