@@ -1,6 +1,7 @@
 // src/utils/devLogger.js
 // Recopilador y sincronizador de logs de depuración hacia Telegram (Perfiles::TGVideo::tgstorage)
 import { Api } from 'telegram';
+import { isPlaybackActive } from '../core/playbackGate.js';
 
 const DEV_LOG_KEY = 'tgvideo_dev_log_enabled';
 const LOG_CHANNEL_TITLE = 'Perfiles::TGVideo::tgstorage';
@@ -244,11 +245,16 @@ export function startDevLogging({ getClient, peerOf, profile, sync }) {
 
   console.info('[devLogger] Modo Desarrollador activo: el log se enviará cada 60 segundos a Telegram.');
   let uploads = 0;
+  let lastUploadAt = 0;
   logInterval = setInterval(() => {
     if (!isDevLogEnabled()) {
       stopDevLogging();
       return;
     }
+    // v0.9.85: con un vídeo abierto el log se sube cada 5 min en vez de cada minuto (subirlo es
+    // cifrar y enviar a Telegram en plena película). Lo escrito no se pierde: va en la siguiente subida.
+    if (isPlaybackActive() && Date.now() - lastUploadAt < 5 * 60000) return;
+    lastUploadAt = Date.now();
     uploadDevLog({ getClient, peerOf, profile, sync }).then(() => {
       // Limpieza automática: un log por minuto llenaba el canal de sincronización y los perfiles
       // guardados quedaban enterrados. Cada AUTO_CLEAN_EVERY subidas se dejan los AUTO_CLEAN_KEEP más recientes.

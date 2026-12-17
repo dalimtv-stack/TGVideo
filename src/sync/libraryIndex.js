@@ -22,6 +22,7 @@
  */
 import { Api } from 'telegram';
 import { compactFile, expandFile, applyNumberedSeries } from '../library/fileRecord.js';
+import { timeoutWhenNotPlaying } from '../core/playbackGate.js';
 
 export const INDEX_CHANNEL_TITLE = 'Videoteca::TGVideo::tgstorage';
 const CH_KEY = 'tgvideo_index_channel_v1';
@@ -430,7 +431,8 @@ export function schedulePublish(delayMs = 20000, { authoritative = false } = {})
     if (authoritative || localStorage.getItem(PUBLISH_PENDING_KEY) !== '2') localStorage.setItem(PUBLISH_PENDING_KEY, authoritative ? '2' : '1');
   } catch (_) {}
   clearTimeout(publishTimer);
-  publishTimer = setTimeout(() => { publishNow().catch(e => console.warn('[index] publicar falló', e)); }, delayMs);
+  // v0.9.85: con un vídeo abierto se espera a que se cierre (se reintenta cada 30 s)
+  timeoutWhenNotPlaying(() => { publishNow().catch(e => console.warn('[index] publicar falló', e)); }, delayMs, (id) => { publishTimer = id; });
 }
 
 async function uploadShard(client, peer, p, hash) {

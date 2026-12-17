@@ -19,6 +19,7 @@ import {
 } from './sportsArtStore.js';
 import { ART_TAG, buildArtCaption, competitionKey, matchKey } from './sportsArtKeys.js';
 import { whenStartupSettled, whenQuiet } from '../core/startupGate.js';
+import { timeoutWhenNotPlaying } from '../core/playbackGate.js';
 
 const JSON_RE = /^portadas_deportes_(\d+)\.json$/;
 const SCANNED_KEY = 'tgvideo_sports_art_scanned_v1';
@@ -69,7 +70,7 @@ export function pullRemote() {
 /** Publica (agrupado) el JSON en la videoteca, fusionando antes lo que haya allí. */
 export function schedulePublish(delayMs = 1500) {
   clearTimeout(publishTimer);
-  publishTimer = setTimeout(() => { publishNow().catch(e => console.warn('[sportsArt] publicar falló', e?.message || e)); }, delayMs);
+  timeoutWhenNotPlaying(() => { publishNow().catch(e => console.warn('[sportsArt] publicar falló', e?.message || e)); }, delayMs, (id) => { publishTimer = id; });
 }
 
 async function publishNow() {

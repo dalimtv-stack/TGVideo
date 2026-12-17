@@ -6,6 +6,7 @@ import { mergeImagePrefMaps, readImagePrefs } from '../metadata/imagePrefs.js';
 import { createImagePrefsSync } from './imagePrefsSync.js';
 import { mergeSharedProfileFields, stripDeviceOnlyFields, localDeviceFields } from './profileFields.js';
 import { createSyncFileScanner } from './syncFileScan.js';
+import { isPlaybackActive } from '../core/playbackGate.js';
 
 const SYNC_CHANNEL_TITLE = 'Perfiles::TGVideo::tgstorage';
 const MAX_VERSIONS = 5; // 1 versión activa + 4 backups (5 en total)
@@ -905,9 +906,13 @@ export function createTelegramSync({ getClient, peerOf }) {
   // MIN_SCHEDULED_GAP_MS. El progreso se sigue guardando en el equipo al momento; a Telegram llega el
   // último. delayMs = 0 (cerrar el reproductor) sube en cuanto termine la subida en curso.
   const MIN_SCHEDULED_GAP_MS = 30000;
+  // v0.9.85: mientras se ve un vídeo el progreso se sube como mucho cada 3 min (antes cada 30 s:
+  // listar, subir y borrar en Telegram en plena película). Al cerrar el reproductor se sube al momento.
+  const PLAYING_SCHEDULED_GAP_MS = 180000;
   function schedulePush(profileData, delayMs = 1500) {
     if (pushTimer) clearTimeout(pushTimer);
-    const wait = delayMs === 0 ? 0 : Math.max(delayMs, lastPushStart + MIN_SCHEDULED_GAP_MS - Date.now());
+    const gap = isPlaybackActive() ? PLAYING_SCHEDULED_GAP_MS : MIN_SCHEDULED_GAP_MS;
+    const wait = delayMs === 0 ? 0 : Math.max(delayMs, lastPushStart + gap - Date.now());
     pushTimer = setTimeout(() => {
       pushTimer = null;
       pushProfile(profileData).catch((err) => console.warn('[sync] Subida de perfil fallida:', err?.message || err));

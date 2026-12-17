@@ -13,6 +13,8 @@
  * esperando precisamente a ese trabajo, como la primera carga de la videoteca).
  */
 
+import { whenNotPlaying } from './playbackGate.js';
+
 const SETTLE_MS = 4000;
 const QUIET_MS = 1500;
 const MAX_QUIET_WAIT_MS = 20000;
@@ -73,6 +75,8 @@ export async function whenStartupSettled({ skipIf = null } = {}) {
 /** Espera a que termine el arranque y a que el usuario lleve un momento sin pulsar nada. */
 export async function whenQuiet({ skipIf = null, maxWaitMs = MAX_QUIET_WAIT_MS } = {}) {
   await whenStartupSettled({ skipIf });
+  // v0.9.85: con un vídeo abierto no avanza nada (sin límite de espera); sigue al cerrarlo
+  await whenNotPlaying({ skipIf });
   const start = now();
   while (now() - lastInputAt < QUIET_MS && now() - start < maxWaitMs) {
     if (skipIf?.()) return;
