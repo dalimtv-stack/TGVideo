@@ -15,6 +15,7 @@ const NATIVE_JAVA_FILES = [
   'LocalStreamServer.java',
   'ExoPlayerPlugin.java',
   'DiskBuffer.java',
+  'SystemStats.java',
   'StreamSnifferPlugin.java',
   'CleanWebViewPlugin.java',
 ];

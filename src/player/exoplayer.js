@@ -32,6 +32,42 @@ function webMemoryText() {
   return ` · web ${(m.usedJSHeapSize / 1048576).toFixed(0)}/${(m.jsHeapSizeLimit / 1048576).toFixed(0)} MB`;
 }
 
+// v0.9.88: datos del sistema leídos de /proc por SystemStats.java (caché, escrituras pendientes, presión).
+const psiText = (ev, p, name) => {
+  if (typeof ev[p] === 'string') return null;
+  if (ev[`${p}Some10`] == null) return null;
+  const full = ev[`${p}Full10`] != null ? ` / total ${num(ev[`${p}Full10`], 1)}%` : '';
+  const ms = ev[`${p}SomeMs`] != null ? ` (${ev[`${p}SomeMs`]} ms parado)` : '';
+  return `${name} ${num(ev[`${p}Some10`], 1)}%${full}${ms}`;
+};
+
+function sysHealthText(ev) {
+  const out = [];
+  if (ev.sysCachedMB != null) {
+    out.push(`sistema: caché archivos ${num(ev.sysCachedMB)} MB · libre ${num(ev.sysMemFreeMB)} MB`
+      + (ev.sysSwapTotalMB ? ` · swap ${num(ev.sysSwapUsedMB)}/${num(ev.sysSwapTotalMB)} MB` : ''));
+  }
+  if (ev.sysDirtyKB != null) out.push(`pendiente de escribir ${num(ev.sysDirtyKB / 1024, 1)} MB, escribiendo ${num((ev.sysWritebackKB || 0) / 1024, 1)} MB`);
+  const psi = [psiText(ev, 'sysPsiMem', 'memoria'), psiText(ev, 'sysPsiIo', 'disco'), psiText(ev, 'sysPsiCpu', 'cpu')].filter(Boolean);
+  if (psi.length) out.push(`presión ${psi.join(', ')}`);
+  else if (ev.sysPsiMem === 'no disponible') out.push('presión (PSI) no disponible en este equipo');
+  const rec = [];
+  if (ev.sysScanKswapd) rec.push(`kswapd ${ev.sysScanKswapd} pág`);
+  if (ev.sysScanDirect) rec.push(`DIRECTA ${ev.sysScanDirect} pág`);
+  if (ev.sysAllocStall) rec.push(`${ev.sysAllocStall} esperas de memoria`);
+  if (ev.sysCompactStall) rec.push(`${ev.sysCompactStall} compactaciones`);
+  if (ev.sysSwapOutPages || ev.sysSwapInPages) rec.push(`swap ↑${ev.sysSwapOutPages || 0} ↓${ev.sysSwapInPages || 0} pág`);
+  if (ev.sysMajFaults) rec.push(`${ev.sysMajFaults} fallos mayores`);
+  if (ev.sysRefaults) rec.push(`${ev.sysRefaults} refaltas de caché`);
+  if (ev.sysOomKill) rec.push(`${ev.sysOomKill} procesos cerrados por OOM`);
+  if (rec.length) out.push(`recuperando memoria: ${rec.join(', ')}`);
+  if (ev.procRssMB != null) out.push(`proceso RSS ${num(ev.procRssMB)} MB${ev.procSwapMB ? `, en swap ${num(ev.procSwapMB)} MB` : ''}, ${ev.procThreads ?? '?'} hilos`);
+  if (ev.sysLoad1 != null) out.push(`carga ${num(ev.sysLoad1, 2)}`);
+  const alarm = ev.sysScanDirect > 0 || ev.sysAllocStall > 0 || ev.sysOomKill > 0
+    || ev.sysPsiMemSome10 > 10 || ev.sysPsiIoFull10 > 10 || ev.sysDirtyKB > 65536;
+  return { text: out.join(' · '), alarm };
+}
+
 function logHealth(ev) {
   const st = (typeof window !== 'undefined' && window.__tgStreamStats) || {};
   const parts = [
@@ -46,7 +82,9 @@ function logHealth(ev) {
   if (ev.droppedFrames) parts.push(`${ev.droppedFrames} fotogramas descartados`);
   if (ev.uiLagCount) parts.push(`${ev.uiLagCount} bloqueos del hilo (máx ${ev.uiLagMaxMs} ms)`);
   if (ev.trimCount || ev.lowMemCount) parts.push(`avisos Android: ${ev.trimCount || 0} trim (peor ${ev.trimWorst}), ${ev.lowMemCount || 0} sin memoria`);
-  const alarm = ev.lowMemory || ev.trimCount || ev.lowMemCount || ev.uiLagCount || ev.blockingGcMs > 200 || ev.thermal >= 3;
+  const sys = sysHealthText(ev);
+  if (sys.text) parts.push(sys.text);
+  const alarm = ev.lowMemory || ev.trimCount || ev.lowMemCount || ev.uiLagCount || ev.blockingGcMs > 200 || ev.thermal >= 3 || sys.alarm;
   (alarm ? console.warn : console.info)(`[salud] #${ev.seq} ${parts.join(' · ')}`);
 }
 

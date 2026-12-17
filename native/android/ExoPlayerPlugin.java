@@ -128,6 +128,7 @@ public class ExoPlayerPlugin extends Plugin {
     private int healthUiLagCount = 0;
     private long healthUiLagMaxMs = 0;
     private long healthSeq = 0;
+    private final SystemStats sysStats = new SystemStats(); // v0.9.88: /proc (caché, escrituras, presión)
 
     // Búfer ampliado para archivos grandes
     private static final long BIG_FILE_BYTES = 4L * 1024L * 1024L * 1024L; // > 4 GB
@@ -369,6 +370,7 @@ public class ExoPlayerPlugin extends Plugin {
                     if (code != null) ev.put("nativePssMB", Long.parseLong(code) >> 10);
                 }
             } catch (Exception ignored) {}
+            try { sysStats.fill(ev); } catch (Throwable ignored) {}
             ev.put("probeMs", SystemClock.uptimeMillis() - t0);
             Log.i(TAG, "Salud: " + ev.toString());
             try { notifyListeners("onPerformanceMetric", ev); } catch (Exception ignored) {}
@@ -381,6 +383,7 @@ public class ExoPlayerPlugin extends Plugin {
         healthLastGcCount = -1;
         healthLastGcTimeMs = -1;
         healthLastBlockingGcMs = -1;
+        sysStats.reset();
         healthRunnable = new Runnable() {
             @Override
             public void run() {
