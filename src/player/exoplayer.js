@@ -21,6 +21,42 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+// v0.9.84: informe de salud que manda ExoPlayerPlugin cada 15 s y avisos de Android (memoria, temperatura).
+const THERMAL_NAMES = ['normal', 'templado', 'caliente', 'muy caliente', 'crítico', 'emergencia', 'apagado'];
+const num = (v, d = 0) => (v == null || Number.isNaN(Number(v)) ? '?' : Number(v).toFixed(d));
+
+function webMemoryText() {
+  const m = typeof performance !== 'undefined' ? performance.memory : null;
+  if (!m?.usedJSHeapSize) return '';
+  return ` · web ${(m.usedJSHeapSize / 1048576).toFixed(0)}/${(m.jsHeapSizeLimit / 1048576).toFixed(0)} MB`;
+}
+
+function logHealth(ev) {
+  const st = (typeof window !== 'undefined' && window.__tgStreamStats) || {};
+  const parts = [
+    `RAM libre ${num(ev.availMemMB)}/${num(ev.totalMemMB)} MB (límite ${num(ev.thresholdMB)})${ev.lowMemory ? ' BAJA' : ''}`,
+    `app ${num(ev.pssMB)} MB (Java ${num(ev.javaUsedMB)}/${num(ev.javaMaxMB)}, nativa ${num(ev.nativeHeapMB)}${ev.graphicsMB != null ? `, gráficos ${num(ev.graphicsMB)}` : ''})${webMemoryText()}`,
+  ];
+  if (ev.gcCount != null) parts.push(`GC ${ev.gcCount}× ${num(ev.gcMs)} ms${ev.blockingGcMs ? ` (bloqueante ${ev.blockingGcMs} ms)` : ''}`);
+  parts.push(`${ev.state || '?'}${ev.playing ? ' ▶' : ' ⏸'} en ${formatTime((Number(ev.positionMs) || 0) / 1000)} · memoria por delante ${num((Number(ev.memAheadMs) || 0) / 1000, 1)} s`);
+  if (ev.diskAheadMB != null) parts.push(`disco ${num(ev.diskAheadMB)} MB a ${num(ev.diskSpeedMBps, 2)} MB/s${ev.diskStalledMs > 0 ? ` (parado ${num(ev.diskStalledMs / 1000, 1)} s)` : ''} · libre ${num(ev.cacheFreeMB)} MB`);
+  if (st.mBps != null) parts.push(`Telegram ${st.mBps} MB/s`);
+  if (ev.thermal != null) parts.push(`temperatura ${THERMAL_NAMES[ev.thermal] || ev.thermal}`);
+  if (ev.droppedFrames) parts.push(`${ev.droppedFrames} fotogramas descartados`);
+  if (ev.uiLagCount) parts.push(`${ev.uiLagCount} bloqueos del hilo (máx ${ev.uiLagMaxMs} ms)`);
+  if (ev.trimCount || ev.lowMemCount) parts.push(`avisos Android: ${ev.trimCount || 0} trim (peor ${ev.trimWorst}), ${ev.lowMemCount || 0} sin memoria`);
+  const alarm = ev.lowMemory || ev.trimCount || ev.lowMemCount || ev.uiLagCount || ev.blockingGcMs > 200 || ev.thermal >= 3;
+  (alarm ? console.warn : console.info)(`[salud] #${ev.seq} ${parts.join(' · ')}`);
+}
+
+function logAndroidWarning(ev) {
+  console.warn(`[android] ${ev.text}`
+    + ` · RAM libre ${num(ev.availMemMB)} MB${ev.lowMemory ? ' (baja)' : ''}`
+    + ` · Java ${num(ev.javaUsedMB)}/${num(ev.javaMaxMB)} MB${webMemoryText()}`
+    + (ev.diskAheadMB != null ? ` · disco ${num(ev.diskAheadMB)} MB` : '')
+    + (ev.positionMs != null ? ` · ${ev.playing ? 'reproduciendo' : 'en pausa'} en ${formatTime(Number(ev.positionMs) / 1000)}` : ''));
+}
+
 export async function playExoPlayer(opts) {
   const {
     client, peerOf, file, title, profile, resumeAt = 0, mount, sync, nextFile, onNext, fallbackToArt, switchPlayer, onClose,
@@ -685,6 +721,10 @@ export async function playExoPlayer(opts) {
         console.info(`[exoplayer] Fin de congelación tras ${((Number(ev.stuckMs) || 0) / 1000).toFixed(1)} s${ev.recoveries ? ` (${ev.recoveries} recuperación/es)` : ''}`);
       } else if (ev?.type === 'uiLag') {
         console.warn(`[exoplayer] Hilo principal de Android bloqueado ${ev.ms} ms (mando y barra de tiempo parados)`);
+      } else if (ev?.type === 'health') {
+        logHealth(ev);
+      } else if (ev?.type === 'androidWarning') {
+        logAndroidWarning(ev);
       }
     });
 

@@ -153,6 +153,50 @@ function groupingTmdbId(f) {
   return metadataMatchesNames(meta, fileNameCandidates([f])) ? ownId : null;
 }
 
+// v0.9.84: nombre de archivo que no sirve como título de película ("video_2023-10-01_12-30-45.mp4",
+// "IMG_1234.MP4", "@Canal.mp4", "pelicula.mp4", "1080p.mkv", "x.mp4"…). Antes solo se reconocía
+// "video_123.mp4" y el resto se buscaba tal cual en TMDB aunque el caption dijese "Danny Boy. (2021).".
+const WEAK_MOVIE_WORD_RE = /^(?:video|vid|v[ií]deo|file|archivo|document|documento|input|stream|img|mov|pvi|pel[ií]cula|peli|movie|film|telegram|untitled|sin t[ií]tulo|nuevo|new|hd|fhd|full hd)$/i;
+function isWeakMovieFileTitle(title, rawName) {
+  if (!rawName || isGenericFileName(rawName)) return true;
+  const t = String(title || '').trim();
+  if (!t) return true;
+  if (t.startsWith('@')) return true;
+  if (/^(?:img|vid|mov|dsc|pxl|mvi|wa)[\s_-]*\d+/i.test(t)) return true;
+  if (WEAK_MOVIE_WORD_RE.test(t)) return true;
+  if ((t.match(/\p{L}/gu) || []).length < 3) return true;
+  if (/\.[a-z0-9]{2,4}$/i.test(t)) return true; // quedó solo la extensión o calidad ("1080p.mkv")
+  return false;
+}
+
+/**
+ * Título y año de una película a partir del archivo y su caption.
+ * - Nombre de archivo inútil → manda el caption.
+ * - Caption claro con año ("Danny Boy. (2021).", "La sombra del reino. (2007).") y archivo sin año → manda el caption:
+ *   lo escribe una persona y el archivo suele venir abreviado o sin año.
+ * - En otro caso, el nombre del archivo (y el año del caption si al archivo le falta).
+ */
+export function movieIdentityFromFile(f) {
+  const target = f?.captionFileName || f?.fileName || f?.label || '';
+  const fileParsed = extractTitleAndYear(target);
+  const cap = extractTitlesFromCaption(f?.rawCaption || f?.caption || '')[0] || null;
+  const weak = isWeakMovieFileTitle(fileParsed.title, target);
+  if (cap?.title && (weak || (cap.year && !fileParsed.year))) {
+    return { title: cap.title, year: cap.year || fileParsed.year || null, fromCaption: true, clear: Boolean(cap.year) };
+  }
+  if (!weak && fileParsed.title) {
+    return { title: fileParsed.title, year: fileParsed.year || cap?.year || null, fromCaption: false, clear: Boolean(fileParsed.year) };
+  }
+  return { title: fileParsed.title || f?.label || '', year: fileParsed.year || null, fromCaption: false, clear: false };
+}
+
+/** ¿Ni el archivo ni el caption traen temporada/episodio? */
+function hasNoEpisodeMarker(f) {
+  const epF = parseEpisode(f?.captionFileName || f?.fileName || f?.label || '') || {};
+  const epC = parseEpisode(f?.rawCaption || f?.caption || '') || {};
+  return !(epF.episode > 0 || epC.episode > 0 || epF.season > 0 || epC.season > 0);
+}
+
 const GENERIC_SERIES_NAME_RE = /^(?:serie|desconocida|unknown|sin secci[oó]n|\(sin secci[oó]n\)|video|file|input|\d+)$/i;
 
 function isValidSeriesCandidate(name) {
@@ -234,19 +278,9 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
         continue;
       }
 
-      const targetFileName = f.captionFileName || f.fileName || f.label;
-      const fileParsed = extractTitleAndYear(targetFileName);
-      const isGeneric = /^(video|file|document|input|stream)?_?\d+(\.[a-zA-Z0-9]+)?$/i.test(String(targetFileName || "").trim());
-
-      let parsed = null;
-      if (!isGeneric && fileParsed.title) {
-        parsed = fileParsed;
-      } else {
-        const captionCand = extractTitlesFromCaption(f.rawCaption || f.caption || "")[0];
-        parsed = captionCand || fileParsed;
-      }
+      const parsed = movieIdentityFromFile(f);
       const baseName = parsed.title || f.label;
-      const finalYear = parsed.year || fileParsed.year || null;
+      const finalYear = parsed.year || null;
       const groupTmdb = groupingTmdbId(f);
       const key = groupTmdb ? `tmdb_${groupTmdb}` : `${baseName.toLowerCase().trim()}_${finalYear || ""}`;
 
@@ -344,19 +378,9 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
   } else if (category === 'Sagas') {
     const sagaMap = new Map();
     for (const f of detectedFiles) {
-      const targetFileName = f.captionFileName || f.fileName || f.label;
-      const fileParsed = extractTitleAndYear(targetFileName);
-      const isGeneric = /^(video|file|document|input|stream)?_?\d+(\.[a-zA-Z0-9]+)?$/i.test(String(targetFileName || "").trim());
-
-      let parsed = null;
-      if (!isGeneric && fileParsed.title) {
-        parsed = fileParsed;
-      } else {
-        const captionCand = extractTitlesFromCaption(f.rawCaption || f.caption || "")[0];
-        parsed = captionCand || fileParsed;
-      }
+      const parsed = movieIdentityFromFile(f);
       const baseName = parsed.title || f.label;
-      const finalYear = parsed.year || fileParsed.year || null;
+      const finalYear = parsed.year || null;
       const groupTmdb = groupingTmdbId(f);
       const key = groupTmdb ? `tmdb_${groupTmdb}` : `${baseName.toLowerCase().trim()}_${finalYear || ""}`;
 
@@ -400,6 +424,25 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
       generatedTitles.push(titleObj);
     }
   } else if (category === 'Series') {
+    // v0.9.84: película dentro de un canal de series: ni archivo ni caption traen temporada/episodio y el
+    // caption es claro ("The Flood. (2023)."). Solo si ese título no se repite en otros archivos del canal
+    // (una serie cuyos episodios llevan todos "Serie (2020)" seguiría agrupándose como serie).
+    const movieCands = new Map();
+    for (const f of detectedFiles) {
+      if (!f || f.identifiedAsMovie || f.seriesMove || getEpisodeSeriesMove(f) || !hasNoEpisodeMarker(f)) continue;
+      const mi = movieIdentityFromFile(f);
+      if (!mi.clear || !mi.title || !mi.year) continue;
+      const k = `${normalizeMovieKey(mi.title)}_${mi.year}`;
+      if (!movieCands.has(k)) movieCands.set(k, []);
+      movieCands.get(k).push(f);
+    }
+    for (const list of movieCands.values()) {
+      if (list.length !== 1) continue;
+      const f = list[0];
+      f.identifiedAsMovie = true;
+      f.season = null;
+      f.episode = null;
+    }
     // Procesar en orden cronológico por messageId para agrupar episodios que van seguidos
     const sortedDetectedFiles = [...detectedFiles].filter(f => !f.identifiedAsMovie).sort((a, b) => (Number(a.messageId) || 0) - (Number(b.messageId) || 0) || ((a.date || 0) - (b.date || 0)));
     const numberedSeriesMap = detectNumberedSeriesMap(detectedFiles);
@@ -438,10 +481,12 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
         fileSeriesName = prefixCandidate;
       } else if (f.rawCaption || f.caption) {
         const rawCap = f.rawCaption || f.caption;
-        const capSeries = seriesNameFromFile(rawCap);
+        // Solo la primera línea con texto: antes se juntaba todo el caption ("Danny Boy (2021) Un chico…")
+        const capFirstLine = String(rawCap).split(/\r?\n/).map(l => l.trim()).find(l => /\p{L}/u.test(l)) || '';
+        const capSeries = seriesNameFromFile(capFirstLine);
         if (isValidSeriesCandidate(capSeries)) {
           fileSeriesName = capSeries;
-          const capYear = extractTitleAndYear(rawCap).year;
+          const capYear = extractTitleAndYear(capFirstLine).year;
           if (capYear && !f.yearHint) f.yearHint = capYear;
         } else {
           const capCand = extractTitlesFromCaption(rawCap)[0];
@@ -604,6 +649,7 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
     for (const f of detectedFiles.filter(x => x.identifiedAsMovie)) {
       const mId = `${virtualId}:${f.messageId}`;
       const savedMeta = resolveExternalMetadata(mId, f.tmdbId, [f], virtualId, metadataMap);
+      const mIdent = movieIdentityFromFile(f);
       const movieObj = {
         id: mId,
         tipo: 'pelicula',
@@ -611,8 +657,8 @@ export function buildTitlesForExternalChannel(channelRecord, detectedFiles, meta
         isCollection: savedMeta?.type === 'collection' || Boolean(savedMeta?.collection),
         collection: savedMeta?.collection || null,
         grupo: groupName,
-        nombre: savedMeta?.name || savedMeta?.title || extractTitleAndYear(f.captionFileName || f.fileName || f.label || '').title || f.label,
-        yearHint: savedMeta?.year || null,
+        nombre: savedMeta?.name || savedMeta?.title || mIdent.title || f.label,
+        yearHint: savedMeta?.year || mIdent.year || null,
         origen: { tipo: 'externo', channelId: String(virtualId), messageId: f.messageId },
         channel: { ...channelRecord, category: 'Películas' },
         archivos: [f],

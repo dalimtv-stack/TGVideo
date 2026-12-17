@@ -2,7 +2,11 @@ package com.tgvideo.app;
 
 import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
+import android.content.ComponentCallbacks2;
 import android.content.Context;
+import android.content.res.Configuration;
+import android.os.Debug;
+import android.os.PowerManager;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.os.Build;
@@ -107,6 +111,24 @@ public class ExoPlayerPlugin extends Plugin {
     private long tickLastAt = 0;
     private long tickExpectedMs = 0;
 
+    // v0.9.84: informe de salud cada 15 s mientras hay vídeo (memoria de la app y del equipo, disco,
+    // recolector de basura, temperatura) y avisos de Android al instante (onTrimMemory, memoria baja,
+    // temperatura). Sirve para ver qué pasa justo antes de un bloqueo en teles justas como la Mi TV.
+    private static final long HEALTH_INTERVAL_MS = 15000;
+    private Runnable healthRunnable;
+    private ComponentCallbacks2 memoryCallbacks;
+    private Object thermalListener; // PowerManager.OnThermalStatusChangedListener (Android 10+)
+    private int warnTrimCount = 0;   // avisos onTrimMemory desde el último informe
+    private int warnTrimWorst = 0;   // el nivel más grave recibido en ese tiempo
+    private int warnLowMemCount = 0;
+    private long healthLastGcCount = -1;
+    private long healthLastGcTimeMs = -1;
+    private long healthLastBlockingGcMs = -1;
+    private int healthDroppedFrames = 0; // fotogramas descartados desde el último informe
+    private int healthUiLagCount = 0;
+    private long healthUiLagMaxMs = 0;
+    private long healthSeq = 0;
+
     // Búfer ampliado para archivos grandes
     private static final long BIG_FILE_BYTES = 4L * 1024L * 1024L * 1024L; // > 4 GB
     private static final int BIG_TARGET_BUFFER_BYTES = 256 * 1024 * 1024;  // 256 MB
@@ -154,7 +176,225 @@ public class ExoPlayerPlugin extends Plugin {
         } catch (Throwable t) {
             Log.w(TAG, "No se pudo vigilar el motor de la web: " + t.getMessage());
         }
+        registerAndroidWarnings();
         Log.d(TAG, "ExoPlayerPlugin cargado");
+    }
+
+    // ---------------- Avisos de Android y salud cada 15 s ----------------
+
+    private static String trimLevelName(int level) {
+        switch (level) {
+            case ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE: return "RUNNING_MODERATE (memoria del equipo algo baja)";
+            case ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW: return "RUNNING_LOW (memoria del equipo baja)";
+            case ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL: return "RUNNING_CRITICAL (memoria del equipo crítica, Android va a cerrar procesos)";
+            case ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN: return "UI_HIDDEN (la app ha pasado a segundo plano)";
+            case ComponentCallbacks2.TRIM_MEMORY_BACKGROUND: return "BACKGROUND";
+            case ComponentCallbacks2.TRIM_MEMORY_MODERATE: return "MODERATE";
+            case ComponentCallbacks2.TRIM_MEMORY_COMPLETE: return "COMPLETE (la app es la siguiente en cerrarse)";
+            default: return "nivel " + level;
+        }
+    }
+
+    private static String thermalName(int status) {
+        switch (status) {
+            case 0: return "normal";
+            case 1: return "templado (LIGHT)";
+            case 2: return "caliente (MODERATE)";
+            case 3: return "muy caliente (SEVERE): el sistema reduce rendimiento";
+            case 4: return "crítico (CRITICAL)";
+            case 5: return "emergencia (EMERGENCY)";
+            case 6: return "apagado inminente (SHUTDOWN)";
+            default: return "estado " + status;
+        }
+    }
+
+    private void sendAndroidWarning(String kind, int level, String text) {
+        Log.w(TAG, "Aviso de Android [" + kind + "]: " + text);
+        JSObject ev = new JSObject();
+        ev.put("type", "androidWarning");
+        ev.put("kind", kind);
+        ev.put("level", level);
+        ev.put("text", text);
+        ev.put("playing", player != null && player.getPlayWhenReady());
+        if (player != null) ev.put("positionMs", player.getCurrentPosition());
+        putMemory(ev);
+        Runtime rt = Runtime.getRuntime();
+        ev.put("javaUsedMB", (rt.totalMemory() - rt.freeMemory()) >> 20);
+        ev.put("javaMaxMB", rt.maxMemory() >> 20);
+        if (diskBuffer != null) ev.put("diskAheadMB", diskBuffer.aheadOfReader() / 1048576.0);
+        try { notifyListeners("onPerformanceMetric", ev); } catch (Exception ignored) {}
+    }
+
+    /** Avisos que manda Android (memoria y temperatura): se registran una vez al cargar el plugin. */
+    private void registerAndroidWarnings() {
+        try {
+            memoryCallbacks = new ComponentCallbacks2() {
+                @Override
+                public void onTrimMemory(int level) {
+                    warnTrimCount++;
+                    warnTrimWorst = Math.max(warnTrimWorst, level);
+                    sendAndroidWarning("trimMemory", level, trimLevelName(level));
+                }
+
+                @Override
+                public void onLowMemory() {
+                    warnLowMemCount++;
+                    sendAndroidWarning("lowMemory", 0, "onLowMemory: el equipo se ha quedado sin memoria");
+                }
+
+                @Override
+                public void onConfigurationChanged(Configuration newConfig) { /* sin uso */ }
+            };
+            getContext().getApplicationContext().registerComponentCallbacks(memoryCallbacks);
+        } catch (Throwable t) {
+            Log.w(TAG, "No se pudieron vigilar los avisos de memoria: " + t.getMessage());
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    PowerManager.OnThermalStatusChangedListener l = status -> {
+                        if (status >= 1) sendAndroidWarning("thermal", status, "Temperatura: " + thermalName(status));
+                    };
+                    pm.addThermalStatusListener(getContext().getMainExecutor(), l);
+                    thermalListener = l;
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "No se pudo vigilar la temperatura: " + t.getMessage());
+            }
+        }
+    }
+
+    private void unregisterAndroidWarnings() {
+        try {
+            if (memoryCallbacks != null) getContext().getApplicationContext().unregisterComponentCallbacks(memoryCallbacks);
+        } catch (Throwable ignored) {}
+        memoryCallbacks = null;
+        if (Build.VERSION.SDK_INT >= 29 && thermalListener != null) {
+            try {
+                PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+                if (pm != null) pm.removeThermalStatusListener((PowerManager.OnThermalStatusChangedListener) thermalListener);
+            } catch (Throwable ignored) {}
+        }
+        thermalListener = null;
+    }
+
+    private static long runtimeStatLong(String key) {
+        if (Build.VERSION.SDK_INT < 23) return -1;
+        try {
+            String v = Debug.getRuntimeStat(key);
+            return v != null ? Long.parseLong(v) : -1;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /** Foto de la salud de la app y del equipo (se envía cada 15 s mientras hay vídeo). */
+    private void sendHealthReport() {
+        JSObject ev = new JSObject();
+        ev.put("type", "health");
+        ev.put("seq", ++healthSeq);
+        Runtime rt = Runtime.getRuntime();
+        ev.put("javaUsedMB", (rt.totalMemory() - rt.freeMemory()) >> 20);
+        ev.put("javaMaxMB", rt.maxMemory() >> 20);
+        ev.put("nativeHeapMB", Debug.getNativeHeapAllocatedSize() >> 20);
+        try {
+            ActivityManager am = (ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            am.getMemoryInfo(mi);
+            ev.put("availMemMB", mi.availMem >> 20);
+            ev.put("totalMemMB", mi.totalMem >> 20);
+            ev.put("thresholdMB", mi.threshold >> 20); // por debajo de esto Android empieza a cerrar apps
+            ev.put("lowMemory", mi.lowMemory);
+            ev.put("memoryClassMB", am.getMemoryClass());
+            ev.put("largeMemoryClassMB", am.getLargeMemoryClass());
+        } catch (Exception ignored) {}
+        // Recolector de basura: si se dispara, la app se para a ratos (bloqueos del mando y del vídeo)
+        long gcCount = runtimeStatLong("art.gc.gc-count");
+        long gcTime = runtimeStatLong("art.gc.gc-time");
+        long blockingGc = runtimeStatLong("art.gc.blocking-gc-time");
+        if (gcCount >= 0 && healthLastGcCount >= 0) ev.put("gcCount", gcCount - healthLastGcCount);
+        if (gcTime >= 0 && healthLastGcTimeMs >= 0) ev.put("gcMs", gcTime - healthLastGcTimeMs);
+        if (blockingGc >= 0 && healthLastBlockingGcMs >= 0) ev.put("blockingGcMs", blockingGc - healthLastBlockingGcMs);
+        healthLastGcCount = gcCount;
+        healthLastGcTimeMs = gcTime;
+        healthLastBlockingGcMs = blockingGc;
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+                if (pm != null) ev.put("thermal", pm.getCurrentThermalStatus());
+            } catch (Exception ignored) {}
+        }
+        try { ev.put("cacheFreeMB", getContext().getCacheDir().getUsableSpace() >> 20); } catch (Exception ignored) {}
+        if (player != null) {
+            long cur = player.getCurrentPosition();
+            ev.put("positionMs", cur);
+            ev.put("memAheadMs", Math.max(0, player.getBufferedPosition() - cur));
+            int st = player.getPlaybackState();
+            ev.put("state", st == Player.STATE_BUFFERING ? "buffering" : st == Player.STATE_READY ? "ready" : st == Player.STATE_ENDED ? "ended" : "idle");
+            ev.put("playing", player.isPlaying());
+            ev.put("isLoading", player.isLoading());
+        }
+        ev.put("bufferMode", bufferMode);
+        if (diskBuffer != null) {
+            ev.put("diskAheadMB", diskBuffer.aheadOfReader() / 1048576.0);
+            ev.put("diskSpeedMBps", diskBuffer.speedBytesPerSec() / 1048576.0);
+            ev.put("diskStalledMs", diskBuffer.stalledMs());
+        }
+        ev.put("droppedFrames", healthDroppedFrames);
+        ev.put("uiLagCount", healthUiLagCount);
+        ev.put("uiLagMaxMs", healthUiLagMaxMs);
+        ev.put("trimCount", warnTrimCount);
+        ev.put("trimWorst", warnTrimWorst);
+        ev.put("lowMemCount", warnLowMemCount);
+        healthDroppedFrames = 0;
+        healthUiLagCount = 0;
+        healthUiLagMaxMs = 0;
+        warnTrimCount = 0;
+        warnTrimWorst = 0;
+        warnLowMemCount = 0;
+        // La lectura de memoria real del proceso puede tardar decenas de ms en una tele lenta:
+        // se hace fuera del hilo principal para que el propio informe no bloquee el mando ni el vídeo.
+        new Thread(() -> {
+            long t0 = SystemClock.uptimeMillis();
+            try {
+                // Memoria real de todo el proceso (Java + nativa + motor de la web + gráficos). Tarda pocos ms.
+                Debug.MemoryInfo dmi = new Debug.MemoryInfo();
+                Debug.getMemoryInfo(dmi);
+                ev.put("pssMB", dmi.getTotalPss() >> 10);
+                if (Build.VERSION.SDK_INT >= 23) {
+                    String gfx = dmi.getMemoryStat("summary.graphics");
+                    if (gfx != null) ev.put("graphicsMB", Long.parseLong(gfx) >> 10);
+                    String code = dmi.getMemoryStat("summary.native-heap");
+                    if (code != null) ev.put("nativePssMB", Long.parseLong(code) >> 10);
+                }
+            } catch (Exception ignored) {}
+            ev.put("probeMs", SystemClock.uptimeMillis() - t0);
+            Log.i(TAG, "Salud: " + ev.toString());
+            try { notifyListeners("onPerformanceMetric", ev); } catch (Exception ignored) {}
+        }, "TGVideoHealth").start();
+    }
+
+    private void startHealthTimer() {
+        stopHealthTimer();
+        if (progressHandler == null) return;
+        healthLastGcCount = -1;
+        healthLastGcTimeMs = -1;
+        healthLastBlockingGcMs = -1;
+        healthRunnable = new Runnable() {
+            @Override
+            public void run() {
+                try { sendHealthReport(); } catch (Throwable t) { Log.w(TAG, "Informe de salud fallido: " + t.getMessage()); }
+                if (progressHandler != null && healthRunnable == this) progressHandler.postDelayed(this, HEALTH_INTERVAL_MS);
+            }
+        };
+        // Primera foto a los 2 s (justo al empezar), luego cada 15 s
+        progressHandler.postDelayed(healthRunnable, 2000);
+    }
+
+    private void stopHealthTimer() {
+        if (progressHandler != null && healthRunnable != null) progressHandler.removeCallbacks(healthRunnable);
+        healthRunnable = null;
     }
 
     // ---------------- Cierres inesperados (para el log de depuración) ----------------
@@ -670,6 +910,7 @@ public class ExoPlayerPlugin extends Plugin {
 
             @Override
             public void onDroppedVideoFrames(EventTime eventTime, int droppedFrames, long elapsedMs) {
+                healthDroppedFrames += droppedFrames;
                 if (droppedFrames > 10) {
                     Log.w(TAG, "Frames descartados detectados: " + droppedFrames + " en " + elapsedMs + " ms");
                     // v0.9.71: también al log de la app (el decodificador que no da abasto se nota como desfase)
@@ -1125,6 +1366,8 @@ public class ExoPlayerPlugin extends Plugin {
                     if (late >= UI_LAG_REPORT_MS) {
                         // El hilo principal estuvo bloqueado: mando, barra de tiempo y avisos se paran
                         Log.w(TAG, "Hilo principal bloqueado " + late + " ms");
+                        healthUiLagCount++;
+                        healthUiLagMaxMs = Math.max(healthUiLagMaxMs, late);
                         JSObject ev = new JSObject();
                         ev.put("type", "uiLag");
                         ev.put("ms", late);
@@ -1173,12 +1416,14 @@ public class ExoPlayerPlugin extends Plugin {
             }
         };
         progressHandler.post(progressRunnable);
+        startHealthTimer();
     }
 
     private void stopProgressTimer() {
         if (progressHandler != null && progressRunnable != null) {
             progressHandler.removeCallbacks(progressRunnable);
         }
+        stopHealthTimer();
     }
 
     private void stopPlayback() {
@@ -1210,6 +1455,7 @@ public class ExoPlayerPlugin extends Plugin {
     protected void handleOnDestroy() {
         super.handleOnDestroy();
         stopPlayback();
+        unregisterAndroidWarnings();
         if (streamServer != null) {
             streamServer.stop();
         }
