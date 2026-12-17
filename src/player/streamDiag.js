@@ -55,6 +55,7 @@ function render() {
     lines.push(`Listo por delante: ${s.aheadMB} MB · caché ${s.cached} trozos`);
     lines.push(`Esperas del reproductor: ${s.starved} (${s.starvedMs} ms)`);
     lines.push(`Lag JS (CPU): ${s.lagMs} / máx ${s.lagMaxMs} ms · errores ${s.errors ?? 0}`);
+    if (s.gateLimit != null) lines.push(`Descargas a la vez: ${s.gateLimit} · Telegram pidió esperar ${s.tgWaits ?? 0}`);
     const t = Date.now();
     if (t - lastLogAt >= 5000) {
       lastLogAt = t;

@@ -22,11 +22,15 @@
 // (4 conexiones nuevas, initConnection…) y el anterior quedaba sin cerrar. Ahora solo borra su propia
 // entrada y un grupo cerrado no vuelve a programar nada. También expone el estado de las conexiones
 // para Ajustes > Desarrollador > Estado Telegram (getSenderPoolStats / pingSenderPools).
+//
+// v0.9.89 — sin peticiones de respaldo durante 20 s después de que Telegram pida esperar (log del 17/12:
+// duplicaban peticiones justo cuando Telegram estaba frenando). El límite común está en tgRateGate.js.
 import bigInt from 'big-integer';
 import { Api, utils } from 'telegram';
 import { MTProtoSender } from 'telegram/network';
 import { LAYER } from 'telegram/tl/AllTLObjects';
 import { getLoadProfile } from '../settings/loadMode.js';
+import { recentFlood } from './tgRateGate.js';
 
 const POOL_SIZE = 4;              // conexiones por DC
 const IDLE_CLOSE_MS = 60000;      // se cierran tras 1 min sin uso
@@ -282,6 +286,8 @@ export async function downloadChunkPooled(client, info, offset, limit, maxTimeou
     if (pool.lanes.length > 1) {
       hedgeTimer = setTimeout(() => {
         if (done || pool.hedges >= MAX_HEDGES) return;
+        // v0.9.89: si Telegram acaba de pedir calma, una petición duplicada solo provoca otra espera.
+        if (recentFlood(client)) return;
         const other = pickLane(pool, lane);
         if (!other) return;
         pool.hedges++;

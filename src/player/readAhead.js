@@ -18,9 +18,14 @@
 // Misma API que antes (CHUNK, createChunkStore, sliceChunks): stream.js y multiPartStream.js no cambian.
 // fetchChunk recibe ahora (idx, lane); lane es 0 mientras `lanes` = 1 y permite repartir luego los
 // trozos entre varias conexiones sin tocar este archivo.
+//
+// v0.9.89 — fetchChunk recibe un tercer argumento `urgent` (true = lo espera el reproductor ahora mismo).
+// Las descargas pasan por tgRateGate.js, que empieza con 4 a la vez y para todo si Telegram pide esperar;
+// la precarga de aquí no lanza más de lo que ese límite deja (antes 8 por almacén + otros almacenes).
 
 import { TG_CHUNK } from './tgDownloadPool.js';
 import { getLoadProfile } from '../settings/loadMode.js';
+import { currentLimit, getGateStats, setGateBypass } from './tgRateGate.js';
 
 export const CHUNK = TG_CHUNK;          // 512 KB: tamaño de petición que admite iterDownload de GramJS
 
@@ -143,10 +148,15 @@ function report(t) {
   stats.aheadMB = info ? +((info.aheadChunks * CHUNK) / 1e6).toFixed(1) : 0;
   stats.starved = win.starved;
   stats.starvedMs = Math.round(win.starvedMs);
+  const gate = getGateStats();
+  stats.gateLimit = gate.limit;
+  stats.tgWaits = gate.floods - (win.floodsAt ?? gate.floods);
+  win.floodsAt = gate.floods;
   if (win.bytes > 0 || win.starved > 0) {
     console.info(`[stream] ${stats.mBps} MB/s (${stats.mbps} Mbps; por segundo ${stats.minMBps}-${stats.maxMBps}) · `
       + `latencia ${stats.latencyMs} ms · en vuelo ${stats.inflight} · listo por delante ${stats.aheadMB} MB · `
-      + `lag JS ${stats.lagMs}/${stats.lagMaxMs} ms · esperas del reproductor ${stats.starved} (${stats.starvedMs} ms)`);
+      + `lag JS ${stats.lagMs}/${stats.lagMaxMs} ms · esperas del reproductor ${stats.starved} (${stats.starvedMs} ms) · `
+      + `a la vez ${stats.gateLimit} · Telegram pidió esperar ${stats.tgWaits}`);
   }
   win.bytes = 0; win.n = 0; win.latSum = 0; win.since = t; win.sec = []; win.starved = 0; win.starvedMs = 0;
   lagSum = 0; lagN = 0; lagMax = 0;
@@ -232,10 +242,10 @@ export function createChunkStore(fetchChunk, totalSize) {
   }
 
   // ---- descarga ----
-  function start(idx) {
+  function start(idx, urgent = false) {
     inflight++;
     const t0 = now();
-    const p = Promise.resolve().then(() => fetchChunk(idx, idx % T.lanes));
+    const p = Promise.resolve().then(() => fetchChunk(idx, idx % T.lanes, urgent));
     cache.set(idx, p);
     p.then((d) => {
       const n = d?.length || 0;
@@ -276,7 +286,10 @@ export function createChunkStore(fetchChunk, totalSize) {
 
   function pump() {
     if (closed || benchActive) return;
-    const limit = demanded ? T.concurrency : Math.min(BACKGROUND_CONCURRENCY, T.concurrency);
+    // Límite común de tgRateGate.js (4 al empezar, menos si Telegram pide esperar): no tiene sentido
+    // poner más en cola, solo retrasaría lo que pide el reproductor.
+    const cap = Math.max(1, Math.min(T.concurrency, currentLimit()));
+    const limit = demanded ? cap : Math.min(BACKGROUND_CONCURRENCY, cap);
     while (inflight < limit) {
       const idx = nextToFetch();
       if (idx < 0) break;
@@ -295,7 +308,7 @@ export function createChunkStore(fetchChunk, totalSize) {
       if (!c) c = addCursor(idx, T.aheadChunks);
       c.pos = idx; c.count = T.aheadChunks; c.t = touch;
       const wasReady = ready.has(idx);
-      const p = cache.get(idx) || start(idx);
+      const p = cache.get(idx) || start(idx, true);
       if (!wasReady) {
         const t0 = now();
         p.then(() => {
@@ -317,7 +330,7 @@ export function createChunkStore(fetchChunk, totalSize) {
     /** Lectura puntual (capítulos, índices): usa la caché si ya está, sin mover la ventana de precarga. */
     peek(idx) {
       if (closed) return Promise.resolve(new Uint8Array(0));
-      return cache.get(idx) || Promise.resolve().then(() => fetchChunk(idx, idx % T.lanes));
+      return cache.get(idx) || Promise.resolve().then(() => fetchChunk(idx, idx % T.lanes, false));
     },
     pump,
     /** Cuántos trozos quedan por precargar (para encadenar con la siguiente parte). */
@@ -394,6 +407,7 @@ if (typeof window !== 'undefined') {
       throw new Error('el vídeo seguía reproduciéndose; ponlo en pausa y repite la prueba');
     }
     benchActive = true;
+    setGateBypass(true);   // la prueba mide la concurrencia pedida, sin el límite común
     const waitUntil = now() + 20000;
     while (now() < waitUntil && [...stores].some(s => s.info().inflight > 0)) {
       await new Promise(r => setTimeout(r, 250));
@@ -439,6 +453,7 @@ if (typeof window !== 'undefined') {
     }
     } finally {
       benchActive = false;
+      setGateBypass(false);
       for (const s of stores) s.pump();
     }
     console.table(rows);

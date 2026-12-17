@@ -41,15 +41,16 @@ function listen() {
   });
 }
 
-function fetchPartWithRetry(s, idx) {
+function fetchPartWithRetry(s, idx, urgent = false) {
   return fetchTelegramChunk({
     client: s.client, media: s.media, idx, fileSize: s.size,
-    isClosed: () => s.closed, label: 'stream',
+    isClosed: () => s.closed, label: 'stream', urgent,
   });
 }
 
 function getStore(s) {
-  if (!s.store) s.store = createChunkStore((idx) => fetchPartWithRetry(s, idx), s.size);
+  // urgent (v0.9.89): el trozo lo espera el reproductor; pasa delante de la precarga (tgRateGate.js)
+  if (!s.store) s.store = createChunkStore((idx, _lane, urgent) => fetchPartWithRetry(s, idx, urgent), s.size);
   return s.store;
 }
 

@@ -101,10 +101,11 @@ function storeOf(s, part) {
     // isClosed mira ESTE almacén: si se libera la parte, sus descargas en curso se abandonan en el
     // siguiente reintento en vez de seguir gastando la conexión con datos que nadie va a usar.
     let st = null;
-    st = createChunkStore((idx) => fetchTelegramChunk({
+    // urgent (v0.9.89): el trozo lo espera el reproductor; pasa delante de la precarga (tgRateGate.js)
+    st = createChunkStore((idx, _lane, urgent) => fetchTelegramChunk({
       client: s.client, media: part.media, idx, fileSize: part.size,
       isClosed: () => s.closed || !st || st.isClosed(),
-      label: `multiPartStream parte ${part.partNumber}`,
+      label: `multiPartStream parte ${part.partNumber}`, urgent: !!urgent,
     }), part.size);
     part.store = st;
   }

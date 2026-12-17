@@ -19,9 +19,14 @@
 //  - la conexión se rehace también si llevamos 15 s sin ningún bloque bueno y hay 2 fallos seguidos;
 //  - solo se espera a reconectar el cliente principal en el último intento (ruta clásica de GramJS),
 //    y como mucho 8 s.
+//
+// v0.9.89 — cada intento pide turno a tgRateGate.js (4 descargas a la vez al empezar, para todos los
+// vídeos y partes juntos). Un FLOOD_WAIT ya no hace esperar a cada bloque por su cuenta: se apunta en
+// tgRateGate.js, que para todas las descargas el tiempo pedido una sola vez y las reanuda poco a poco.
 import bigInt from 'big-integer';
 import { ensureConnected, resetExportedSenders } from '../core/telegram.js';
 import { fileInfoOf, downloadChunkPooled, resetSenderPools, floodWaitSeconds } from './tgSenderPool.js';
+import { acquire, release, noteFlood } from './tgRateGate.js';
 
 export const TG_CHUNK = 512 * 1024;
 const REQUEST_TIMEOUT_MS = 30000;     // plazo MÁXIMO; con conexiones paralelas el real se adapta (8-30 s)
@@ -31,7 +36,7 @@ const MIN_RESET_INTERVAL_MS = 20000;
 const STALL_RESET_MS = 15000;         // sin ningún bloque bueno en este tiempo…
 const STALL_RESET_FAILS = 2;          // …bastan 2 fallos seguidos para rehacer la conexión
 const MAIN_RECONNECT_WAIT_MS = 8000;  // espera máxima a que el cliente principal reconecte
-const MAX_FLOOD_WAITS = 4;            // esperas FLOOD_WAIT por bloque que no consumen intentos
+const MAX_FLOOD_WAITS = 8;            // esperas FLOOD_WAIT por bloque que no consumen intentos (la pausa es común)
 const MAX_FLOOD_WAIT_S = 30;          // una espera mayor ya no se aguanta durante la reproducción
 
 const health = new WeakMap(); // client -> { fails, lastReset, resetting }
@@ -102,13 +107,18 @@ async function maybeResetConnection(client, label) {
  * Descarga un bloque de 512 KiB con reintentos.
  * Mantiene la misma firma para stream.js y multiPartStream.js.
  */
-export async function fetchTelegramChunk({ client, media, idx, fileSize, isClosed, label = 'stream' }) {
+export async function fetchTelegramChunk({ client, media, idx, fileSize, isClosed, label = 'stream', urgent = false }) {
   const closed = isClosed || (() => false);
   const h = healthOf(client);
   let floods = 0;
   for (let attempt = 1; attempt <= RETRIES; attempt++) {
     if (closed()) return new Uint8Array(0);
+    // Turno común con el resto de descargas (tgRateGate.js); false = se cerró mientras esperaba
+    if (!(await acquire(client, { urgent, isClosed: closed }))) return new Uint8Array(0);
+    let held = true;
+    const done = () => { if (held) { held = false; release(client); } };
     try {
+      if (closed()) { done(); return new Uint8Array(0); }
       if (h.resetting) await h.resetting;
       const last = attempt === RETRIES;
       // Las conexiones extra (tgSenderPool.js) no dependen del cliente principal: solo el último intento,
@@ -118,10 +128,12 @@ export async function fetchTelegramChunk({ client, media, idx, fileSize, isClose
       }
       // El último intento va por la ruta clásica de GramJS por si el problema es de las conexiones extra.
       const data = await downloadChunk(client, media, idx, fileSize, closed, last);
+      done();
       h.fails = 0;
       h.lastOk = Date.now();
       return data;
     } catch (err) {
+      done();
       if (closed()) return new Uint8Array(0);
       // FLOOD_WAIT («A wait of N seconds is required»): se espera EXACTAMENTE lo que pide Telegram y se
       // repite el mismo bloque. No es un fallo de conexión: antes contaba como tal, se reintentaba antes
@@ -130,8 +142,9 @@ export async function fetchTelegramChunk({ client, media, idx, fileSize, isClose
       if (flood > 0 && flood <= MAX_FLOOD_WAIT_S && floods < MAX_FLOOD_WAITS) {
         floods++;
         attempt--;                    // no consume intento
-        console.warn(`[${label}] Telegram pide esperar ${flood} s (bloque ${idx}); se reanuda después.`);
-        await new Promise(resolve => setTimeout(resolve, flood * 1000 + 150 + Math.random() * 350));
+        // La espera la hace tgRateGate.js para TODAS las descargas a la vez: el siguiente acquire()
+        // no da turno hasta que pase. Así no vuelven todas juntas a provocar otra espera.
+        noteFlood(client, flood, label);
         continue;
       }
       h.fails++;
