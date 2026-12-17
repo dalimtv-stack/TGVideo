@@ -339,6 +339,11 @@ jobs:
           shutil.copyfile("native/android/DiskBuffer.java", disk_buffer_file)
           print("DiskBuffer.java copiado desde native/android/.")
 
+          # SystemStats.java (datos de /proc para el informe de salud; lo usa ExoPlayerPlugin)
+          system_stats_file = os.path.join(java_pkg_dir, "SystemStats.java")
+          shutil.copyfile("native/android/SystemStats.java", system_stats_file)
+          print("SystemStats.java copiado desde native/android/.")
+
           # AppUpdaterPlugin: una sola fuente en native/android/ (también la usa scripts/prepare-android.js)
           updater_plugin_file = os.path.join(java_pkg_dir, "AppUpdaterPlugin.java")
           shutil.copyfile("native/android/AppUpdaterPlugin.java", updater_plugin_file)
