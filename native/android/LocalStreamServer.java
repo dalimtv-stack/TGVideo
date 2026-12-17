@@ -68,6 +68,9 @@ public class LocalStreamServer {
         ThreadFactory tf = r -> {
             Thread t = new Thread(r, "TGVideo-Stream-" + n.incrementAndGet());
             t.setDaemon(true);
+            // v0.9.83: por debajo del hilo que reproduce (como el del archivo temporal): pasar bloques
+            // al reproductor puede esperar unos milisegundos; el sonido y la imagen no
+            t.setPriority(Thread.NORM_PRIORITY - 1);
             return t;
         };
         return Executors.newCachedThreadPool(tf);

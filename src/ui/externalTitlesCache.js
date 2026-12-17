@@ -464,7 +464,8 @@ export function getEpisodeSeriesMove(fileOrKey) {
   }
 
   const f = fileOrKey;
-  if (f.seriesMove) return f.seriesMove;
+  // v0.9.82: primero lo guardado (puede venir de otro equipo y ser más nuevo); la copia pegada al
+  // archivo (f.seriesMove, también en ext_files_*) solo si no hay nada guardado
   if (f.key && seriesMovesMap.has(f.key)) return seriesMovesMap.get(f.key);
 
   const chId = String(f.channelId || f.channel?.id || "").trim();
@@ -476,6 +477,7 @@ export function getEpisodeSeriesMove(fileOrKey) {
       || seriesMovesMap.get(`ext-${rawCh}:${msgId}`);
     if (cand) return cand;
   }
+  if (f.seriesMove) return f.seriesMove;
   // Antes también se buscaba por nombre de archivo a secas. Eso hacía que un episodio llamado
   // igual en OTRA serie u otro canal (p. ej. «Capítulo 1.avi») se arrastrara a la serie destino
   // de una reubicación: era una de las causas de series distintas fusionadas. Ahora solo cuenta
@@ -497,6 +499,10 @@ export async function saveEpisodeSeriesMove({ file, sourceTitle, targetTitle, ta
   const moveData = {
     targetTitleId: targetId,
     targetTitleName: targetName,
+    // v0.9.82: ficha TMDB y año del destino. Con dos series que se llaman igual (p. ej.
+    // «Historias para no dormir» de 1966 y de 2021) el nombre no basta para saber cuál es.
+    targetTmdbId: seriesTmdbOf(targetTitle) || null,
+    targetYear: seriesYearOf(targetTitle) || null,
     sourceTitleId: sourceTitle ? String(sourceTitle.id || "") : null,
     sourceTitleName: sourceTitle ? String(sourceTitle.nombre || "") : null,
     season: s,
@@ -580,137 +586,198 @@ export async function saveEpisodeSeriesMove({ file, sourceTitle, targetTitle, ta
   return moveData;
 }
 
-/**
- * Filtra y consolida los episodios de una serie respetando las reubicaciones manuales:
- * - Excluye episodios que hayan sido movidos a otra serie.
- * - Incorpora episodios que hayan sido movidos hacia esta serie desde otras del mismo canal o contexto.
- */
-export function filterSeriesFilesByMoves(title, channelPool = []) {
-  if (!title || !Array.isArray(title.archivos)) return title?.archivos || [];
-  if (seriesMovesMap.size === 0) {
-    try {
-      const raw = localStorage.getItem(SERIES_MOVES_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        for (const [k, v] of Object.entries(parsed)) seriesMovesMap.set(k, v);
-      }
-    } catch (_) {}
-  }
-
-  const tId = String(title.id || "").trim();
-  const tName = String(title.nombre || title.metadata?.name || title.metadata?.title || "").toLowerCase().trim();
-
-  const isMatchingThisTitle = (move) => {
-    if (!move) return false;
-    if (move.targetTitleId && String(move.targetTitleId).trim() === tId) return true;
-    if (move.targetTitleName && move.targetTitleName.toLowerCase().trim() === tName) return true;
-    return false;
-  };
-
-  const isMovedAwayFromThis = (move) => {
-    if (!move || (!move.targetTitleId && !move.targetTitleName)) return false;
-    return !isMatchingThisTitle(move);
-  };
-
-  // 1. Descartar cualquier archivo que haya sido reubicado a otra serie
-  let files = title.archivos.filter(f => {
-    const move = getEpisodeSeriesMove(f);
-    return !isMovedAwayFromThis(move);
-  });
-
-  // 2. Incorporar archivos de channelPool que hayan sido reubicados hacia esta serie
-  if (Array.isArray(channelPool) && channelPool.length > 0) {
-    const fileKeys = new Set();
-    const fileId = (f) => f.key ? String(f.key) : `${f.channelId || f.channel?.id || ""}:${f.messageId}`;
-    const addFileKey = (f) => { fileKeys.add(fileId(f)); };
-    files.forEach(addFileKey);
-
-    for (const otherTitle of channelPool) {
-      if (otherTitle === title || !Array.isArray(otherTitle.archivos)) continue;
-      for (const of of otherTitle.archivos) {
-        const move = getEpisodeSeriesMove(of);
-        if (isMatchingThisTitle(move)) {
-          const hasKey = fileKeys.has(fileId(of));
-          if (!hasKey) {
-            if (Number.isInteger(move.season)) of.season = move.season;
-            if (Number.isInteger(move.episode)) of.episode = move.episode;
-            of.seriesMove = move;
-            files.push(of);
-            addFileKey(of);
-          }
-        }
-      }
+function ensureSeriesMovesLoaded() {
+  if (seriesMovesMap.size > 0) return;
+  try {
+    const raw = localStorage.getItem(SERIES_MOVES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      for (const [k, v] of Object.entries(parsed)) seriesMovesMap.set(k, v);
     }
-  }
+  } catch (_) {}
+}
 
-  // 3. Aplicar overrides numéricos y ordenar
-  applyEpisodeOverrides(files);
+function normSeriesName(s) {
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/** Año de una serie (ficha TMDB o pista del nombre), "" si no se sabe. */
+export function seriesYearOf(t) {
+  if (!t) return "";
+  const src = t.metadata?.year || t.metadata?.first_air_date || t.metadata?.date || t.metadata?.release_date || t.yearHint || "";
+  const m = String(src).match(/(?:19|20)\d{2}/);
+  return m ? m[0] : "";
+}
+
+/** TMDB ID de una serie, "" si no tiene. */
+export function seriesTmdbOf(t) {
+  const v = t?.tmdbId ?? t?.metadata?.id;
+  return v != null && v !== "" ? String(v).trim() : "";
+}
+
+/** ¿Este título es (o absorbió al juntar fichas iguales) el título con ese id? */
+export function titleHasId(t, id) {
+  if (!t || id == null || id === "") return false;
+  const s = String(id);
+  return String(t.id) === s || (Array.isArray(t.aliasIds) && t.aliasIds.some(a => String(a) === s));
+}
+
+/** ¿Dos títulos son la misma serie? (mismo objeto, mismo id/alias o misma ficha TMDB) */
+export function sameSeries(a, b) {
+  if (!a || !b) return false;
+  if (a === b || titleHasId(a, b.id) || titleHasId(b, a.id)) return true;
+  const ta = seriesTmdbOf(a);
+  return Boolean(ta) && ta === seriesTmdbOf(b);
+}
+
+/**
+ * Serie de destino de una reubicación dentro de una lista de títulos. UNA sola, siempre la misma:
+ *  1. por ficha TMDB del destino (reubicaciones nuevas),
+ *  2. por id del destino (o un id que absorbió al juntarse con otra ficha igual),
+ *  3. solo para reubicaciones antiguas sin esos datos: por nombre, y con el año si se sabe.
+ * Antes cada parte del código buscaba por id O por nombre por su cuenta: con dos series llamadas
+ * igual el episodio acababa en las dos (duplicado) o en la que no era.
+ */
+export function resolveMoveTarget(move, titles) {
+  if (!move || !Array.isArray(titles)) return null;
+  const series = titles.filter(t => t && t.tipo === "serie");
+  if (move.targetTmdbId) {
+    const hit = series.find(t => seriesTmdbOf(t) === String(move.targetTmdbId));
+    if (hit) return hit;
+  }
+  if (move.targetTitleId) {
+    const hit = series.find(t => titleHasId(t, move.targetTitleId));
+    if (hit) return hit;
+  }
+  if (move.targetTmdbId) return null; // la serie con esa ficha no está en esta lista
+  const name = normSeriesName(move.targetTitleName || move.targetSeriesName);
+  if (!name) return null;
+  const byName = series.filter(t => normSeriesName(t.nombre) === name || normSeriesName(t.metadata?.name || t.metadata?.title) === name);
+  if (!byName.length) return null;
+  if (move.targetYear) {
+    const y = byName.find(t => seriesYearOf(t) === String(move.targetYear));
+    if (y) return y;
+  }
+  return byName[0];
+}
+
+function hasMoveTarget(move) {
+  return Boolean(move && (move.targetTmdbId || move.targetTitleId || move.targetTitleName));
+}
+
+function sameFileRef(a, b) {
+  return a === b || (a.key && b.key && a.key === b.key) ||
+    (a.messageId && b.messageId && String(a.messageId) === String(b.messageId) &&
+      String(a.channelId || a.channel?.id || "") === String(b.channelId || b.channel?.id || ""));
+}
+
+function sortEpisodes(files) {
   files.sort((a, b) =>
     ((Number(a.season) || 1) - (Number(b.season) || 1)) ||
     ((Number(a.episode) || 1) - (Number(b.episode) || 1)) ||
     ((Number(b.size) || 0) - (Number(a.size) || 0)) ||
-    (a.date - b.date)
+    ((a.date || 0) - (b.date || 0))
   );
+}
 
+function applyMoveNumbers(f, move) {
+  if (Number.isInteger(move.season)) f.season = move.season;
+  if (Number.isInteger(move.episode)) f.episode = move.episode;
+  f.seriesMove = move;
+}
+
+/**
+ * Episodios de una serie (al abrir su ficha) respetando las reubicaciones manuales:
+ * - quita los que se movieron a OTRA serie que esté en el canal,
+ * - añade los que se movieron a ESTA desde otras series del canal.
+ * El destino de cada episodio se decide con resolveMoveTarget, igual que al construir el canal.
+ */
+export function filterSeriesFilesByMoves(title, channelPool = []) {
+  if (!title || !Array.isArray(title.archivos)) return title?.archivos || [];
+  ensureSeriesMovesLoaded();
+  const pool = Array.isArray(channelPool) ? channelPool : [];
+  // La ficha abierta puede ser una copia (cuadrícula agrupada): va primero para que gane en empates
+  const lookup = pool.includes(title) ? pool : [title, ...pool];
+  const isHere = (move) => {
+    const tgt = resolveMoveTarget(move, lookup);
+    return !tgt || sameSeries(tgt, title); // destino que no está en el canal: se queda donde está
+  };
+
+  const files = title.archivos.filter(f => {
+    const move = getEpisodeSeriesMove(f);
+    return !hasMoveTarget(move) || isHere(move);
+  });
+
+  for (const other of pool) {
+    if (other === title || !Array.isArray(other.archivos) || sameSeries(other, title)) continue;
+    for (const of of other.archivos) {
+      const move = getEpisodeSeriesMove(of);
+      if (!hasMoveTarget(move) || files.some(x => sameFileRef(x, of))) continue;
+      const tgt = resolveMoveTarget(move, lookup);
+      if (tgt && sameSeries(tgt, title)) {
+        applyMoveNumbers(of, move);
+        files.push(of);
+      }
+    }
+  }
+
+  applyEpisodeOverrides(files);
+  sortEpisodes(files);
   title.archivos = files;
   return files;
 }
 
 /**
- * Aplica las reubicaciones de series a una lista de títulos en memoria.
+ * Aplica las reubicaciones de series a una lista de títulos: cada episodio movido acaba en UNA
+ * serie (la de resolveMoveTarget) y desaparece de las demás, también si antes había quedado
+ * duplicado en varias. Si la serie destino no existe (serie nueva creada al mover), se crea.
  */
 export function applySeriesMoves(titles) {
   if (!Array.isArray(titles)) return titles;
-  if (seriesMovesMap.size === 0) {
-    try {
-      const raw = localStorage.getItem(SERIES_MOVES_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        for (const [k, v] of Object.entries(parsed)) seriesMovesMap.set(k, v);
-      }
-    } catch (_) {}
-  }
+  ensureSeriesMovesLoaded();
   if (seriesMovesMap.size === 0) return titles;
 
+  const moved = [];
   for (const t of titles) {
-    if (!Array.isArray(t.archivos)) continue;
-    const toRemove = [];
+    if (!t || !Array.isArray(t.archivos)) continue;
     for (const f of t.archivos) {
       const move = getEpisodeSeriesMove(f);
-      if (move && (move.targetTitleId || move.targetTitleName)) {
-        const isCurrentTarget = String(move.targetTitleId) === String(t.id) ||
-          (t.tipo === "serie" && t.nombre && move.targetTitleName && t.nombre.toLowerCase().trim() === move.targetTitleName.toLowerCase().trim());
-        if (isCurrentTarget) continue;
-
-        toRemove.push(f);
-        let target = titles.find(x => String(x.id) === String(move.targetTitleId) || (x.tipo === "serie" && x.nombre && move.targetTitleName && x.nombre.toLowerCase().trim() === move.targetTitleName.toLowerCase().trim()));
-        if (!target) {
-          target = {
-            id: move.targetTitleId || `ext#${move.targetTitleName}`,
-            tipo: "serie",
-            nombre: move.targetTitleName || "Serie",
-            grupo: t.grupo || "Series",
-            channel: t.channel,
-            origen: t.origen,
-            archivos: [],
-            ultimoMensajeFecha: f.date || 0,
-          };
-          titles.push(target);
-        }
-        if (Number.isInteger(move.season)) f.season = move.season;
-        if (Number.isInteger(move.episode)) f.episode = move.episode;
-        f.seriesMove = move;
-        const alreadyInTarget = target.archivos.some(existing => existing === f || existing.key === f.key || (f.messageId && String(existing.messageId) === String(f.messageId)));
-        if (!alreadyInTarget) {
-          target.archivos.push(f);
-          target.archivos.sort((a, b) => ((Number(a.season) || 1) - (Number(b.season) || 1)) || ((Number(a.episode) || 1) - (Number(b.episode) || 1)) || (a.date - b.date));
-        }
-      }
-    }
-    if (toRemove.length > 0) {
-      t.archivos = t.archivos.filter(f => !toRemove.some(r => r === f || (r.key && r.key === f.key) || (r.messageId && String(r.messageId) === String(f.messageId))));
+      if (hasMoveTarget(move)) moved.push({ f, move, from: t });
     }
   }
+  if (!moved.length) return titles;
+
+  const touched = new Set();
+  for (const { f, move, from } of moved) {
+    let target = resolveMoveTarget(move, titles);
+    if (target === from) {
+      applyMoveNumbers(f, move);
+      continue;
+    }
+    if (!target) {
+      const chId = String(from.channel?.id || from.origen?.channelId || "").replace(/^ext-/, "");
+      target = {
+        id: move.targetTitleId || `${chId || "ext"}#${move.targetTitleName || "Serie"}`,
+        tipo: "serie",
+        isSaga: false,
+        nombre: move.targetTitleName || "Serie",
+        yearHint: move.targetYear || null,
+        tmdbId: move.targetTmdbId || null,
+        grupo: from.grupo || "Series",
+        channel: from.channel,
+        origen: from.origen,
+        archivos: [],
+        ultimoMensajeFecha: f.date || 0,
+      };
+      titles.push(target);
+    }
+    from.archivos = from.archivos.filter(x => !sameFileRef(x, f));
+    applyMoveNumbers(f, move);
+    if (!target.archivos.some(x => sameFileRef(x, f))) target.archivos.push(f);
+    target.ultimoMensajeFecha = Math.max(target.ultimoMensajeFecha || 0, f.date || 0);
+    touched.add(target);
+  }
+  for (const t of touched) sortEpisodes(t.archivos);
 
   return titles.filter(t => Array.isArray(t.archivos) && t.archivos.length > 0);
 }

@@ -33,6 +33,9 @@ import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.SeekParameters;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.MediaSource;
@@ -533,6 +536,11 @@ public class ExoPlayerPlugin extends Plugin {
      * Inicializa ExoPlayer con LoadControl optimizado, aceleración por hardware
      * y listeners analíticos de tiempo de respuesta.
      */
+    // Colchón de la salida de sonido (ver initExoPlayer). Por defecto Media3 usa 500 ms.
+    private static final int AUDIO_BUFFER_MIN_US = 1_000_000;
+    private static final int AUDIO_BUFFER_TARGET_US = 1_500_000;
+    private static final int AUDIO_BUFFER_MAX_US = 2_000_000;
+
     private void initExoPlayer(boolean bigFile) {
         bigBufferActive = bigFile;
         hasBeenReady = false;
@@ -592,10 +600,33 @@ public class ExoPlayerPlugin extends Plugin {
         }
 
         // 2. RenderersFactory enfocado a decodificación por hardware con MediaCodec
-        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(getContext())
+        //
+        // v0.9.83 — cortes de sonido con el búfer lleno (log MiTV 17/12: «Audio sin datos a tiempo» con
+        // 15-33 s ya cargados en memoria y cientos de MB en disco). No faltan datos: es el hilo que
+        // reproduce, que en esa tele se queda parado 0,7-1,3 s de vez en cuando, y la salida de sonido
+        // solo guardaba 500 ms. Dos cambios:
+        //  - el sonido guarda 1,5 s por delante (entre 1 y 2 s), así un parón de ~1 s ya no se oye;
+        //  - el decodificador de vídeo trabaja en su propio hilo (modo asíncrono de MediaCodec; Media3 solo
+        //    lo activa por defecto desde Android 12 y la MiTV va con Android 11). Antes cada fotograma
+        //    esperaba al decodificador dentro del mismo hilo que alimenta el sonido.
+        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(getContext()) {
+            @Override
+            protected AudioSink buildAudioSink(Context context, boolean enableFloatOutput, boolean enableAudioOutputPlaybackParams) {
+                return new DefaultAudioSink.Builder(context)
+                        .setEnableFloatOutput(enableFloatOutput)
+                        .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                        .setAudioTrackBufferSizeProvider(new DefaultAudioTrackBufferSizeProvider.Builder()
+                                .setMinPcmBufferDurationUs(AUDIO_BUFFER_MIN_US)
+                                .setTargetPcmBufferDurationUs(AUDIO_BUFFER_TARGET_US)
+                                .setMaxPcmBufferDurationUs(AUDIO_BUFFER_MAX_US)
+                                .build())
+                        .build();
+            }
+        }
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
                 .setEnableDecoderFallback(true)
-                .setMediaCodecSelector(MediaCodecSelector.DEFAULT);
+                .setMediaCodecSelector(MediaCodecSelector.DEFAULT)
+                .forceEnableMediaCodecAsynchronousQueueing();
 
         // 3. TrackSelector
         trackSelector = new DefaultTrackSelector(getContext());

@@ -2,7 +2,17 @@
 // Modal interactivo y accesible con mando TV para mover un episodio de una serie a otra serie (existente o nueva).
 import { modal } from "./settings.js";
 import { attachSpatialNav } from "./spatialNav.js";
-import { saveEpisodeSeriesMove, EXT_CHANNEL_TITLES_CACHE } from "./externalTitlesCache.js";
+import { groupTitles } from "../library/titles.js";
+import { saveEpisodeSeriesMove, EXT_CHANNEL_TITLES_CACHE, seriesYearOf, seriesTmdbOf, titleHasId, sameSeries } from "./externalTitlesCache.js";
+
+/** Nombre visible de una serie con su año entre paréntesis: «Historias para no dormir (1966)». */
+export function seriesLabel(t) {
+  const name = String(t?.metadata?.name || t?.metadata?.title || t?.nombre || "Serie").trim();
+  const year = seriesYearOf(t);
+  return year && !name.includes(`(${year})`) ? `${name} (${year})` : name;
+}
+
+const normName = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
 
 /**
  * Función centralizada y segura para ejecutar el movimiento de un episodio,
@@ -64,17 +74,25 @@ export async function executeEpisodeMove({
     }
   }
 
-  // 4. Localizar o instanciar la serie destino
-  let target = targetTitle;
-  if (!target && titlePool.length > 0) {
-    target = titlePool.find(x =>
-      (targetSeriesId && String(x.id) === String(targetSeriesId)) ||
-      (x.tipo === "serie" && x.nombre && targetSeriesName && x.nombre.toLowerCase().trim() === targetSeriesName.toLowerCase().trim())
-    );
+  // 4. Localizar o instanciar la serie destino. Por id (o ficha TMDB) del destino elegido; por nombre
+  // solo si es una serie nueva escrita a mano. Antes se aceptaba «id O nombre» y con dos series
+  // llamadas igual se cogía la primera de la lista, que podía ser la otra.
+  let target = null;
+  if (targetTitle) {
+    target = titlePool.find(x => x === targetTitle) ||
+      titlePool.find(x => x.tipo === "serie" && sameSeries(x, targetTitle)) || targetTitle;
+  } else if (targetSeriesId) {
+    target = titlePool.find(x => x.tipo === "serie" && titleHasId(x, targetSeriesId)) || null;
+  }
+  if (!target && !targetSeriesId && targetSeriesName) {
+    const same = titlePool.filter(x => x.tipo === "serie" && normName(x.metadata?.name || x.metadata?.title || x.nombre) === normName(targetSeriesName));
+    if (same.length === 1) target = same[0];
   }
 
   if (!target) {
-    const newId = targetSeriesId || (isExt ? `${cleanChId || "ext"}#${targetSeriesName}` : `custom_series_${Date.now()}`);
+    // Serie nueva: id fijo por nombre, para que mover varios episodios a «la misma serie nueva»
+    // no cree una serie distinta (de un episodio) cada vez
+    const newId = targetSeriesId || (isExt ? `${cleanChId || "ext"}#${targetSeriesName}` : `custom_series_${normName(targetSeriesName).replace(/[^a-z0-9]+/g, "_")}`);
     target = {
       id: newId,
       tipo: "serie",
@@ -166,10 +184,25 @@ export function showMoveEpisodeModal({
   const curSeason = Number.isInteger(file.season) ? file.season : (Number(file.season) || 1);
   const curEpisode = Number.isInteger(file.episode) ? file.episode : (Number(file.episode) || 1);
 
-  // Filtrar otras series disponibles en la biblioteca/canal
-  const availableSeries = (allTitles || [])
-    .filter(t => t.tipo === "serie" && String(t.id) !== String(currentTitle.id))
-    .sort((a, b) => (a.nombre || "").localeCompare(b.nombre || "", undefined, { sensitivity: "base" }));
+  // Otras series del canal/biblioteca, agrupadas IGUAL que en la cuadrícula (groupTitles).
+  // Antes la lista usaba los grupos internos sin agrupar: una serie identificada podía salir
+  // 20 veces («Historias para no dormir» de 1 episodio cada una). Se calcula al abrir el diálogo,
+  // así que tras mover episodios el recuento ya sale actualizado la siguiente vez.
+  let grouped = [];
+  try { grouped = groupTitles(allTitles || []); } catch (_) { grouped = allTitles || []; }
+  const availableSeries = [];
+  for (const t of grouped) {
+    if (!t || t.tipo !== "serie" || sameSeries(t, currentTitle)) continue;
+    const dup = availableSeries.find(x => sameSeries(x, t));
+    if (dup) {
+      if ((t.archivos?.length || 0) > (dup.archivos?.length || 0)) availableSeries[availableSeries.indexOf(dup)] = t;
+      continue;
+    }
+    availableSeries.push(t);
+  }
+  availableSeries.sort((a, b) =>
+    seriesLabel(a).localeCompare(seriesLabel(b), "es", { sensitivity: "base", numeric: true }));
+  const byId = new Map(availableSeries.map(t => [String(t.id), t]));
 
   const bodyHtml = `
     <div class="move-ep-container" style="display:flex;flex-direction:column;gap:1rem;color:#f0f0f0;">
@@ -177,7 +210,7 @@ export function showMoveEpisodeModal({
         <div style="color:#aaa;font-size:0.8rem;margin-bottom:0.25rem;">Archivo seleccionado:</div>
         <div style="word-break:break-all;font-weight:600;">${esc(currentFileName)}</div>
         <div style="margin-top:0.35rem;font-size:0.85rem;color:#64b5f6;">
-          Serie actual: <strong>${esc(currentTitle.nombre)}</strong> (T${curSeason}:E${curEpisode})
+          Serie actual: <strong>${esc(seriesLabel(currentTitle))}</strong> · T${curSeason}:E${curEpisode}
         </div>
       </div>
 
@@ -192,10 +225,10 @@ export function showMoveEpisodeModal({
         <div id="move-ep-list" style="max-height:160px;overflow-y:auto;border:1px solid #333;border-radius:6px;background:#111;padding:0.25rem;display:flex;flex-direction:column;gap:2px;">
           ${availableSeries.length === 0 ? `<div style="padding:0.75rem;text-align:center;color:#888;font-size:0.85rem;">No hay otras series cargadas aún en este canal</div>` : ""}
           ${availableSeries.map(s => `
-            <button type="button" class="move-ep-option" data-focusable data-series-id="${esc(s.id)}" data-series-name="${esc(s.nombre)}"
+            <button type="button" class="move-ep-option" data-focusable data-series-id="${esc(s.id)}" data-series-name="${esc(seriesLabel(s))}"
                  style="width:100%;text-align:left;background:transparent;border:1px solid transparent;padding:0.5rem 0.75rem;cursor:pointer;border-radius:4px;display:flex;justify-content:space-between;align-items:center;color:#fff;font-size:0.9rem;outline:none;transition:background 0.15s, border-color 0.15s;">
-              <span style="font-weight:500;">${esc(s.nombre)}</span>
-              <span style="font-size:0.75rem;color:#aaa;">${s.archivos?.length || 0} eps</span>
+              <span style="font-weight:500;">${esc(seriesLabel(s))}</span>
+              <span style="font-size:0.75rem;color:#aaa;">${seriesTmdbOf(s) ? "" : "sin identificar · "}${s.archivos?.length || 0} eps</span>
             </button>
           `).join("")}
         </div>
@@ -333,16 +366,33 @@ export function showMoveEpisodeModal({
     }
   });
 
+  const showError = (msg) => {
+    errorBox.textContent = msg;
+    errorBox.style.display = "block";
+  };
+
   submitBtn.onclick = async () => {
     const customName = newNameInput.value.trim();
-    const finalSeriesName = customName || selectedSeriesName;
-    const finalSeriesId = customName ? `custom_series_${Date.now()}` : selectedSeriesId;
+    let targetTitle = !customName && selectedSeriesId ? (byId.get(String(selectedSeriesId)) || null) : null;
 
-    if (!finalSeriesName) {
-      errorBox.textContent = "Selecciona una serie de la lista o escribe el nombre de una nueva.";
-      errorBox.style.display = "block";
+    if (customName) {
+      // Nombre escrito a mano que ya existe: si es una sola serie se usa esa; si hay varias
+      // (mismo nombre, distinto año) hay que elegir en la lista cuál es
+      const same = availableSeries.filter(t => normName(t.metadata?.name || t.metadata?.title || t.nombre) === normName(customName) || normName(seriesLabel(t)) === normName(customName));
+      if (same.length > 1) {
+        searchInput.value = customName;
+        searchInput.dispatchEvent(new Event("input"));
+        showError(`Hay ${same.length} series llamadas «${customName}». Elige en la lista la correcta (por su año).`);
+        return;
+      }
+      if (same.length === 1) targetTitle = same[0];
+    }
+
+    if (!targetTitle && !customName) {
+      showError("Selecciona una serie de la lista o escribe el nombre de una nueva.");
       return;
     }
+    const finalSeriesName = targetTitle ? (targetTitle.metadata?.name || targetTitle.metadata?.title || targetTitle.nombre) : customName;
 
     const newSeason = parseInt(seasonInput.value, 10);
     const newEpisode = parseInt(episodeInput.value, 10);
@@ -361,17 +411,12 @@ export function showMoveEpisodeModal({
     submitBtn.textContent = "Moviendo...";
 
     try {
-      let targetTitle = (allTitles || []).find(t =>
-        (finalSeriesId && String(t.id) === String(finalSeriesId)) ||
-        (t.tipo === "serie" && t.nombre?.toLowerCase().trim() === finalSeriesName.toLowerCase())
-      );
-
       if (onMoved) {
         await onMoved({
           file,
           sourceTitle: currentTitle,
           targetTitle,
-          targetSeriesId: targetTitle?.id || finalSeriesId,
+          targetSeriesId: targetTitle?.id || null,
           targetSeriesName: finalSeriesName,
           newSeason,
           newEpisode,
