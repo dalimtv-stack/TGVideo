@@ -2,6 +2,7 @@ package com.tgvideo.app;
 
 import android.util.Log;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -10,6 +11,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -94,6 +96,8 @@ public class LocalStreamServer {
     private static final long BIG_BLOCK_BYTES = 512L * 1024L;
     private static final int BLOCKS_AHEAD = 2;
     private static final int BIG_BLOCKS_AHEAD = 2;
+    // Cuerpo máximo aceptado en POST /chunk (los bloques son de 512 KB): evita reservar memoria de más
+    private static final int MAX_CHUNK_BODY_BYTES = 16 * 1024 * 1024;
 
     private static class BlockRequest {
         final String requestId;
@@ -260,7 +264,9 @@ public class LocalStreamServer {
         try {
             socket.setSoTimeout(60000);
             socket.setTcpNoDelay(true);
-            InputStream in = socket.getInputStream();
+            // v0.9.86: con búfer la cabecera se leía byte a byte directamente del socket (una llamada al
+            // sistema por byte, en cada petición); con búfer son una o dos lecturas
+            InputStream in = new BufferedInputStream(socket.getInputStream(), 4096);
             OutputStream out = socket.getOutputStream();
 
             ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
@@ -318,19 +324,23 @@ public class LocalStreamServer {
                     }
                 }
 
-                ByteArrayOutputStream bodyBuf = new ByteArrayOutputStream();
-                if (contentLength > 0) {
-                    byte[] buf = new byte[16384];
+                // v0.9.86: el cuerpo se lee directamente en un array del tamaño justo. Antes pasaba por un
+                // ByteArrayOutputStream (crece por duplicación) y toByteArray() lo copiaba otra vez: por cada
+                // bloque de 512 KB se generaban unos 2 MB de basura, a la velocidad de descarga. En una tele con
+                // 1-2 GB de RAM eso es presión constante sobre el recolector de basura.
+                byte[] body = new byte[0];
+                if (contentLength > 0 && contentLength <= MAX_CHUNK_BODY_BYTES) {
+                    body = new byte[contentLength];
                     int readTotal = 0;
                     while (readTotal < contentLength) {
-                        int r = in.read(buf, 0, Math.min(buf.length, contentLength - readTotal));
+                        int r = in.read(body, readTotal, contentLength - readTotal);
                         if (r == -1) break;
-                        bodyBuf.write(buf, 0, r);
                         readTotal += r;
                     }
+                    if (readTotal < contentLength) body = Arrays.copyOf(body, readTotal);
                 }
 
-                putChunk(reqId, bodyBuf.toByteArray());
+                putChunk(reqId, body);
                 String resp = "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                 out.write(resp.getBytes(StandardCharsets.ISO_8859_1));
                 out.flush();

@@ -49,7 +49,13 @@ final class DiskBuffer {
     private static final int BLOCK = 1024 * 1024;                       // 1 MB por bloque (y por archivo)
     private static final int FAST_RUN_BLOCKS = 4;                       // a toda velocidad: hasta 4 MB por petición
     private static final long KEEP_BEHIND_BYTES = 48L * 1024 * 1024;    // lo ya visto que se conserva (retrocesos cortos)
-    private static final long FREE_SPACE_MARGIN = 300L * 1024 * 1024;   // nunca llenar del todo el almacenamiento
+    // v0.9.86: antes solo se dejaban 300 MB libres: en una tele con poco almacenamiento el búfer se comía casi
+    // todo el espacio y el sistema (que necesita sitio para su propia caché y para la web) se arrastraba.
+    private static final long RESERVE_MIN_BYTES = 768L * 1024 * 1024;   // espacio que siempre se deja libre…
+    private static final int RESERVE_TOTAL_DIVISOR = 10;                // …o el 10 % del almacenamiento, si es mayor
+    private static final double MAX_FREE_SHARE = 0.5;                   // nunca más de la mitad del espacio libre
+    private static final long SPACE_FLOOR_BYTES = 96L * 1024 * 1024;    // mínimo que se mantiene aunque falte espacio
+    private static final int SPACE_CHECK_BLOCKS = 8;                    // cada cuántos bloques se vuelve a mirar el espacio libre
     static final long MIN_USEFUL_BYTES = 192L * 1024 * 1024;
 
     // Ritmo de descarga una vez hay colchón (para no ocupar el procesador de la tele sin necesidad)
@@ -69,10 +75,19 @@ final class DiskBuffer {
     private static final String DIR_NAME = "tgv-disk-buffer";
     private static boolean cleanedAtStart = false;
 
-    /** Bytes que se pueden usar: lo elegido en Ajustes, sin bajar de 300 MB libres en el equipo. */
+    /**
+     * Bytes que se pueden usar: lo elegido en Ajustes, sin pasar de la mitad del espacio libre y dejando
+     * siempre una reserva (768 MB o el 10 % del almacenamiento, lo que sea mayor).
+     */
     static long usableBytes(Context ctx, long wantedBytes) {
-        long free = new File(ctx.getCacheDir().getAbsolutePath()).getUsableSpace();
-        return Math.max(0, Math.min(wantedBytes, free - FREE_SPACE_MARGIN));
+        File cache = ctx.getCacheDir();
+        long free = cache.getUsableSpace();
+        long room = Math.min(free - reserveBytes(cache), (long) (free * MAX_FREE_SHARE));
+        return Math.max(0, Math.min(wantedBytes, room));
+    }
+
+    private static long reserveBytes(File f) {
+        return Math.max(RESERVE_MIN_BYTES, f.getTotalSpace() / RESERVE_TOTAL_DIVISOR);
     }
 
     private static void deleteTree(File f) {
@@ -87,10 +102,12 @@ final class DiskBuffer {
     private final String url;
     private final long totalSize;
     private final int blockCount;
-    private final long maxBytes;
-    private final long aheadBytes;
-    private final long keepBehind;
+    private final long wantedBytes;           // el límite con el que se creó (ya recortado al arrancar)
     private final File dir;
+    private final File cacheRoot;             // para volver a mirar el espacio libre mientras se descarga
+    private volatile long maxBytes;           // límite actual: baja si el equipo se queda sin espacio
+    private volatile long aheadBytes;
+    private volatile long keepBehind;
 
     /** Tabla en memoria: true = bloque completo en disco. Solo se toca con `lock` (nunca durante E/S). */
     private final boolean[] have;
@@ -110,6 +127,7 @@ final class DiskBuffer {
     private volatile boolean paused = false;    // el usuario ha pausado (no cuenta la espera inicial)
     private volatile int fastAheadSec = FAST_AHEAD_SEC;
     private volatile long nextPacedAt = 0;      // turno del siguiente bloque a ritmo
+    private int blocksSinceSpaceCheck = 0;  // solo el hilo de descarga
     private Thread thread;
 
     DiskBuffer(Context ctx, Uri uri, long totalSize, long maxBytes) {
@@ -118,9 +136,9 @@ final class DiskBuffer {
         this.totalSize = totalSize;
         this.blockCount = (int) Math.max(1, (totalSize + BLOCK - 1) / BLOCK);
         this.have = new boolean[blockCount];
-        this.maxBytes = maxBytes;
-        this.keepBehind = Math.min(KEEP_BEHIND_BYTES, maxBytes / 4);
-        this.aheadBytes = Math.max(maxBytes / 2, maxBytes - keepBehind - (long) (FAST_RUN_BLOCKS + 2) * BLOCK);
+        this.wantedBytes = maxBytes;
+        this.cacheRoot = ctx.getCacheDir();
+        applyLimit(maxBytes);
         File root = new File(ctx.getCacheDir(), DIR_NAME);
         synchronized (DiskBuffer.class) {
             if (!cleanedAtStart) {
@@ -237,6 +255,31 @@ final class DiskBuffer {
         return rate > 0 ? Math.max(PLAY_MIN_BPS, (long) (rate * PLAY_RATE_FACTOR)) : PLAY_UNKNOWN_BPS;
     }
 
+    /** Fija el límite de bytes y recalcula la ventana por delante y lo que se conserva detrás. */
+    private void applyLimit(long max) {
+        long keep = Math.min(KEEP_BEHIND_BYTES, max / 4);
+        aheadBytes = Math.max(max / 2, max - keep - (long) (FAST_RUN_BLOCKS + 2) * BLOCK);
+        keepBehind = keep;
+        maxBytes = max;
+    }
+
+    /**
+     * Vuelve a mirar el espacio libre: otras apps o descargas pueden haberlo consumido desde que empezó el
+     * vídeo (o el disco se ha llenado de golpe). El límite baja (nunca de SPACE_FLOOR_BYTES) y vuelve a
+     * subir, sin pasar de lo elegido, si el espacio se libera. makeRoom() borra lo que sobre.
+     */
+    private void recheckSpace() {
+        long free = cacheRoot.getUsableSpace();
+        long used;
+        synchronized (lock) { used = bytesOnDisk; }
+        long room = Math.min(used + free - reserveBytes(cacheRoot), (long) ((used + free) * MAX_FREE_SHARE));
+        long target = Math.max(SPACE_FLOOR_BYTES, Math.min(wantedBytes, room));
+        long cur = maxBytes;
+        if (Math.abs(target - cur) < 16L * BLOCK) return; // cambios pequeños: no se toca
+        applyLimit(target);
+        Log.w(TAG, "Límite del búfer en disco " + (cur >> 20) + " → " + (target >> 20) + " MB (libre: " + (free >> 20) + " MB)");
+    }
+
     // ---------------- Hilo de descarga ----------------
 
     private void loop() {
@@ -307,6 +350,8 @@ final class DiskBuffer {
                 if (abortRequested) { abortRequested = false; continue; } // salto: se atiende ya la nueva posición
                 errors++;
                 Log.w(TAG, "Error descargando al archivo temporal (" + errors + "): " + e.getMessage());
+                // Un disco lleno también acaba aquí (ENOSPC): se vuelve a medir el espacio y se baja el límite
+                try { recheckSpace(); } catch (Exception ignored) {}
                 waitMs(Math.min(3000, 300L * errors)); // wifi caído: se reintenta sin rendirse
             } finally {
                 downloading = false;
@@ -354,6 +399,12 @@ final class DiskBuffer {
                         out.write(buf, 0, r);
                         got += r;
                     }
+                } catch (IOException | RuntimeException e) {
+                    // Corte a medias (salto, cierre, wifi caído, disco lleno): el trozo parcial no se queda en
+                    // disco (no cuenta en bytesOnDisk y antes se acumulaban hasta cerrar el vídeo)
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                    throw e;
                 }
                 if (got < len) {
                     //noinspection ResultOfMethodCallIgnored
@@ -373,6 +424,10 @@ final class DiskBuffer {
                 }
                 lastBlockAt = System.currentTimeMillis();
                 done++;
+                if (++blocksSinceSpaceCheck >= SPACE_CHECK_BLOCKS) {
+                    blocksSinceSpaceCheck = 0;
+                    recheckSpace();
+                }
             }
         } finally {
             try { c.disconnect(); } catch (Exception ignored) {}
