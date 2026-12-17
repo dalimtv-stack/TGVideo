@@ -790,12 +790,12 @@ public class ExoPlayerPlugin extends Plugin {
         DefaultLoadControl loadControl;
         int startMs = startBufferSec * 1000;
         if ("disk".equals(bufferMode)) {
-            // Archivo temporal: el colchón grande está en disco; en memoria basta uno pequeño (15-30 s,
-            // 64 MB como mucho) para no quitarle memoria a la web en teles con 1-2 GB de RAM.
+            // Archivo temporal: el colchón grande está en disco; en memoria basta uno pequeño (10-20 s,
+            // 32 MB como mucho; v0.9.87, antes 15-30 s y 64 MB) en teles con 1-2 GB de RAM.
             // La espera inicial la hace checkPrebuffer(); tras un corte se juntan 5 s (están en disco).
             loadControl = new DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(15000, 30000, 2500, 5000)
-                    .setTargetBufferBytes(Math.min(64 * 1024 * 1024, bigTargetBufferBytes()))
+                    .setBufferDurationsMs(10000, 20000, 2500, 5000)
+                    .setTargetBufferBytes(Math.min(32 * 1024 * 1024, bigTargetBufferBytes()))
                     .setBackBuffer(10000, true)
                     .setPrioritizeTimeOverSizeThresholds(false)
                     .build();

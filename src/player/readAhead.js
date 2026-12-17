@@ -33,6 +33,14 @@ const DEFAULTS = {
   keepBehind: 4,       // trozos ya leídos que se conservan (pequeños retrocesos)
   lanes: 1,            // reparto de trozos entre conexiones (1 = una sola)
 };
+// v0.9.87: con ExoPlayer y «Archivo temporal» el colchón grande ya está en disco (DiskBuffer) y esta caché solo
+// tiene que mantener ocupadas las descargas en vuelo: ventana de 16 trozos (8 MB) y como mucho 32 en memoria
+// (16 MB), en vez de 20-40 MB (modo suave) o 40-60 MB (normal). exoplayer.js lo activa al abrir y lo quita al cerrar.
+const LEAN_AHEAD_CHUNKS = 16;
+const LEAN_EXTRA_CHUNKS = 16;
+let leanCache = false;
+export function setLeanCache(on) { leanCache = !!on; }
+
 const BACKGROUND_CONCURRENCY = 2;       // almacén que aún no ha leído nadie (precarga de la parte siguiente)
 const BACK_NEAR = 8;                    // un acceso a ≤8 trozos por detrás del cursor sigue siendo el mismo cursor
 const SECONDARY_AHEAD = 8;              // lectura anticipada de los cursores que no son el más reciente
@@ -77,6 +85,13 @@ function tune() {
   if (!manualAhead && Number.isFinite(profAhead) && profAhead >= 8) out.aheadChunks = Math.min(out.aheadChunks, Math.floor(profAhead));
   if (!hasManualTune('maxCached') && !(typeof window !== 'undefined' && window.__tgTune?.maxCached != null)) {
     out.maxCached = Math.min(out.maxCached, out.aheadChunks + 40);   // normal: 120 (≈60 MB) como siempre
+  }
+  if (leanCache) {
+    // Ajustes manuales de desarrollador (tgvideo_tune / __tgTune) siguen mandando
+    if (!manualAhead) out.aheadChunks = Math.min(out.aheadChunks, LEAN_AHEAD_CHUNKS);
+    if (!hasManualTune('maxCached') && !(typeof window !== 'undefined' && window.__tgTune?.maxCached != null)) {
+      out.maxCached = Math.min(out.maxCached, out.aheadChunks + LEAN_EXTRA_CHUNKS);
+    }
   }
   out.maxCached = Math.max(out.maxCached, out.aheadChunks + 16);
   return out;

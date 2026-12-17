@@ -2,6 +2,7 @@
 // Integración de ExoPlayer nativo para Android TV / APK con túnel de streaming bajo demanda de Telegram,
 // soporte de Scrubbing Mode interactivo, SeekParameters optimizados y decodificación por hardware acelerada.
 import { getStream, readRange, openStream } from './stream.js';
+import { setLeanCache } from './readAhead.js';
 import { reportMissingFile } from '../sync/channelRecheck.js';
 import { ensureConnected, locateVideoMessage } from '../core/telegram.js';
 import { formatTime, showToast, bindNextUp } from './ui-helpers.js';
@@ -539,6 +540,7 @@ export async function playExoPlayer(opts) {
   const closePlayer = async ({ isSwitching = false } = {}) => {
     if (destroyed) return;
     destroyed = true;
+    setLeanCache(false); // v0.9.87: la caché de trozos vuelve a su tamaño normal
     if (typeof document !== 'undefined') {
       document.documentElement.classList.remove('exoplayer-active');
       document.body.classList.remove('exoplayer-active');
@@ -609,6 +611,8 @@ export async function playExoPlayer(opts) {
     titleEl.textContent = displayTitle;
 
     await ensureConnected(client);
+    // v0.9.87: con «Archivo temporal» el colchón está en disco: caché de trozos mínima en memoria (antes de openStream)
+    setLeanCache(bufferPrefs.mode === 'disk');
     stream = openStream({ client, peer, media: msg.media, size, mime, name, file });
 
     const serverRes = await ExoPlayerPlugin.startStreamServer();
