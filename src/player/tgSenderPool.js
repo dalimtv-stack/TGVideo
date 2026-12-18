@@ -25,13 +25,22 @@
 //
 // Cada turno del planificador representa UNA petición, sin duplicados de respaldo ocultos.
 // Una conexión lenta se aparta tras su plazo y el llamador reintenta por otra con un nuevo turno.
+//
+// v0.9.92 — el freno real era el NÚMERO de conexiones, no Telegram ni la red:
+//   · PC, 4 conexiones: 4-6 MB/s. Android TV, 2 conexiones: 1,8-2,1 MB/s. Fire TV (08/12), 4 conexiones con
+//     8 o con 12 descargas a la vez: 5,6-6 MB/s en los dos casos. Siempre ~1-1,5 MB/s POR CONEXIÓN: meter más
+//     peticiones en las mismas conexiones no da más velocidad, solo más FLOOD_WAIT.
+//   · Telegram Web (también GramJS) abre más conexiones por DC con Premium. Aquí ahora: hasta 8 (modo normal).
+//   · Un FLOOD_WAIT deja en reposo SOLO la conexión que lo recibió durante lo que pide Telegram; el bloque
+//     se repite enseguida por otra conexión libre. Solo si todas están en reposo se espera.
+//   · Cada 15 s el log dice cuántas conexiones hay, los MB/s de cada una y sus esperas, para comprobarlo.
 import bigInt from 'big-integer';
 import { Api, utils } from 'telegram';
 import { MTProtoSender } from 'telegram/network';
 import { LAYER } from 'telegram/tl/AllTLObjects';
 import { getLoadProfile } from '../settings/loadMode.js';
 
-const POOL_SIZE = 4;              // conexiones por DC
+const POOL_SIZE = 8;              // conexiones por DC como máximo (v0.9.92: antes 4)
 const IDLE_CLOSE_MS = 60000;      // se cierran tras 1 min sin uso
 const CONNECT_TIMEOUT_MS = 15000;
 
@@ -106,6 +115,9 @@ async function openSender(client, dcId, authKey) {
   return { sender, busy: 0, fails: 0, dead: false };
 }
 
+const LANE_LOG_MS = 15000;        // resumen por conexión en el log como mucho cada 15 s
+const sleep = (ms) => new Promise(r => setTimeout(r, Math.max(0, ms)));
+
 async function buildPool(client, dcId) {
   const size = tune();
   if (size <= 1) return null;
@@ -120,7 +132,7 @@ async function buildPool(client, dcId) {
     else console.warn(`[tgSenderPool] Conexión extra con DC ${dcId} no disponible:`, r.reason?.message || r.reason);
   }
   console.info(`[tgSenderPool] DC ${dcId}: ${lanes.length} conexiones de descarga en paralelo.`);
-  return { dcId, lanes, idleTimer: null, closed: false, entry: null, createdAt: Date.now(), hedgeCount: 0 };
+  return { dcId, lanes, idleTimer: null, closed: false, entry: null, createdAt: Date.now(), hedgeCount: 0, lastLaneLog: Date.now() };
 }
 
 function closePool(pool) {
@@ -209,9 +221,34 @@ function pickLane(pool, exclude = null) {
   }
   const live = pool.lanes.filter(l => !l.dead && l !== exclude);
   if (!live.length) return null;
-  const good = live.filter(l => (l.suspectUntil || 0) <= t);
-  const set = good.length ? good : live;
+  // v0.9.92: primero las conexiones que no están en reposo por un FLOOD_WAIT; si todas lo están, la que antes
+  // termine su reposo (downloadChunkPooled espera a que acabe antes de enviar).
+  const rested = live.filter(l => (l.floodUntil || 0) <= t);
+  if (!rested.length) return live.reduce((a, b) => ((b.floodUntil || 0) < (a.floodUntil || 0) ? b : a));
+  const good = rested.filter(l => (l.suspectUntil || 0) <= t);
+  const set = good.length ? good : rested;
   return set.reduce((a, b) => (b.busy < a.busy ? b : a));
+}
+
+/** Resumen por conexión cada 15 s: MB/s de cada una y esperas de Telegram desde el último resumen. */
+function maybeLogLanes(pool) {
+  const t = Date.now();
+  const dt = t - (pool.lastLaneLog || t);
+  if (dt < LANE_LOG_MS) return;
+  pool.lastLaneLog = t;
+  const live = pool.lanes.filter(l => !l.dead);
+  let total = 0;
+  const per = live.map((l) => {
+    const b = l.bytesWin || 0;
+    total += b;
+    const f = l.floodsWin || 0;
+    l.bytesWin = 0;
+    l.floodsWin = 0;
+    return `${(b / 1e6 / (dt / 1000)).toFixed(1)}${f ? `(esperas ${f})` : ''}`;
+  });
+  if (!total) return;
+  console.info(`[tgSenderPool] DC ${pool.dcId}: ${live.length} conexiones · total ${(total / 1e6 / (dt / 1000)).toFixed(2)} MB/s`
+    + ` · MB/s por conexión ${per.join(' / ')} · latencia ${Math.round(pool.lat || 0)} ms`);
 }
 
 async function requestOnLane(client, info, pool, lane, offset, limit, timeoutMs) {
@@ -233,11 +270,22 @@ async function requestOnLane(client, info, pool, lane, offset, limit, timeoutMs)
     const dt = Date.now() - t0;
     pool.lat = pool.lat ? pool.lat * 0.8 + dt * 0.2 : dt;
     if (res instanceof Api.upload.FileCdnRedirect) return null;   // CDN: lo resuelve GramJS
-    return res?.bytes ? new Uint8Array(res.bytes) : new Uint8Array(0);
+    const out = res?.bytes ? new Uint8Array(res.bytes) : new Uint8Array(0);
+    lane.bytesWin = (lane.bytesWin || 0) + out.length;
+    maybeLogLanes(pool);
+    return out;
   } catch (err) {
     const msg = String(err?.errorMessage || err?.message || '');
-    // FLOOD_WAIT: la conexión está bien, es Telegram pidiendo calma. No se penaliza.
-    if (floodWaitSeconds(err) > 0) throw err;
+    // FLOOD_WAIT: la conexión está bien, es Telegram pidiendo calma. No se penaliza como fallo, pero
+    // (v0.9.92) ESA conexión descansa lo que pide Telegram y el bloque se repite por otra.
+    const flood = floodWaitSeconds(err);
+    if (flood > 0) {
+      lane.floodUntil = Date.now() + flood * 1000 + 150;
+      lane.floods = (lane.floods || 0) + 1;
+      lane.floodsWin = (lane.floodsWin || 0) + 1;
+      try { err.tgLaneFlood = true; } catch (_) { /* error congelado */ }
+      throw err;
+    }
     lane.fails++;
     if (/^Timeout/i.test(msg)) { lane.suspectUntil = Date.now() + SUSPECT_MS; lane.timeouts = (lane.timeouts || 0) + 1; }
     // Una conexión extra que falla 3 veces seguidas se retira; la compartida nunca.
@@ -263,6 +311,10 @@ export async function downloadChunkPooled(client, info, offset, limit, maxTimeou
   if (!pool) return null;
   const lane = pickLane(pool);
   if (!lane) return null;
+  // Todas las conexiones en reposo por FLOOD_WAIT: se espera a que termine el de esta (nunca más de 30 s).
+  const rest = (lane.floodUntil || 0) - Date.now();
+  if (rest > 0) await sleep(Math.min(rest, 30000));
+  if (pool.closed || lane.dead) return null;
   const lat = pool.lat || 3000;
   const timeoutMs = clamp(lat * 4 + 2000, MIN_TIMEOUT_MS, maxTimeoutMs);
   return requestOnLane(client, info, pool, lane, offset, limit, timeoutMs);
@@ -286,6 +338,8 @@ export function getSenderPoolStats() {
       sent: l.sent || 0,
       fails: l.fails,
       timeouts: l.timeouts || 0,
+      floods: l.floods || 0,
+      resting: (l.floodUntil || 0) > t,
       dead: !!l.dead,
       suspect: (l.suspectUntil || 0) > t,
       disconnected: laneDisconnected(l),

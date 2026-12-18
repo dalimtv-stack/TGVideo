@@ -5,6 +5,12 @@
 // misma caché. Si la web de la imagen no permite CORS: en el APK se descarga con CapacitorHttp y en
 // la versión web con la función propia de Vercel /api/poster-image. Las portadas de deportes cuentan
 // en el uso, el límite de MB, «Optimizar» y «Vaciar caché» de Ajustes.
+//
+// v0.9.93 — fuga de memoria: cada vez que una portada salía de las 60 en RAM y se volvía a leer de
+// IndexedDB se creaba un blob: NUEVO con URL.createObjectURL y el anterior nunca se liberaba. Al recorrer
+// un catálogo de ~1000 títulos varias veces, esa memoria crecía sin límite (en teles de 1,7 GB ayuda a que
+// Android cierre la app). Ahora cada portada tiene como mucho UN blob: (blobUrlFor), que se reutiliza, y
+// se libera al borrar esa portada o vaciar la caché. No se revoca nada que pueda estar pintado.
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { createKV } from '../core/kv.js';
 import { getCacheMaxMb } from '../settings/global.js';
@@ -18,6 +24,25 @@ const posterKV = createKV('tgvideo_posters', 'posters');
 export const MAX_MEMORY_POSTERS = 60;
 export const memoryCache = new Map();
 const inFlight = new Set();
+const blobUrls = new Map();   // url de la portada -> único blob: creado para ella (v0.9.93)
+
+/** blob: de una portada guardada; reutiliza el ya creado en vez de crear uno nuevo en cada lectura. */
+function blobUrlFor(url, blob) {
+  if (!blob) return null;
+  const prev = blobUrls.get(url);
+  if (prev) return prev;
+  const u = URL.createObjectURL(blob);
+  blobUrls.set(url, u);
+  return u;
+}
+
+/** Libera el blob: de una portada que ya no existe en la caché. */
+function dropBlobUrl(url) {
+  const u = blobUrls.get(url);
+  if (!u) return;
+  blobUrls.delete(url);
+  try { URL.revokeObjectURL(u); } catch (_) { /* ya liberado */ }
+}
 let quotaTimer = null;
 
 /**
@@ -146,7 +171,7 @@ export async function prewarmPosterCache(titles = []) {
     try {
       const item = await posterKV.get(url);
       if (item) {
-        const src = item.dataUrl || (item.blob ? URL.createObjectURL(item.blob) : null);
+        const src = item.dataUrl || blobUrlFor(url, item.blob);
         if (src) setMemoryPoster(url, src);
       }
     } catch (_) {}
@@ -168,7 +193,7 @@ export async function getCachedPosterUrl(url) {
   try {
     const item = await posterKV.get(url);
     if (item) {
-      const src = item.dataUrl || (item.blob ? URL.createObjectURL(item.blob) : null);
+      const src = item.dataUrl || blobUrlFor(url, item.blob);
       if (src) {
         posterKV.set(url, { ...item, lastUsed: Date.now() }).catch(() => {});
         setMemoryPoster(url, src);
@@ -245,7 +270,7 @@ export function loadPoster(img, url) {
       return;
     }
 
-    let localUrl = item.dataUrl || (item.blob ? URL.createObjectURL(item.blob) : null);
+    let localUrl = item.dataUrl || blobUrlFor(targetUrl, item.blob);
     if (localUrl) {
       setMemoryPoster(targetUrl, localUrl);
       if (img.isConnected && img.src !== localUrl) {
@@ -361,6 +386,7 @@ async function enforceQuota(newBytes, maxBytes) {
       if (e.art) await deleteArtImage(e.k);
       else await posterKV.del(e.k);
       memoryCache.delete(e.k);
+      dropBlobUrl(e.k);
       totalBytes -= e.size;
     }
   } catch (err) {
@@ -394,6 +420,7 @@ export async function optimizePosterCache(activeUrls = []) {
         if (!activeSet.has(key)) {
           await posterKV.del(key);
           memoryCache.delete(key);
+          dropBlobUrl(key);
           deleted++;
           freedBytes += (item?.size || 0);
         }
@@ -417,6 +444,7 @@ export async function optimizePosterCache(activeUrls = []) {
 export async function clearPosterCache() {
   try {
     memoryCache.clear();
+    for (const k of [...blobUrls.keys()]) dropBlobUrl(k);
     await posterKV.clear();
     await clearArtImages(); // portadas de deportes: se vuelven a bajar de Telegram al verlas
     return true;

@@ -22,6 +22,8 @@
 //
 // Las pausas de Telegram se registran ANTES de liberar el turno: release() reactiva la cola.
 // v0.9.91: una espera corta la cumple solo el bloque afectado (las demás descargas siguen).
+// v0.9.92: si el aviso llegó por una de las conexiones paralelas, esa conexión queda en reposo
+// (tgSenderPool.js) y el bloque se repite AL MOMENTO por otra: ya no pierde 1-2 s con el turno ocupado.
 // Un bloque incompleto no puede contarse como descarga correcta ni convertirse en un hueco de bytes.
 import bigInt from 'big-integer';
 import { ensureConnected, resetExportedSenders } from '../core/telegram.js';
@@ -40,7 +42,7 @@ const MIN_RESET_INTERVAL_MS = 20000;
 const STALL_RESET_MS = 15000;         // sin ningún bloque bueno en este tiempo…
 const STALL_RESET_FAILS = 2;          // …bastan 2 fallos seguidos para rehacer la conexión
 const MAIN_RECONNECT_WAIT_MS = 8000;  // espera máxima a que el cliente principal reconecte
-const MAX_FLOOD_WAITS = 8;            // esperas FLOOD_WAIT por bloque que no consumen intentos (la pausa es común)
+const MAX_FLOOD_WAITS = 12;           // esperas FLOOD_WAIT por bloque que no consumen intentos (v0.9.92: antes 8)
 const MAX_FLOOD_WAIT_S = 30;          // una espera mayor ya no se aguanta durante la reproducción
 
 const health = new WeakMap(); // client -> { fails, lastReset, resetting }
@@ -171,8 +173,8 @@ export async function fetchTelegramChunk({ client, media, idx, fileSize, isClose
         if (flood > MAX_FLOOD_WAIT_S || floods >= MAX_FLOOD_WAITS) { done(); throw err; }
         floods++;
         attempt--;
-        if (!pausedAll) {
-          // Se espera con el turno ocupado: mientras, no entra otra petición en su lugar.
+        if (!pausedAll && !err?.tgLaneFlood) {
+          // Ruta GramJS (sin conexión propia que dejar en reposo): se espera con el turno ocupado.
           const until = Date.now() + flood * 1000 + 100 + Math.random() * 300;
           while (Date.now() < until && !closed()) {
             await new Promise(r => setTimeout(r, Math.min(250, Math.max(0, until - Date.now()))));

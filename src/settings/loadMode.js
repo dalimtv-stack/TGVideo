@@ -3,6 +3,9 @@
 // En televisores modestos (Xiaomi MiTV, Fire TV…) 8 descargas a la vez + 3-4 Workers de descifrado
 // compiten por la CPU con el decodificador de vídeo/audio y se pierden fotogramas aunque sobre búfer.
 // Se guarda solo en este equipo (localStorage), como el búfer.
+// v0.9.92: más CONEXIONES por modo (normal 8, leve 5, suave 4; antes 4/3/2). Los logs mostraban ~1-1,5 MB/s
+// por conexión con Telegram: la velocidad total la marca el número de conexiones, no las descargas a la vez.
+// El coste de CPU va por MB descargado (descifrado), no por conexión, así que el modo suave sigue igual de ligero.
 //
 //   normal → lo de siempre (máxima velocidad)
 //   leve   → recorte moderado
@@ -21,9 +24,9 @@ const KEY = 'tgvideo_device_load_mode';
 export const LOAD_MODES = ['normal', 'leve', 'suave'];
 
 export const LOAD_MODE_PROFILES = {
-  normal: { label: 'Modo normal', concurrency: 8, connections: 4, decryptWorkers: 4, uploadWorkers: 4, partChunks: 4, aheadChunks: 80 },
-  leve:   { label: 'Modo leve',   concurrency: 4, connections: 3, decryptWorkers: 2, uploadWorkers: 3, partChunks: 3, aheadChunks: 60 },
-  suave:  { label: 'Modo suave',  concurrency: 2, connections: 2, decryptWorkers: 1, uploadWorkers: 2, partChunks: 2, aheadChunks: 40 },
+  normal: { label: 'Modo normal', concurrency: 12, connections: 8, decryptWorkers: 4, uploadWorkers: 4, partChunks: 4, aheadChunks: 80 },
+  leve:   { label: 'Modo leve',   concurrency: 6,  connections: 5, decryptWorkers: 2, uploadWorkers: 3, partChunks: 3, aheadChunks: 60 },
+  suave:  { label: 'Modo suave',  concurrency: 4,  connections: 4, decryptWorkers: 1, uploadWorkers: 2, partChunks: 2, aheadChunks: 40 },
 };
 
 export function getLoadMode() {

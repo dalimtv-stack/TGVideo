@@ -17,6 +17,7 @@
 // v0.9.91 — una espera corta ya NO para todas las descargas: solo el bloque afectado espera (con su turno
 // ocupado). Solo una espera larga (> 2 s) pausa todo. El log muestra el código real de Telegram
 // (FLOOD_WAIT_n o FLOOD_PREMIUM_WAIT_n) y se resume como mucho cada 10 s.
+// v0.9.92 — la espera corta la cumple la CONEXIÓN que la recibió (tgSenderPool.js); el bloque sigue por otra.
 // Web y APK usan este planificador; no se cambian las preferencias del dispositivo.
 import { getLoadProfile } from '../settings/loadMode.js';
 
@@ -168,7 +169,7 @@ export function noteFlood(client, seconds, label = 'stream', code = 'FLOOD_WAIT'
   if (!g.lastLog || t - g.lastLog >= LOG_EVERY_MS) {
     const codes = Object.entries(g.codes).map(([k, n]) => `${k}×${n}`).join(', ');
     console.warn(`[${label}] Telegram pide esperar ${seconds} s (${codes}${g.lastLog ? ` en ${Math.round((t - g.lastLog) / 1000)} s` : ''})`
-      + (short ? ': solo espera ese bloque, el resto sigue' : ': se pausan todas las descargas')
+      + (short ? ': esa conexión descansa y el bloque sigue por otra' : ': se pausan todas las descargas')
       + `${before !== g.limit ? `; ${g.limit} a la vez (antes ${before})` : ''}.`);
     g.lastLog = t;
     g.codes = {};
