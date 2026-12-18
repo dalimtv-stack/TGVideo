@@ -1,16 +1,29 @@
 // src/player/tgRateGate.js
 // Límite COMÚN de descargas a la vez con Telegram y pausa compartida cuando Telegram pide esperar.
 //
-// Cada petición usa un turno común. Tras FLOOD_WAIT se reduce el paralelismo y se escalonan
-// los nuevos turnos: repetir la misma ráfaga tras cada pausa vuelve a provocar el mismo límite.
+// v0.9.89 — Corrección de cortes con buena conexión (web y APK).
+// La versión 0.9.88 era demasiado agresiva con FLOOD_WAIT y en la práctica dejaba el vídeo sin datos:
+//   · empezaba con 4 descargas a la vez aunque el modo de carga permitiera 8;
+//   · una espera de 1 s (normal incluso con Premium) partía el límite a la mitad (4 → 2);
+//   · además escalonaba cada petición nueva 150 ms (hasta 1 s) durante 30 s: con bloques de 512 KB eso
+//     es un techo fijo de ~3,4 MB/s (o 0,5 MB/s), justo lo que se veía en el log («listo por delante 0 MB»).
+// Ahora:
+//   · se empieza con el límite del modo de carga (normal 8, leve 4, suave 2) o el manual de desarrollador;
+//   · una espera corta (≤ 2 s) pausa todo lo que pida Telegram y solo resta 1, sin bajar de la mitad del máximo;
+//   · solo una espera larga (> 2 s) parte el límite a la mitad;
+//   · el escalonado entre peticiones es de 40 ms y solo los 2 s siguientes a la pausa (sin techo de velocidad);
+//   · tras 10 s sin esperas se recupera 1 cada 2 s hasta el máximo;
+//   · el reproductor (urgente) tiene siempre 1 hueco reservado por encima del límite: la precarga no lo bloquea.
 // Web y APK usan este planificador; no se cambian las preferencias del dispositivo.
 import { getLoadProfile } from '../settings/loadMode.js';
 
-const START_LIMIT = 4;            // descargas a la vez al empezar
-const RAMP_QUIET_MS = 15000;      // tiempo sin esperas de Telegram antes de subir
-const RAMP_EVERY_MS = 5000;       // como mucho una subida cada 5 s
-const RECOVERY_QUIET_MS = 30000;  // recuperación conservadora tras una pausa
+const SHORT_WAIT_S = 2;           // FLOOD_WAIT de hasta 2 s: aviso de ritmo, no castigo
+const RECOVERY_QUIET_MS = 10000;  // tiempo sin esperas de Telegram antes de volver a subir
+const RAMP_EVERY_MS = 2000;       // como mucho una subida cada 2 s
 const PAUSE_MARGIN_MS = 250;      // margen tras la espera pedida por Telegram
+const RESUME_SPACING_MS = 40;     // escalonado al reanudar tras una pausa (no limita la velocidad)
+const RESUME_WINDOW_MS = 2000;    // solo durante este tiempo después de la pausa
+const URGENT_EXTRA = 1;           // huecos extra solo para lo que espera el reproductor
 
 const gates = new WeakMap();      // client -> estado
 let lastGate = null;              // para el diagnóstico (normalmente hay un solo cliente)
@@ -29,7 +42,12 @@ function manualConcurrency() {
 }
 
 function maxLimit() {
-  return Math.max(1, manualConcurrency() || Number(getLoadProfile().concurrency) || START_LIMIT);
+  return Math.max(1, manualConcurrency() || Number(getLoadProfile().concurrency) || 4);
+}
+
+/** Lo mínimo a lo que baja una espera corta: la mitad del máximo (nunca más que el máximo). */
+function softFloor(max) {
+  return Math.min(max, Math.max(2, Math.ceil(max / 2)));
 }
 
 function gateOf(client) {
@@ -37,9 +55,9 @@ function gateOf(client) {
   let g = gates.get(key);
   if (!g) {
     g = {
-      limit: Math.min(START_LIMIT, maxLimit()), active: 0, urgentQ: [], normalQ: [],
-      pauseUntil: 0, lastFlood: 0, lastRamp: 0, calmSince: now(), floods: 0, floodPauses: 0, timer: null,
-      client, premiumChecked: false, nextStart: 0, spacing: 0,
+      limit: maxLimit(), active: 0, urgentQ: [], normalQ: [],
+      pauseUntil: 0, lastFlood: 0, lastRamp: 0, floods: 0, floodPauses: 0, timer: null,
+      client, premiumChecked: false, nextStart: 0, spaceUntil: 0,
     };
     gates.set(key, g);
   }
@@ -57,28 +75,34 @@ function maybeRamp(g) {
   const max = maxLimit();
   if (g.limit > max) g.limit = max;   // el modo de carga se ha bajado mientras tanto
   if (g.limit >= max) return;
-  const quiet = g.lastFlood ? RECOVERY_QUIET_MS : RAMP_QUIET_MS;
-  if (t - g.calmSince < quiet || t - g.lastRamp < RAMP_EVERY_MS) return;
-  g.spacing = 0;
-  // Solo se sube si todos los huecos están ocupados o hay cola (readAhead.js no pide más que el límite)
-  if (g.active < g.limit && g.urgentQ.length + g.normalQ.length === 0) return;
+  if (t - g.lastFlood < RECOVERY_QUIET_MS || t - g.lastRamp < RAMP_EVERY_MS) return;
   g.limit++;
   g.lastRamp = t;
 }
+
+function canStartUrgent(g) { return g.urgentQ.length > 0 && g.active < g.limit + URGENT_EXTRA; }
+function canStartNormal(g) { return g.normalQ.length > 0 && g.active < g.limit; }
 
 function pump(g) {
   const t = now();
   if (t < g.pauseUntil) { schedule(g, g.pauseUntil); return; }
   maybeRamp(g);
-  if (g.spacing && t - g.calmSince >= RECOVERY_QUIET_MS) g.spacing = 0;
-  while (g.active < g.limit) {
-    if (g.spacing && now() < g.nextStart) { schedule(g, g.nextStart); return; }
-    const item = g.urgentQ.shift() || g.normalQ.shift();
-    if (!item) break;
-    if (item.isClosed?.()) { item.resolve(false); continue; }   // ya nadie lo quiere: no ocupa hueco
+  for (;;) {
+    // Quitar de delante lo que ya nadie quiere (vídeo cerrado): no ocupa hueco
+    while (g.urgentQ[0]?.isClosed?.()) g.urgentQ.shift().resolve(false);
+    while (g.normalQ[0]?.isClosed?.()) g.normalQ.shift().resolve(false);
+    const q = canStartUrgent(g) ? g.urgentQ : (canStartNormal(g) ? g.normalQ : null);
+    if (!q) break;
+    const ts = now();
+    if (ts < g.spaceUntil && ts < g.nextStart) { schedule(g, g.nextStart); return; }
+    const item = q.shift();
     g.active++;
-    if (g.spacing) g.nextStart = now() + g.spacing;
+    if (ts < g.spaceUntil) g.nextStart = ts + RESUME_SPACING_MS;
     item.resolve(true);
+  }
+  // Si quedó cola y el límite aún puede subir, volver a mirar cuando toque
+  if (g.normalQ.length && g.limit < maxLimit()) {
+    schedule(g, Math.max(g.lastFlood + RECOVERY_QUIET_MS, g.lastRamp + RAMP_EVERY_MS));
   }
 }
 
@@ -110,19 +134,21 @@ export function noteFlood(client, seconds, label = 'stream') {
   const t = now();
   g.floods++;
   g.lastFlood = t;
-  g.calmSince = t;
   const wasPaused = t < g.pauseUntil;   // los bloques que ya estaban en vuelo también avisan: un solo aviso
   const until = t + seconds * 1000 + PAUSE_MARGIN_MS;
   if (until > g.pauseUntil) g.pauseUntil = until;
   const before = g.limit;
   if (!wasPaused) {
-    g.limit = Math.max(1, Math.min(maxLimit(), Math.floor(before / 2)));
-    g.spacing = Math.min(1000, Math.max(150, g.spacing * 2));
+    const max = maxLimit();
+    g.limit = seconds <= SHORT_WAIT_S
+      ? Math.max(Math.min(before, softFloor(max)), before - 1)
+      : Math.max(1, Math.min(max, Math.floor(before / 2)));
     g.nextStart = g.pauseUntil;
+    g.spaceUntil = g.pauseUntil + RESUME_WINDOW_MS;
     g.floodPauses++;
-    // Un aviso por pausa, no uno por bloque (antes 294 líneas en 7 minutos).
-    console.warn(`[${label}] Telegram pide esperar ${seconds} s: se pausan todas las descargas`
-      + `${before !== g.limit ? ` y se reduce a ${g.limit} a la vez (antes ${before})` : ''}.`);
+    // Un aviso por pausa, no uno por bloque.
+    console.warn(`[${label}] Telegram pide esperar ${seconds} s: se pausan las descargas`
+      + `${before !== g.limit ? ` y se pasa a ${g.limit} a la vez (antes ${before})` : ''}.`);
     checkPremium(g);
   }
   schedule(g, g.pauseUntil);
@@ -136,7 +162,7 @@ export function recentFlood(client, ms = 20000) {
 
 /** Descargas a la vez permitidas ahora mismo (readAhead.js no lanza más que esto). */
 export function currentLimit() {
-  return lastGate ? lastGate.limit : Math.min(START_LIMIT, maxLimit());
+  return lastGate ? lastGate.limit : maxLimit();
 }
 
 /** Para la prueba de velocidad (__tgBench): mide la concurrencia pedida sin este límite. */
