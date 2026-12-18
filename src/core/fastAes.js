@@ -162,10 +162,12 @@ export class AesCtrStream {
  * AES-256-IGE (descifrado) con la misma convención que GramJS: iv de 32 bytes (x0 = iv[0..16],
  * y0 = iv[16..32]). Devuelve un Uint8Array con el texto en claro (longitud múltiplo de 16).
  */
-export function igeDecrypt(key, iv, data, expanded = null) {
+export function igeDecrypt(key, iv, data, expanded = null, into = null) {
   const D = (expanded || expandKey(key)).dec;
   const len = data.length - (data.length % 16);
-  const out = new Uint8Array(len);
+  // into (v0.9.93): destino propio; puede ser el mismo `data` (descifrado en el sitio): cada bloque se lee
+  // entero antes de escribir su resultado en la misma posición.
+  const out = into || new Uint8Array(len);
   let px0 = readU32(iv, 0), px1 = readU32(iv, 4), px2 = readU32(iv, 8), px3 = readU32(iv, 12);   // x anterior (cifrado)
   let py0 = readU32(iv, 16), py1 = readU32(iv, 20), py2 = readU32(iv, 24), py3 = readU32(iv, 28); // y anterior (claro)
   for (let i = 0; i < len; i += 16) {

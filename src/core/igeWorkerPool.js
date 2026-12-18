@@ -29,7 +29,21 @@ let jobs = new Map();
 let nextId = 1;
 let enabled = false;
 let installed = false;
-let stats = { worker: 0, main: 0, errors: 0 };
+let stats = { worker: 0, main: 0, errors: 0, inPlace: 0 };
+
+/*
+ * v0.9.93: búferes que son SOLO de un mensaje recibido (los crea el descifrado de la capa ofuscada de
+ * tgFastTransport.js para cada paquete y nadie más los usa). Esos se pasan al Worker sin copiarlos y se
+ * descifran allí en el sitio: antes cada bloque de 1 MB creaba dos copias más (la de envío y la de vuelta).
+ */
+const exclusive = new WeakSet();
+export function markExclusive(buf) {
+  try { if (buf?.buffer) exclusive.add(buf.buffer); } catch (_) { /* sin WeakSet */ }
+  return buf;
+}
+
+/** Trabajos de descifrado esperando a un Worker (para el informe de salud). */
+export function getIgeJobCount() { return jobs.size; }
 
 function wanted() {
   try { return localStorage.getItem('tgvideo_ige_workers') !== '0'; } catch (_) { return true; }
@@ -45,14 +59,14 @@ function spawn() {
   const w = new Worker(new URL('./igeWorker.js', import.meta.url), { type: 'module' });
   w.busy = 0;
   w.onmessage = (ev) => {
-    const { id, out, error } = ev.data || {};
+    const { id, out, error, offset, length } = ev.data || {};
     const job = jobs.get(id);
     if (!job) return;
     jobs.delete(id);
     clearTimeout(job.timer);
     w.busy = Math.max(0, w.busy - 1);
     if (error || !out) job.reject(new Error(error || 'sin datos'));
-    else job.resolve(new Uint8Array(out));
+    else job.resolve(offset != null ? new Uint8Array(out, offset, length) : new Uint8Array(out));
   };
   w.onerror = (ev) => {
     console.warn('[igeWorkers] Error en un Worker:', ev?.message || ev);
@@ -62,13 +76,22 @@ function spawn() {
   return w;
 }
 
-function runInWorker(key, iv, cipher) {
+function runInWorker(key, iv, cipher, inPlace = false) {
   let w = workers[0];
   for (const c of workers) if (c.busy < w.busy) w = c;
-  // copia propia del cifrado (el Buffer de GramJS comparte memoria con el búfer del socket)
-  const data = new Uint8Array(cipher.length);
-  data.set(cipher);
   const id = nextId++;
+  let msg, transfer;
+  if (inPlace) {
+    // Búfer exclusivo de este mensaje: se transfiere tal cual y el Worker descifra el tramo en el sitio
+    msg = { id, key: new Uint8Array(key), iv: new Uint8Array(iv), data: cipher.buffer, offset: cipher.byteOffset, length: cipher.length };
+    transfer = [cipher.buffer];
+  } else {
+    // copia propia del cifrado (el Buffer de GramJS puede compartir memoria con el búfer del socket)
+    const data = new Uint8Array(cipher.length);
+    data.set(cipher);
+    msg = { id, key: new Uint8Array(key), iv: new Uint8Array(iv), data: data.buffer };
+    transfer = [data.buffer];
+  }
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       if (!jobs.has(id)) return;
@@ -78,19 +101,23 @@ function runInWorker(key, iv, cipher) {
     }, JOB_TIMEOUT_MS);
     jobs.set(id, { resolve, reject, timer, worker: w });
     w.busy++;
-    w.postMessage({ id, key: new Uint8Array(key), iv: new Uint8Array(iv), data: data.buffer }, [data.buffer]);
+    w.postMessage(msg, transfer);
   });
 }
 
 /** IGE de un bloque grande: en Worker si se puede; si no, en el hilo principal. */
-async function decryptIgeAsync(key, iv, cipher) {
+async function decryptIgeAsync(key, iv, cipher, inPlace = false) {
   if (enabled && workers.length) {
     try {
-      const out = await runInWorker(key, iv, cipher);
+      const out = await runInWorker(key, iv, cipher, inPlace);
       stats.worker++;
+      if (inPlace) stats.inPlace++;
       return out;
     } catch (err) {
       stats.errors++;
+      // El búfer ya se transfirió (está vacío aquí): este mensaje se descarta y el bloque se vuelve a
+      // pedir (tgDownloadPool.js reintenta). Pasa solo si un Worker cae o tarda más de 15 s.
+      if (inPlace) throw new SecurityError(`Descifrado en Worker fallido: ${err?.message || err}`);
       if (stats.errors <= 3) console.warn('[igeWorkers] Descifrado en Worker fallido, se usa el hilo principal:', err?.message || err);
       if (stats.errors >= 20) { enabled = false; console.warn('[igeWorkers] Demasiados fallos: desactivado.'); }
     }
@@ -132,9 +159,12 @@ function install() {
     }
     const authKey = this.authKey.getKey();
     if (!authKey) throw new SecurityError('Unset AuthKey');
-    const msgKey = body.slice(8, 24);
+    // copia propia (16 bytes): el búfer del mensaje puede ir al Worker y quedarse vacío aquí
+    const msgKey = Buffer.from(body.subarray(8, 24));
     const { iv, key } = await this._calcKey(authKey, msgKey, false);
-    const dec = await decryptIgeAsync(key, iv, body.subarray(24));
+    const inPlace = exclusive.has(body.buffer) && enabled && workers.length > 0;
+    if (inPlace) exclusive.delete(body.buffer);
+    const dec = await decryptIgeAsync(key, iv, body.subarray(24), inPlace);
     const plain = Buffer.from(dec.buffer, dec.byteOffset, dec.length);
     const ourKey = await helpers.sha256(Buffer.concat([authKey.slice(96, 96 + 32), plain]));
     if (!msgKey.equals(ourKey.slice(8, 24))) {

@@ -214,6 +214,7 @@ export function createChunkStore(fetchChunk, totalSize) {
   const numChunks = Math.max(1, Math.ceil((Number(totalSize) || 0) / CHUNK));
   const cache = new Map();      // idx -> Promise<Uint8Array>
   const ready = new Set();      // idx ya descargados
+  const sizes = new Map();      // idx -> bytes de los trozos listos (v0.9.93: memoria retenida en el log)
   const badUntil = new Map();   // idx -> instante hasta el que no se precarga (tras un fallo)
   const cursors = [];           // { pos, count, t }: posiciones de lectura
   let inflight = 0;
@@ -264,7 +265,7 @@ export function createChunkStore(fetchChunk, totalSize) {
       if (cache.size <= T.maxCached) break;
       // No expulsar promesas en vuelo: get() volvería a descargar el mismo bloque.
       if (!ready.has(k)) continue;
-      cache.delete(k); ready.delete(k);
+      cache.delete(k); ready.delete(k); sizes.delete(k);
     }
   }
 
@@ -282,7 +283,7 @@ export function createChunkStore(fetchChunk, totalSize) {
         badUntil.set(idx, Date.now() + FAIL_BACKOFF_MS);
         return;
       }
-      if (cache.get(idx) === p) ready.add(idx);
+      if (cache.get(idx) === p) { ready.add(idx); sizes.set(idx, n); }
       recordChunk(n, now() - t0);
     }, () => {
       if (closed) return;
@@ -373,11 +374,13 @@ export function createChunkStore(fetchChunk, totalSize) {
     },
     clear() {
       closed = true;
-      cache.clear(); ready.clear(); badUntil.clear(); cursors.length = 0;
+      cache.clear(); ready.clear(); sizes.clear(); badUntil.clear(); cursors.length = 0;
       stores.delete(api);
       stopTicker();
     },
     isClosed() { return closed; },
+    /** Bytes de trozos ya descargados que este almacén retiene ahora mismo. */
+    heldBytes() { let n = 0; for (const v of sizes.values()) n += v; return n; },
     /** Para la prueba de velocidad: descarga directa con el mismo camino que la reproducción. */
     fetchChunk,
     totalSize: Number(totalSize) || 0,
@@ -387,6 +390,33 @@ export function createChunkStore(fetchChunk, totalSize) {
   stores.add(api);
   startTicker();
   return api;
+}
+
+/**
+ * v0.9.93: memoria que retienen TODOS los almacenes abiertos (trozos ya descargados), para el informe
+ * de salud. Si sube sin parar mientras esto se mantiene estable, lo retenido no son los trozos.
+ */
+export function getHeldChunkStats() {
+  let bytes = 0;
+  for (const st of stores) bytes += st.heldBytes?.() || 0;
+  return { stores: stores.size, bytes };
+}
+
+/**
+ * v0.9.93: como sliceChunks, pero si el rango cabe en UN trozo devuelve una vista (subarray) sin copiar.
+ * Para ExoPlayer: el bloque de 512 KB solo se lee para enviarlo por fetch (que ya hace su propia copia),
+ * así cada bloque deja de crear otro Uint8Array de 512 KB. NO usar si el resultado se transfiere
+ * (postMessage con [data.buffer]): eso vaciaría el trozo de la caché.
+ */
+export function sliceChunksView(chunks, firstIdx, start, end) {
+  if (chunks.length === 1) {
+    const c = chunks[0];
+    const base = firstIdx * CHUNK;
+    const from = start - base;
+    const to = end - base + 1;
+    if (c && from >= 0 && to <= c.length && to > from) return c.subarray(from, to);
+  }
+  return sliceChunks(chunks, firstIdx, start, end);
 }
 
 /** Copia a un único Uint8Array el rango [start, end] a partir de los trozos descargados. */

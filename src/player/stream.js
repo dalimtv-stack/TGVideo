@@ -2,7 +2,7 @@
 // Puente página <-> Service Worker: descarga de Telegram solo los trozos pedidos.
 import { fetchTelegramChunk } from './tgDownloadPool.js';
 import { setupMultiPartStream, readMultiPartRange, peekMultiPartRange, closeMultiPartStream } from './multiPartStream.js';
-import { CHUNK as PART, createChunkStore, sliceChunks, setMediaSize } from './readAhead.js';
+import { CHUNK as PART, createChunkStore, sliceChunks, sliceChunksView, setMediaSize } from './readAhead.js';
 import { startStreamDiag, stopStreamDiag } from './streamDiag.js';
 
 const streams = new Map(); // id -> { client, peer, media, size, mime, store: almacén con lectura anticipada, closed: boolean }
@@ -54,7 +54,7 @@ function getStore(s) {
   return s.store;
 }
 
-export async function readRange(s, start, end) {
+export async function readRange(s, start, end, { view = false } = {}) {
   if (s.closed) return new Uint8Array(0);
 
   // Delegar en el gestor multipart si el vídeo está fragmentado en varias partes
@@ -68,7 +68,9 @@ export async function readRange(s, start, end) {
   // Lectura anticipada: varias descargas en paralelo por delante para que no haya cortes
   store.prefetch(lastP + 1);
   const parts = await Promise.all(pending);
-  return sliceChunks(parts, first, start, end);
+  // view (v0.9.93, ExoPlayer): sin copia si el rango cabe en un trozo. El Service Worker NO la usa:
+  // transfiere data.buffer y vaciaría el trozo guardado en la caché.
+  return view ? sliceChunksView(parts, first, start, end) : sliceChunks(parts, first, start, end);
 }
 
 // Lectura puntual (capítulos, créditos): reutiliza trozos ya descargados y no desplaza la precarga

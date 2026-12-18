@@ -210,14 +210,44 @@ export function floodWaitSeconds(err) {
   return m ? Number(m[1]) : 0;
 }
 
+/**
+ * v0.9.93: retira una conexión extra y suelta lo que GramJS seguía guardando de ella. Las peticiones que
+ * agotaron nuestro tiempo de espera siguen en su lista de pendientes (GramJS no sabe que ya no se
+ * esperan) y, si la conexión no vuelve, nadie las saca de ahí: el emisor retirado las retenía para
+ * siempre junto con su cola de envío.
+ */
+function retireLane(l) {
+  if (l.dead) return;
+  l.dead = true;
+  const snd = l.sender;
+  const purge = () => {
+    try { snd?._pendingState?.clear?.(); } catch (_) { /* versión distinta de GramJS */ }
+    try { snd?._sendQueue?.clear?.(); if (snd?._sendQueue) snd._sendQueue._pendingStates = []; } catch (_) { /* idem */ }
+    try { if (snd?._pendingAck?.clear) snd._pendingAck.clear(); } catch (_) { /* idem */ }
+  };
+  Promise.resolve().then(() => snd?.disconnect?.()).catch(() => {}).finally(purge);
+}
+
+/** v0.9.93: peticiones que GramJS tiene pendientes en las conexiones paralelas (para el informe de salud). */
+export function getPendingRequestStats() {
+  let pending = 0, queued = 0, lanes = 0;
+  for (const p of livePools) {
+    if (p.closed) continue;
+    for (const l of p.lanes) {
+      if (l.dead) continue;
+      lanes++;
+      try { pending += l.sender?._pendingState?._pending?.size || 0; } catch (_) { /* sin datos */ }
+      try { queued += l.sender?._sendQueue?._pendingStates?.length || 0; } catch (_) { /* sin datos */ }
+    }
+  }
+  return { lanes, pending, queued };
+}
+
 function pickLane(pool, exclude = null) {
   const t = Date.now();
   for (const l of pool.lanes) {
     // Una conexión extra cerrada no vuelve sola: se retira (la compartida se renueva al usarla).
-    if (!l.shared && !l.dead && laneDisconnected(l)) {
-      l.dead = true;
-      l.sender.disconnect().catch(() => {});
-    }
+    if (!l.shared && !l.dead && laneDisconnected(l)) retireLane(l);
   }
   const live = pool.lanes.filter(l => !l.dead && l !== exclude);
   if (!live.length) return null;
@@ -270,7 +300,10 @@ async function requestOnLane(client, info, pool, lane, offset, limit, timeoutMs)
     const dt = Date.now() - t0;
     pool.lat = pool.lat ? pool.lat * 0.8 + dt * 0.2 : dt;
     if (res instanceof Api.upload.FileCdnRedirect) return null;   // CDN: lo resuelve GramJS
-    const out = res?.bytes ? new Uint8Array(res.bytes) : new Uint8Array(0);
+    // v0.9.93: vista sin copia. res.bytes ya es memoria propia de este mensaje (el descifrado la crea
+    // nueva para cada respuesta); copiarla añadía 1 MB de basura por cada MB descargado.
+    const b = res?.bytes;
+    const out = b ? new Uint8Array(b.buffer, b.byteOffset, b.length) : new Uint8Array(0);
     lane.bytesWin = (lane.bytesWin || 0) + out.length;
     maybeLogLanes(pool);
     return out;
@@ -289,10 +322,7 @@ async function requestOnLane(client, info, pool, lane, offset, limit, timeoutMs)
     lane.fails++;
     if (/^Timeout/i.test(msg)) { lane.suspectUntil = Date.now() + SUSPECT_MS; lane.timeouts = (lane.timeouts || 0) + 1; }
     // Una conexión extra que falla 3 veces seguidas se retira; la compartida nunca.
-    if (!lane.shared && lane.fails >= 3) {
-      lane.dead = true;
-      lane.sender.disconnect().catch(() => {});
-    }
+    if (!lane.shared && lane.fails >= 3) retireLane(lane);
     if (/FILE_MIGRATE|FILE_REFERENCE|CDN/i.test(msg)) return null;  // casos especiales: ruta GramJS
     throw err;
   } finally {

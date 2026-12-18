@@ -2,6 +2,7 @@
 // Integración de ExoPlayer nativo para Android TV / APK con túnel de streaming bajo demanda de Telegram,
 // soporte de Scrubbing Mode interactivo, SeekParameters optimizados y decodificación por hardware acelerada.
 import { getStream, readRange, openStream } from './stream.js';
+import { memBreakdownText } from './memDiag.js';
 import { setLeanCache } from './readAhead.js';
 import { reportMissingFile } from '../sync/channelRecheck.js';
 import { ensureConnected, locateVideoMessage } from '../core/telegram.js';
@@ -78,6 +79,9 @@ function logHealth(ev) {
   parts.push(`${ev.state || '?'}${ev.playing ? ' ▶' : ' ⏸'} en ${formatTime((Number(ev.positionMs) || 0) / 1000)} · memoria por delante ${num((Number(ev.memAheadMs) || 0) / 1000, 1)} s`);
   if (ev.diskAheadMB != null) parts.push(`disco ${num(ev.diskAheadMB)} MB a ${num(ev.diskSpeedMBps, 2)} MB/s${ev.diskStalledMs > 0 ? ` (parado ${num(ev.diskStalledMs / 1000, 1)} s)` : ''} · libre ${num(ev.cacheFreeMB)} MB`);
   if (st.mBps != null) parts.push(`Telegram ${st.mBps} MB/s`);
+  // v0.9.93: desglose de lo que retiene la capa JS (trozos, sockets, peticiones pendientes)
+  const jsHeld = memBreakdownText();
+  if (jsHeld) parts.push(jsHeld);
   if (ev.thermal != null) parts.push(`temperatura ${THERMAL_NAMES[ev.thermal] || ev.thermal}`);
   if (ev.droppedFrames) parts.push(`${ev.droppedFrames} fotogramas descartados`);
   if (ev.uiLagCount) parts.push(`${ev.uiLagCount} bloqueos del hilo (máx ${ev.uiLagMaxMs} ms)`);
@@ -679,7 +683,7 @@ export async function playExoPlayer(opts) {
         return;
       }
       try {
-        const chunk = await readRange(s, start, end);
+        const chunk = await readRange(s, start, end, { view: true });
         if (destroyed) {
           await fetch(`http://127.0.0.1:${port}/error?requestId=${encodeURIComponent(requestId)}`, { method: 'POST' }).catch(() => {});
           return;

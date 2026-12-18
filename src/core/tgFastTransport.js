@@ -22,7 +22,7 @@ import { PromisedWebSockets } from 'telegram/extensions';
 import { IGE } from 'telegram/crypto/IGE';
 import { CTR as GramCTR } from 'telegram/crypto/CTR';
 import { AesCtrStream, igeDecrypt } from './fastAes.js';
-import { startIgeWorkers } from './igeWorkerPool.js';
+import { startIgeWorkers, markExclusive } from './igeWorkerPool.js';
 
 const WEBCRYPTO_MIN_BYTES = 4096;   // por debajo, el coste de la llamada asíncrona no compensa
 const closeError = new Error('WebSocket was closed');
@@ -69,22 +69,26 @@ class HybridCtr {
     try { return await job; } finally { this.busy = null; }
   }
 
+  /*
+   * v0.9.93: una sola reserva de salida y sin copia final. Antes: relleno (1 MB) + resultado de WebCrypto
+   * (1 MB) + otra copia para pegar delante los 0-15 bytes del bloque anterior (1 MB): tres búferes por
+   * cada MB recibido. Ahora se empieza desde el bloque de keystream ACTUAL (contador - 1) con sus bytes ya
+   * usados a cero delante; el resultado es una vista del búfer de WebCrypto que se salta ese hueco.
+   */
   async _decryptWebCrypto(data) {
     const len = data.length;
     const st = this.js;
-    // 1. Resto del bloque de keystream anterior (0-15 bytes) por la ruta JS
-    const head = Math.min(len, (16 - st.used) % 16);
-    const headOut = head ? st.process(data.subarray(0, head)) : null;
-    const rest = len - head;
-    // 2. Contador inicial para WebCrypto y avance del estado JS como si se hubiera procesado `rest`
+    const pre = st.used % 16;                       // bytes ya usados del bloque actual (0 = bloque nuevo)
     const counter = new Uint8Array(16);
     const dv = new DataView(counter.buffer);
     dv.setUint32(0, st.c0); dv.setUint32(4, st.c1); dv.setUint32(8, st.c2); dv.setUint32(12, st.c3);
-    const blocks = Math.ceil(rest / 16);
-    const padded = new Uint8Array(blocks * 16);   // el relleno a cero devuelve el keystream sobrante
-    padded.set(data.subarray(head));
-    advanceCounter(st, blocks);
-    const tail = rest % 16;
+    if (pre) decrementCounter(dv);                  // contador del bloque de keystream actual
+    const total = pre + len;
+    const blocks = Math.ceil(total / 16);
+    const padded = new Uint8Array(blocks * 16);    // los ceros (hueco y relleno) devuelven keystream puro
+    padded.set(data, pre);
+    advanceCounter(st, blocks - (pre ? 1 : 0));    // el bloque actual ya estaba contado
+    const tail = total % 16;
     st.used = tail ? tail : 16;
     let key;
     try { key = await this.keyPromise; } catch (_) { key = null; }
@@ -103,10 +107,17 @@ class HybridCtr {
       st.ks.set(enc.subarray(enc.length - 16));
       xorInto(st.ks, padded.subarray(padded.length - 16));
     }
-    const out = new Uint8Array(len);
-    if (headOut) out.set(headOut, 0);
-    out.set(enc.subarray(0, rest), head);
-    return toBuffer(out);
+    // Búfer nuevo y solo de este paquete: puede ir al Worker de IGE sin copiarlo (igeWorkerPool.js)
+    return markExclusive(toBuffer(enc.subarray(pre, pre + len)));
+  }
+}
+
+function decrementCounter(dv) {
+  // Resta 1 al contador de 128 bits big-endian
+  for (let o = 12; o >= 0; o -= 4) {
+    const v = dv.getUint32(o);
+    dv.setUint32(o, (v - 1) >>> 0);
+    if (v !== 0) break;
   }
 }
 
@@ -191,6 +202,32 @@ export class FastObfuscatedConnection extends ConnectionTCPObfuscated {
 // ------------------------------------------------------------------------------------------------
 // WebSocket con cola de trozos (sin concatenaciones cuadráticas ni mutex global)
 
+/*
+ * v0.9.93: sockets abiertos ahora mismo. GramJS (PromisedWebSockets.connect) añade a window un aviso
+ * «offline» POR CADA conexión y nunca lo quita: ese aviso retenía para siempre cada socket cerrado, con su
+ * WebSocket y los datos que hubieran quedado en su cola (hasta varios MB por conexión). Con el reproductor
+ * nativo la descarga no para y las conexiones se rehacen a menudo (pool paralelo, reconexiones), así que se
+ * iban acumulando. Ahora hay un solo aviso para todos y cada socket sale de la lista al cerrarse.
+ */
+const liveSockets = new Set();
+let offlineHooked = false;
+let socketsCreated = 0;
+
+function hookOffline() {
+  if (offlineHooked || typeof window === 'undefined') return;
+  offlineHooked = true;
+  window.addEventListener('offline', () => {
+    for (const sock of Array.from(liveSockets)) sock.close().catch(() => {});
+  });
+}
+
+/** Sockets de Telegram abiertos y bytes recibidos aún sin leer (para el informe de salud). */
+export function getSocketStats() {
+  let queuedBytes = 0;
+  for (const sock of liveSockets) queuedBytes += sock._avail || 0;
+  return { open: liveSockets.size, queuedBytes, created: socketsCreated };
+}
+
 export class FastWebSockets extends PromisedWebSockets {
   constructor() {
     super();
@@ -199,9 +236,59 @@ export class FastWebSockets extends PromisedWebSockets {
   }
 
   async connect(port, ip, testServers = false) {
+    const WS = typeof WebSocket !== 'undefined' ? WebSocket : null;
     this._chunks = [];
     this._avail = 0;
-    return super.connect(port, ip, testServers);
+    if (!WS) return super.connect(port, ip, testServers);
+    this._detach(this.client);
+    this.closed = false;
+    this.website = this.getWebSocketLink(ip, port, testServers);
+    const client = new WS(this.website, 'binary');
+    try { client.binaryType = 'arraybuffer'; } catch (_) {}
+    this.client = client;
+    socketsCreated++;
+    liveSockets.add(this);
+    hookOffline();
+    return new Promise((resolve, reject) => {
+      client.onopen = () => {
+        this.receive();
+        resolve(this);
+      };
+      client.onerror = (error) => {
+        if (this.client === client && client.readyState !== 1) this._detach(client);
+        reject(error);
+      };
+      client.onclose = () => {
+        if (this.client === client) {
+          this.closed = true;
+          liveSockets.delete(this);
+          this.resolveRead?.(false);
+        }
+        this._detach(client);
+      };
+    });
+  }
+
+  /** Suelta los manejadores del WebSocket (ya no retienen este objeto) y lo saca de la lista. */
+  _detach(client) {
+    if (client) {
+      try { client.onmessage = null; client.onopen = null; client.onerror = null; } catch (_) {}
+    }
+    if (!client || client === this.client) liveSockets.delete(this);
+  }
+
+  async close() {
+    const client = this.client;
+    this.closed = true;
+    liveSockets.delete(this);
+    // Nadie va a leer ya lo que quede en cola (readExactly falla con el socket cerrado)
+    this._chunks = [];
+    this._avail = 0;
+    if (client) {
+      try { client.onmessage = null; } catch (_) {}
+      try { client.close(); } catch (_) {}
+    }
+    this.resolveRead?.(false);
   }
 
   async _waitData() {
@@ -267,6 +354,7 @@ export class FastWebSockets extends PromisedWebSockets {
         this._blobChain = p.catch(() => {});
         try { data = await p; } catch (_) { return; }
       }
+      if (this.closed) return;   // llega tras cerrar: nadie lo leerá
       const u8 = new Uint8Array(data);
       if (!u8.length) return;
       this._chunks.push(u8);
