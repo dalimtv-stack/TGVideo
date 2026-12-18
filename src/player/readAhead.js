@@ -237,6 +237,8 @@ export function createChunkStore(fetchChunk, totalSize) {
     const keys = [...cache.keys()].map(k => [k, scoreOf(k)]).sort((a, b) => b[1] - a[1]);
     for (const [k] of keys) {
       if (cache.size <= T.maxCached) break;
+      // No expulsar promesas en vuelo: get() volvería a descargar el mismo bloque.
+      if (!ready.has(k)) continue;
       cache.delete(k); ready.delete(k);
     }
   }
@@ -248,6 +250,7 @@ export function createChunkStore(fetchChunk, totalSize) {
     const p = Promise.resolve().then(() => fetchChunk(idx, idx % T.lanes, urgent));
     cache.set(idx, p);
     p.then((d) => {
+      if (closed) return;
       const n = d?.length || 0;
       if (n === 0 && idx < numChunks - 1) { // vacío: se trata como fallo para poder reintentarlo
         if (cache.get(idx) === p) cache.delete(idx);
@@ -257,6 +260,7 @@ export function createChunkStore(fetchChunk, totalSize) {
       if (cache.get(idx) === p) ready.add(idx);
       recordChunk(n, now() - t0);
     }, () => {
+      if (closed) return;
       if (cache.get(idx) === p) cache.delete(idx);
       badUntil.set(idx, Date.now() + FAIL_BACKOFF_MS);
       stats.errors++;
@@ -330,7 +334,8 @@ export function createChunkStore(fetchChunk, totalSize) {
     /** Lectura puntual (capítulos, índices): usa la caché si ya está, sin mover la ventana de precarga. */
     peek(idx) {
       if (closed) return Promise.resolve(new Uint8Array(0));
-      return cache.get(idx) || Promise.resolve().then(() => fetchChunk(idx, idx % T.lanes, false));
+      // Compartir también la lectura puntual: capítulos/índices no descargan otra copia.
+      return cache.get(idx) || start(idx, false);
     },
     pump,
     /** Cuántos trozos quedan por precargar (para encadenar con la siguiente parte). */
@@ -362,14 +367,20 @@ export function createChunkStore(fetchChunk, totalSize) {
 /** Copia a un único Uint8Array el rango [start, end] a partir de los trozos descargados. */
 export function sliceChunks(chunks, firstIdx, start, end) {
   const out = new Uint8Array(end - start + 1);
-  let pos = 0;
+  let written = 0;
   chunks.forEach((c, i) => {
     const base = (firstIdx + i) * CHUNK;
     const from = Math.max(0, start - base);
     const to = Math.min(c.length, end - base + 1);
-    if (to > from) { out.set(c.subarray(from, to), pos); pos += to - from; }
+    if (to > from) {
+      const dest = base + from - start;
+      if (dest !== written) throw new Error('Rango de vídeo incompleto: faltan bytes entre bloques');
+      out.set(c.subarray(from, to), dest);
+      written += to - from;
+    }
   });
-  return pos === out.length ? out : out.slice(0, pos);
+  if (written !== out.length) throw new Error(`Rango de vídeo incompleto: ${written}/${out.length} bytes`);
+  return out;
 }
 
 // ---------- Banco de pruebas: window.__tgBench() ----------

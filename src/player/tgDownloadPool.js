@@ -20,9 +20,8 @@
 //  - solo se espera a reconectar el cliente principal en el último intento (ruta clásica de GramJS),
 //    y como mucho 8 s.
 //
-// v0.9.89 — cada intento pide turno a tgRateGate.js (4 descargas a la vez al empezar, para todos los
-// vídeos y partes juntos). Un FLOOD_WAIT ya no hace esperar a cada bloque por su cuenta: se apunta en
-// tgRateGate.js, que para todas las descargas el tiempo pedido una sola vez y las reanuda poco a poco.
+// Las pausas de Telegram se registran ANTES de liberar el turno: release() reactiva la cola.
+// Un bloque incompleto no puede contarse como descarga correcta ni convertirse en un hueco de bytes.
 import bigInt from 'big-integer';
 import { ensureConnected, resetExportedSenders } from '../core/telegram.js';
 import { fileInfoOf, downloadChunkPooled, resetSenderPools, floodWaitSeconds } from './tgSenderPool.js';
@@ -128,25 +127,32 @@ export async function fetchTelegramChunk({ client, media, idx, fileSize, isClose
       }
       // El último intento va por la ruta clásica de GramJS por si el problema es de las conexiones extra.
       const data = await downloadChunk(client, media, idx, fileSize, closed, last);
+      if (closed()) { done(); return new Uint8Array(0); }
+      const expected = Math.min(TG_CHUNK, Math.max(0, Number(fileSize) - idx * TG_CHUNK));
+      if (!data?.length || (expected > 0 && data.length < expected)) {
+        throw new Error(`Bloque ${idx} incompleto: ${data?.length || 0}/${expected || TG_CHUNK} bytes`);
+      }
       done();
       h.fails = 0;
       h.lastOk = Date.now();
-      return data;
+      return expected > 0 && data.length > expected ? data.slice(0, expected) : data;
     } catch (err) {
-      done();
-      if (closed()) return new Uint8Array(0);
+      if (closed()) { done(); return new Uint8Array(0); }
       // FLOOD_WAIT («A wait of N seconds is required»): se espera EXACTAMENTE lo que pide Telegram y se
       // repite el mismo bloque. No es un fallo de conexión: antes contaba como tal, se reintentaba antes
       // de tiempo (400 ms) y con 4 bloques así se rehacía la conexión entera, cortando todo lo demás.
       const flood = floodWaitSeconds(err);
-      if (flood > 0 && flood <= MAX_FLOOD_WAIT_S && floods < MAX_FLOOD_WAITS) {
-        floods++;
-        attempt--;                    // no consume intento
-        // La espera la hace tgRateGate.js para TODAS las descargas a la vez: el siguiente acquire()
-        // no da turno hasta que pase. Así no vuelven todas juntas a provocar otra espera.
+      if (flood > 0) {
+        // Registrar incluso una espera demasiado larga o sin más reintentos: protege las demás
+        // descargas. Nunca tratar FLOOD_WAIT como una conexión rota ni reiniciar todos los senders.
         noteFlood(client, flood, label);
+        done();
+        if (flood > MAX_FLOOD_WAIT_S || floods >= MAX_FLOOD_WAITS) throw err;
+        floods++;
+        attempt--;
         continue;
       }
+      done();
       h.fails++;
       console.warn(`[${label}] Error descargando bloque ${idx} (intento ${attempt}/${RETRIES}):`, err?.message || err);
       if (attempt === RETRIES) throw err;

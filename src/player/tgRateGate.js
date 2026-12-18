@@ -1,25 +1,15 @@
 // src/player/tgRateGate.js
 // Límite COMÚN de descargas a la vez con Telegram y pausa compartida cuando Telegram pide esperar.
 //
-// v0.9.89 — log del 17/12 (PC por cable, 300 Mbps): 4-6 MB/s y 294 «Telegram pide esperar 1-2 s» en
-// 7 minutos (unas 7 por segundo, sin parar). Causa: cada almacén de trozos (readAhead.js) lanzaba hasta
-// 8 descargas, más las de respaldo (tgSenderPool.js), más la precarga de la parte siguiente: 11-16
-// peticiones a la vez. Telegram respondía FLOOD_WAIT, cada bloque esperaba POR SU CUENTA 1-2 s y al
-// terminar la espera todos volvían a la vez… y Telegram volvía a frenarlos. Un círculo.
-//
-// Ahora todas las descargas (reproductor, partes, descargas a disco) pasan por aquí:
-//  - empiezan con 4 a la vez (una por conexión del grupo de tgSenderPool.js);
-//  - si Telegram pide esperar, se para TODO el tiempo que pide (una sola vez, no bloque a bloque) y se
-//    vuelve a 4;
-//  - solo si pasan 15 s sin ninguna espera y todos los huecos están ocupados se sube de uno en uno (cada 5 s) hasta
-//    el máximo del modo de carga (normal 8, leve 4, suave 2);
-//  - lo que pide el reproductor para seguir (urgent) pasa delante de la precarga.
-// Vale igual para Web y APK (las dos descargan por GramJS desde la web).
+// Cada petición usa un turno común. Tras FLOOD_WAIT se reduce el paralelismo y se escalonan
+// los nuevos turnos: repetir la misma ráfaga tras cada pausa vuelve a provocar el mismo límite.
+// Web y APK usan este planificador; no se cambian las preferencias del dispositivo.
 import { getLoadProfile } from '../settings/loadMode.js';
 
-const START_LIMIT = 4;            // descargas a la vez al empezar y tras cada espera de Telegram
+const START_LIMIT = 4;            // descargas a la vez al empezar
 const RAMP_QUIET_MS = 15000;      // tiempo sin esperas de Telegram antes de subir
 const RAMP_EVERY_MS = 5000;       // como mucho una subida cada 5 s
+const RECOVERY_QUIET_MS = 30000;  // recuperación conservadora tras una pausa
 const PAUSE_MARGIN_MS = 250;      // margen tras la espera pedida por Telegram
 
 const gates = new WeakMap();      // client -> estado
@@ -49,7 +39,7 @@ function gateOf(client) {
     g = {
       limit: Math.min(START_LIMIT, maxLimit()), active: 0, urgentQ: [], normalQ: [],
       pauseUntil: 0, lastFlood: 0, lastRamp: 0, calmSince: now(), floods: 0, floodPauses: 0, timer: null,
-      client, premiumChecked: false,
+      client, premiumChecked: false, nextStart: 0, spacing: 0,
     };
     gates.set(key, g);
   }
@@ -67,7 +57,9 @@ function maybeRamp(g) {
   const max = maxLimit();
   if (g.limit > max) g.limit = max;   // el modo de carga se ha bajado mientras tanto
   if (g.limit >= max) return;
-  if (t - g.calmSince < RAMP_QUIET_MS || t - g.lastRamp < RAMP_EVERY_MS) return;
+  const quiet = g.lastFlood ? RECOVERY_QUIET_MS : RAMP_QUIET_MS;
+  if (t - g.calmSince < quiet || t - g.lastRamp < RAMP_EVERY_MS) return;
+  g.spacing = 0;
   // Solo se sube si todos los huecos están ocupados o hay cola (readAhead.js no pide más que el límite)
   if (g.active < g.limit && g.urgentQ.length + g.normalQ.length === 0) return;
   g.limit++;
@@ -78,11 +70,14 @@ function pump(g) {
   const t = now();
   if (t < g.pauseUntil) { schedule(g, g.pauseUntil); return; }
   maybeRamp(g);
+  if (g.spacing && t - g.calmSince >= RECOVERY_QUIET_MS) g.spacing = 0;
   while (g.active < g.limit) {
+    if (g.spacing && now() < g.nextStart) { schedule(g, g.nextStart); return; }
     const item = g.urgentQ.shift() || g.normalQ.shift();
     if (!item) break;
     if (item.isClosed?.()) { item.resolve(false); continue; }   // ya nadie lo quiere: no ocupa hueco
     g.active++;
+    if (g.spacing) g.nextStart = now() + g.spacing;
     item.resolve(true);
   }
 }
@@ -107,9 +102,11 @@ export function release(client) {
   pump(g);
 }
 
-/** Telegram ha pedido esperar `seconds`: se para todo ese tiempo y se vuelve a 4 a la vez. */
+/** Pausa compartida y reducción adaptativa, una vez por episodio (no por cada bloque en vuelo). */
 export function noteFlood(client, seconds, label = 'stream') {
   const g = gateOf(client);
+  seconds = Number(seconds);
+  if (!Number.isFinite(seconds) || seconds <= 0) return;
   const t = now();
   g.floods++;
   g.lastFlood = t;
@@ -118,12 +115,14 @@ export function noteFlood(client, seconds, label = 'stream') {
   const until = t + seconds * 1000 + PAUSE_MARGIN_MS;
   if (until > g.pauseUntil) g.pauseUntil = until;
   const before = g.limit;
-  g.limit = Math.min(START_LIMIT, maxLimit());
   if (!wasPaused) {
+    g.limit = Math.max(1, Math.min(maxLimit(), Math.floor(before / 2)));
+    g.spacing = Math.min(1000, Math.max(150, g.spacing * 2));
+    g.nextStart = g.pauseUntil;
     g.floodPauses++;
     // Un aviso por pausa, no uno por bloque (antes 294 líneas en 7 minutos).
     console.warn(`[${label}] Telegram pide esperar ${seconds} s: se pausan todas las descargas`
-      + `${before !== g.limit ? ` y se vuelve a ${g.limit} a la vez (antes ${before})` : ''}.`);
+      + `${before !== g.limit ? ` y se reduce a ${g.limit} a la vez (antes ${before})` : ''}.`);
     checkPremium(g);
   }
   schedule(g, g.pauseUntil);

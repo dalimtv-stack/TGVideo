@@ -23,14 +23,13 @@
 // entrada y un grupo cerrado no vuelve a programar nada. También expone el estado de las conexiones
 // para Ajustes > Desarrollador > Estado Telegram (getSenderPoolStats / pingSenderPools).
 //
-// v0.9.89 — sin peticiones de respaldo durante 20 s después de que Telegram pida esperar (log del 17/12:
-// duplicaban peticiones justo cuando Telegram estaba frenando). El límite común está en tgRateGate.js.
+// Cada turno del planificador representa UNA petición, sin duplicados de respaldo ocultos.
+// Una conexión lenta se aparta tras su plazo y el llamador reintenta por otra con un nuevo turno.
 import bigInt from 'big-integer';
 import { Api, utils } from 'telegram';
 import { MTProtoSender } from 'telegram/network';
 import { LAYER } from 'telegram/tl/AllTLObjects';
 import { getLoadProfile } from '../settings/loadMode.js';
-import { recentFlood } from './tgRateGate.js';
 
 const POOL_SIZE = 4;              // conexiones por DC
 const IDLE_CLOSE_MS = 60000;      // se cierran tras 1 min sin uso
@@ -175,15 +174,11 @@ export function resetSenderPools(client) {
   }
 }
 
-// ---- Reparto, plazos adaptativos y petición de respaldo ----
-// Antes: plazo fijo de 30 s y siempre la conexión menos cargada. Si una conexión se atascaba, sus
-// bloques esperaban 30 s enteros y el reproductor se quedaba sin datos aunque las demás fueran bien.
-// Ahora: (1) el plazo se adapta a la latencia real (8-30 s); (2) una conexión que agota el plazo queda
-// «sospechosa» 20 s y no recibe bloques nuevos si hay otras; (3) si un bloque tarda mucho más de lo
-// normal se pide también por otra conexión y se usa la respuesta que llegue antes.
+// ---- Reparto y plazos adaptativos ----
+// El plazo se adapta a la latencia (8-30 s). Una conexión que agota el plazo queda sospechosa
+// durante 20 s. No se duplica el mismo bloque mientras su petición sigue en vuelo.
 const MIN_TIMEOUT_MS = 8000;
 const SUSPECT_MS = 20000;
-const MAX_HEDGES = 2;             // peticiones de respaldo simultáneas por DC
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -270,34 +265,7 @@ export async function downloadChunkPooled(client, info, offset, limit, maxTimeou
   if (!lane) return null;
   const lat = pool.lat || 3000;
   const timeoutMs = clamp(lat * 4 + 2000, MIN_TIMEOUT_MS, maxTimeoutMs);
-  const hedgeAfter = clamp(lat * 2.5 + 1000, 2500, timeoutMs - 1000);
-  pool.hedges = pool.hedges || 0;
-
-  return new Promise((resolve, reject) => {
-    let done = false;
-    let pending = 0;
-    let hedgeTimer = null;
-    const finish = (fn, v) => { if (done) return; done = true; clearTimeout(hedgeTimer); fn(v); };
-    const run = (p) => {
-      pending++;
-      p.then((v) => finish(resolve, v), (err) => { pending--; if (pending === 0) finish(reject, err); });
-    };
-    run(requestOnLane(client, info, pool, lane, offset, limit, timeoutMs));
-    if (pool.lanes.length > 1) {
-      hedgeTimer = setTimeout(() => {
-        if (done || pool.hedges >= MAX_HEDGES) return;
-        // v0.9.89: si Telegram acaba de pedir calma, una petición duplicada solo provoca otra espera.
-        if (recentFlood(client)) return;
-        const other = pickLane(pool, lane);
-        if (!other) return;
-        pool.hedges++;
-        pool.hedgeCount = (pool.hedgeCount || 0) + 1;
-        const p = requestOnLane(client, info, pool, other, offset, limit, timeoutMs);
-        p.finally(() => { pool.hedges--; }).catch(() => {});
-        run(p);
-      }, hedgeAfter);
-    }
-  });
+  return requestOnLane(client, info, pool, lane, offset, limit, timeoutMs);
 }
 
 
