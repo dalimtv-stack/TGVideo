@@ -2,5 +2,8 @@
   "appId": "com.tgvideo.app",
   "appName": "TGVideo",
   "webDir": "dist",
-  "backgroundColor": "#0f0f0f"
+  "backgroundColor": "#0f0f0f",
+  "android": {
+    "webContentsDebuggingEnabled": true
+  }
 }
