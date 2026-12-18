@@ -27,7 +27,11 @@ import { ensureConnected, resetExportedSenders } from '../core/telegram.js';
 import { fileInfoOf, downloadChunkPooled, resetSenderPools, floodWaitSeconds } from './tgSenderPool.js';
 import { acquire, release, noteFlood } from './tgRateGate.js';
 
-export const TG_CHUNK = 512 * 1024;
+// v0.9.90: 1 MB por petición (máximo que admite upload.getFile; offset alineado a 1 MB, así que nunca cruza
+// el límite de 1 MB). Con 512 KB Telegram contestaba FLOOD_WAIT cada ~2 s por número de peticiones:
+// misma velocidad con la mitad de peticiones = menos pausas.
+export const TG_CHUNK = 1024 * 1024;
+const GRAMJS_PART = 512 * 1024;       // iterDownload de GramJS no pide más de 512 KB por petición
 const REQUEST_TIMEOUT_MS = 30000;     // plazo MÁXIMO; con conexiones paralelas el real se adapta (8-30 s)
 const RETRIES = 4;
 const FAILS_BEFORE_RESET = 4;         // fallos seguidos (de cualquier bloque) antes de rehacer la conexión
@@ -70,14 +74,29 @@ async function downloadChunk(client, media, idx, fileSize, isClosed, preferGramJ
 }
 
 async function downloadWithGramJs(client, media, idx, fileSize, isClosed) {
-  const options = { file: media, offset: bigInt(idx * TG_CHUNK), requestSize: TG_CHUNK, limit: 1 };
+  // Ruta clásica de GramJS (último intento): pide el bloque de 1 MB en dos peticiones de 512 KB.
+  const start = idx * TG_CHUNK;
+  const expected = Number(fileSize) > 0 ? Math.min(TG_CHUNK, Math.max(0, Number(fileSize) - start)) : TG_CHUNK;
+  const options = {
+    file: media, offset: bigInt(start), requestSize: GRAMJS_PART, chunkSize: GRAMJS_PART,
+    limit: Math.max(1, Math.ceil(expected / GRAMJS_PART)),
+  };
   if (Number(fileSize) > 0) options.fileSize = bigInt(Number(fileSize));
   const download = (async () => {
+    const parts = [];
+    let got = 0;
     for await (const chunk of client.iterDownload(options)) {
       if (isClosed()) return new Uint8Array(0);
-      return chunk?.length ? new Uint8Array(chunk) : new Uint8Array(0);
+      if (!chunk?.length) break;
+      parts.push(new Uint8Array(chunk));
+      got += chunk.length;
+      if (got >= expected) break;
     }
-    return new Uint8Array(0);
+    if (parts.length === 1) return parts[0];
+    const out = new Uint8Array(got);
+    let pos = 0;
+    for (const p of parts) { out.set(p, pos); pos += p.length; }
+    return out;
   })();
   return withTimeout(download, REQUEST_TIMEOUT_MS, `bloque ${idx} de Telegram`);
 }
@@ -103,7 +122,7 @@ async function maybeResetConnection(client, label) {
 }
 
 /**
- * Descarga un bloque de 512 KiB con reintentos.
+ * Descarga un bloque de 1 MiB (TG_CHUNK) con reintentos.
  * Mantiene la misma firma para stream.js y multiPartStream.js.
  */
 export async function fetchTelegramChunk({ client, media, idx, fileSize, isClosed, label = 'stream', urgent = false }) {

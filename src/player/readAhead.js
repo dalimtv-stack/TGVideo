@@ -19,6 +19,7 @@
 // fetchChunk recibe ahora (idx, lane); lane es 0 mientras `lanes` = 1 y permite repartir luego los
 // trozos entre varias conexiones sin tocar este archivo.
 //
+// v0.9.90 — trozos de 1 MB: la mitad de peticiones a Telegram para la misma velocidad (menos FLOOD_WAIT).
 // v0.9.89 — fetchChunk recibe un tercer argumento `urgent` (true = lo espera el reproductor ahora mismo).
 // Las descargas pasan por tgRateGate.js, que empieza con 4 a la vez y para todo si Telegram pide esperar;
 // la precarga de aquí no lanza más de lo que ese límite deja (antes 8 por almacén + otros almacenes).
@@ -27,7 +28,11 @@ import { TG_CHUNK } from './tgDownloadPool.js';
 import { getLoadProfile } from '../settings/loadMode.js';
 import { currentLimit, getGateStats, setGateBypass } from './tgRateGate.js';
 
-export const CHUNK = TG_CHUNK;          // 512 KB: tamaño de petición que admite iterDownload de GramJS
+export const CHUNK = TG_CHUNK;          // 1 MB desde v0.9.90 (antes 512 KB), ver tgDownloadPool.js
+// Los ajustes de ventana/caché (DEFAULTS, modo de carga, tgvideo_tune, iOS, lean) siguen expresados en trozos
+// de 512 KB como siempre; tune() los convierte al tamaño real del trozo para no cambiar la memoria usada.
+const LEGACY_CHUNK = 512 * 1024;
+const UNIT = LEGACY_CHUNK / CHUNK;      // 0,5 con trozos de 1 MB
 
 const DEFAULTS = {
   // v0.9.69: 8 en vez de 12. Pruebas del 08/12 en Fire TV: 8 → 5,6-6,0 MB/s, 12 → 5,6-6,1 MB/s (sin mejora)
@@ -99,6 +104,11 @@ function tune() {
     }
   }
   out.maxCached = Math.max(out.maxCached, out.aheadChunks + 16);
+  // v0.9.90: de trozos de 512 KB a trozos reales (1 MB) — mismos MB por delante y en memoria.
+  // La ventana nunca es menor que las descargas a la vez (si no, sobrarían huecos sin usar).
+  out.aheadChunks = Math.max(out.concurrency, Math.ceil(out.aheadChunks * UNIT));
+  out.maxCached = Math.max(out.aheadChunks + 8, Math.ceil(out.maxCached * UNIT));
+  out.keepBehind = Math.max(2, Math.ceil(out.keepBehind * UNIT));
   return out;
 }
 
