@@ -60,6 +60,19 @@ const FAIL_BACKOFF_MS = 2000;           // un trozo fallado no se vuelve a preca
 const TICK_MS = 100;
 const REPORT_MS = 5000;
 
+// v0.9.91: tamaño total del vídeo abierto (stream.js). Con la duración del <video> se calcula cuántos
+// Mbps necesita de media y se compara en el log con lo que da Telegram.
+let mediaSize = 0;
+export function setMediaSize(bytes) { mediaSize = Number(bytes) || 0; }
+function videoNeedMbps() {
+  try {
+    const v = typeof document !== 'undefined' && document.querySelector('video');
+    const d = Number(v?.duration);
+    if (!mediaSize || !Number.isFinite(d) || d <= 0) return 0;
+    return +((mediaSize * 8) / d / 1e6).toFixed(1);
+  } catch (_) { return 0; }
+}
+
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 // iPhone / iPad (Safari web): iOS cierra la pestaña sin avisar (pantalla en blanco) si la página usa
@@ -158,6 +171,7 @@ function report(t) {
   stats.aheadMB = info ? +((info.aheadChunks * CHUNK) / 1e6).toFixed(1) : 0;
   stats.starved = win.starved;
   stats.starvedMs = Math.round(win.starvedMs);
+  stats.needMbps = videoNeedMbps();
   const gate = getGateStats();
   stats.gateLimit = gate.limit;
   stats.tgWaits = gate.floods - (win.floodsAt ?? gate.floods);
@@ -166,7 +180,8 @@ function report(t) {
     console.info(`[stream] ${stats.mBps} MB/s (${stats.mbps} Mbps; por segundo ${stats.minMBps}-${stats.maxMBps}) · `
       + `latencia ${stats.latencyMs} ms · en vuelo ${stats.inflight} · listo por delante ${stats.aheadMB} MB · `
       + `lag JS ${stats.lagMs}/${stats.lagMaxMs} ms · esperas del reproductor ${stats.starved} (${stats.starvedMs} ms) · `
-      + `a la vez ${stats.gateLimit} · Telegram pidió esperar ${stats.tgWaits}`);
+      + `a la vez ${stats.gateLimit} · Telegram pidió esperar ${stats.tgWaits}`
+      + (stats.needMbps ? ` · el vídeo necesita de media ${stats.needMbps} Mbps` : ''));
   }
   win.bytes = 0; win.n = 0; win.latSum = 0; win.since = t; win.sec = []; win.starved = 0; win.starvedMs = 0;
   lagSum = 0; lagN = 0; lagMax = 0;

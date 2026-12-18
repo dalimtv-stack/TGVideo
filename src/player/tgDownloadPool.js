@@ -21,6 +21,7 @@
 //    y como mucho 8 s.
 //
 // Las pausas de Telegram se registran ANTES de liberar el turno: release() reactiva la cola.
+// v0.9.91: una espera corta la cumple solo el bloque afectado (las demás descargas siguen).
 // Un bloque incompleto no puede contarse como descarga correcta ni convertirse en un hueco de bytes.
 import bigInt from 'big-integer';
 import { ensureConnected, resetExportedSenders } from '../core/telegram.js';
@@ -162,13 +163,22 @@ export async function fetchTelegramChunk({ client, media, idx, fileSize, isClose
       // de tiempo (400 ms) y con 4 bloques así se rehacía la conexión entera, cortando todo lo demás.
       const flood = floodWaitSeconds(err);
       if (flood > 0) {
-        // Registrar incluso una espera demasiado larga o sin más reintentos: protege las demás
-        // descargas. Nunca tratar FLOOD_WAIT como una conexión rota ni reiniciar todos los senders.
-        noteFlood(client, flood, label);
-        done();
-        if (flood > MAX_FLOOD_WAIT_S || floods >= MAX_FLOOD_WAITS) throw err;
+        // v0.9.91: el código real de Telegram (FLOOD_WAIT_n o FLOOD_PREMIUM_WAIT_n) va al log.
+        // Una espera corta (≤ 2 s) la cumple SOLO este bloque, sin parar las demás descargas: antes cada
+        // aviso paraba todo ~1,5 s y, con avisos cada 2 s, se perdía la mitad del tiempo.
+        const code = String(err?.errorMessage || err?.message || 'FLOOD_WAIT').split(/\s/)[0];
+        const pausedAll = noteFlood(client, flood, label, code);
+        if (flood > MAX_FLOOD_WAIT_S || floods >= MAX_FLOOD_WAITS) { done(); throw err; }
         floods++;
         attempt--;
+        if (!pausedAll) {
+          // Se espera con el turno ocupado: mientras, no entra otra petición en su lugar.
+          const until = Date.now() + flood * 1000 + 100 + Math.random() * 300;
+          while (Date.now() < until && !closed()) {
+            await new Promise(r => setTimeout(r, Math.min(250, Math.max(0, until - Date.now()))));
+          }
+        }
+        done();
         continue;
       }
       done();

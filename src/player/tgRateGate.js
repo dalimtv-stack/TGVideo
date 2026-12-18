@@ -14,6 +14,9 @@
 //   · el escalonado entre peticiones es de 40 ms y solo los 2 s siguientes a la pausa (sin techo de velocidad);
 //   · tras 10 s sin esperas se recupera 1 cada 2 s hasta el máximo;
 //   · el reproductor (urgente) tiene siempre 1 hueco reservado por encima del límite: la precarga no lo bloquea.
+// v0.9.91 — una espera corta ya NO para todas las descargas: solo el bloque afectado espera (con su turno
+// ocupado). Solo una espera larga (> 2 s) pausa todo. El log muestra el código real de Telegram
+// (FLOOD_WAIT_n o FLOOD_PREMIUM_WAIT_n) y se resume como mucho cada 10 s.
 // Web y APK usan este planificador; no se cambian las preferencias del dispositivo.
 import { getLoadProfile } from '../settings/loadMode.js';
 
@@ -24,6 +27,7 @@ const PAUSE_MARGIN_MS = 250;      // margen tras la espera pedida por Telegram
 const RESUME_SPACING_MS = 40;     // escalonado al reanudar tras una pausa (no limita la velocidad)
 const RESUME_WINDOW_MS = 2000;    // solo durante este tiempo después de la pausa
 const URGENT_EXTRA = 1;           // huecos extra solo para lo que espera el reproductor
+const LOG_EVERY_MS = 10000;       // como mucho un aviso de espera en el log cada 10 s
 
 const gates = new WeakMap();      // client -> estado
 let lastGate = null;              // para el diagnóstico (normalmente hay un solo cliente)
@@ -57,7 +61,7 @@ function gateOf(client) {
     g = {
       limit: maxLimit(), active: 0, urgentQ: [], normalQ: [],
       pauseUntil: 0, lastFlood: 0, lastRamp: 0, floods: 0, floodPauses: 0, timer: null,
-      client, premiumChecked: false, nextStart: 0, spaceUntil: 0,
+      client, premiumChecked: false, nextStart: 0, spaceUntil: 0, lastCut: 0, lastLog: 0, codes: {},
     };
     gates.set(key, g);
   }
@@ -126,32 +130,51 @@ export function release(client) {
   pump(g);
 }
 
-/** Pausa compartida y reducción adaptativa, una vez por episodio (no por cada bloque en vuelo). */
-export function noteFlood(client, seconds, label = 'stream') {
+/**
+ * Aviso de espera de Telegram. Devuelve true si se ha pausado TODO (espera larga) y false si la espera
+ * es corta: entonces solo la cumple el bloque que la recibió (tgDownloadPool.js) y el resto sigue.
+ */
+export function noteFlood(client, seconds, label = 'stream', code = 'FLOOD_WAIT') {
   const g = gateOf(client);
   seconds = Number(seconds);
-  if (!Number.isFinite(seconds) || seconds <= 0) return;
+  if (!Number.isFinite(seconds) || seconds <= 0) return false;
   const t = now();
   g.floods++;
-  g.lastFlood = t;
-  const wasPaused = t < g.pauseUntil;   // los bloques que ya estaban en vuelo también avisan: un solo aviso
-  const until = t + seconds * 1000 + PAUSE_MARGIN_MS;
-  if (until > g.pauseUntil) g.pauseUntil = until;
+  g.codes[code] = (g.codes[code] || 0) + 1;
   const before = g.limit;
-  if (!wasPaused) {
-    const max = maxLimit();
-    g.limit = seconds <= SHORT_WAIT_S
+  const max = maxLimit();
+  const short = seconds <= SHORT_WAIT_S;
+  // Una reducción como mucho cada 2 s (los bloques en vuelo avisan todos a la vez)
+  // Una espera larga recorta siempre, salvo que ya estemos en su pausa (los bloques en vuelo avisan todos)
+  const cut = short ? t - g.lastCut >= RAMP_EVERY_MS : t >= g.pauseUntil;
+  if (cut) {
+    g.limit = short
       ? Math.max(Math.min(before, softFloor(max)), before - 1)
       : Math.max(1, Math.min(max, Math.floor(before / 2)));
-    g.nextStart = g.pauseUntil;
-    g.spaceUntil = g.pauseUntil + RESUME_WINDOW_MS;
-    g.floodPauses++;
-    // Un aviso por pausa, no uno por bloque.
-    console.warn(`[${label}] Telegram pide esperar ${seconds} s: se pausan las descargas`
-      + `${before !== g.limit ? ` y se pasa a ${g.limit} a la vez (antes ${before})` : ''}.`);
+    g.lastCut = t;
+  }
+  g.lastFlood = t;
+  if (!short) {
+    const until = t + seconds * 1000 + PAUSE_MARGIN_MS;
+    if (until > g.pauseUntil) {
+      g.pauseUntil = until;
+      g.nextStart = until;
+      g.spaceUntil = until + RESUME_WINDOW_MS;
+      g.floodPauses++;
+    }
+    schedule(g, g.pauseUntil);
+  }
+  // Log resumido: el primer aviso y luego como mucho uno cada 10 s, con el código real de Telegram.
+  if (!g.lastLog || t - g.lastLog >= LOG_EVERY_MS) {
+    const codes = Object.entries(g.codes).map(([k, n]) => `${k}×${n}`).join(', ');
+    console.warn(`[${label}] Telegram pide esperar ${seconds} s (${codes}${g.lastLog ? ` en ${Math.round((t - g.lastLog) / 1000)} s` : ''})`
+      + (short ? ': solo espera ese bloque, el resto sigue' : ': se pausan todas las descargas')
+      + `${before !== g.limit ? `; ${g.limit} a la vez (antes ${before})` : ''}.`);
+    g.lastLog = t;
+    g.codes = {};
     checkPremium(g);
   }
-  schedule(g, g.pauseUntil);
+  return !short;
 }
 
 /** true si Telegram ha pedido esperar hace menos de `ms` (para no lanzar peticiones de respaldo). */

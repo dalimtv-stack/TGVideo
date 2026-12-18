@@ -2,7 +2,7 @@
 // Puente página <-> Service Worker: descarga de Telegram solo los trozos pedidos.
 import { fetchTelegramChunk } from './tgDownloadPool.js';
 import { setupMultiPartStream, readMultiPartRange, peekMultiPartRange, closeMultiPartStream } from './multiPartStream.js';
-import { CHUNK as PART, createChunkStore, sliceChunks } from './readAhead.js';
+import { CHUNK as PART, createChunkStore, sliceChunks, setMediaSize } from './readAhead.js';
 import { startStreamDiag, stopStreamDiag } from './streamDiag.js';
 
 const streams = new Map(); // id -> { client, peer, media, size, mime, store: almacén con lectura anticipada, closed: boolean }
@@ -110,12 +110,13 @@ export function openStream({ client, peer, media, size, mime, name = 'video', fi
   }
 
   streams.set(id, streamData);
+  setMediaSize(streamData.size);   // v0.9.91: para calcular los Mbps que necesita el vídeo (log)
   startStreamDiag();
   return {
     id,
     url: `/tgstream/${id}/${encodeURIComponent(name)}`,
     close: () => {
-      if (!streamData.closed) stopStreamDiag();
+      if (!streamData.closed) { stopStreamDiag(); setMediaSize(0); }
       streamData.closed = true;
       streamData.store?.clear();
       if (streamData.isMultiPart) {
