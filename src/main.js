@@ -504,14 +504,25 @@ function startBackgroundLibraryCheck(tg, { force = false, targets = null, fullDi
       CHECKED = true;
       scanReady(); // quien espera en pantalla ya puede abrir la Home; lo demás sigue en segundo plano
       // Lo que TMDB no supo identificar no se reintenta en cada arranque, solo pasadas 12 h o a mano.
+      // v0.9.95: al abrir un perfil (sin pulsar Actualizar) solo se identifican los vídeos NUEVOS; lo que ya
+      // estaba guardado se queda como está y la Home no trabaja en segundo plano. Con Actualizar se reintenta todo.
       const tmdbMisses = loadTmdbMisses();
-      const pendingTitles = titles.filter(t => !isExternalTitle(t) && needsTmdbEnrichment(t) && !isRecentTmdbMiss(tmdbMisses, t));
+      const manualRun = force || !!targets || fullDialogs;
+      const prevIds = new Set(prevTitlesSnapshot.map(t => t.id));
+      const pendingTitles = titles.filter(t => !isExternalTitle(t) && needsTmdbEnrichment(t)
+        && (manualRun || (!prevIds.has(t.id) && !isRecentTmdbMiss(tmdbMisses, t))));
       if (pendingTitles.length > 0) {
         updateBackgroundProgress(`Identificando vídeos con TMDB (0/${pendingTitles.length})…`);
         // Trabajo invisible para el usuario: no aparece en la barra inferior, solo queda en el log
         const enrichStart = Date.now();
         let enrichLogged = 0;
-        console.info(`[bgLibrary] Completando fichas y portadas en segundo plano: ${pendingTitles.length} pendientes.`);
+        // v0.9.95: por qué está pendiente cada uno (para ver en el log qué falta de verdad)
+        const why = {};
+        for (const t of pendingTitles) {
+          const k = !t.metadata ? 'sin ficha' : t.metadata.fromCaption ? 'solo caption' : !t.metadata.poster ? 'sin portada' : 'película de saga';
+          why[k] = (why[k] || 0) + 1;
+        }
+        console.info(`[bgLibrary] Completando fichas y portadas en segundo plano: ${pendingTitles.length} pendientes (${Object.entries(why).map(([k, n]) => `${k}: ${n}`).join(', ')}). Ej.: ${pendingTitles.slice(0, 5).map(t => t.nombre).join(' | ')}`);
         metadataController?.abort();
         metadataController = new AbortController();
         const profileId = localStorage.getItem('tgvideo_last_profile_id');
@@ -807,7 +818,11 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
   // Skin opcional "Android TV" (Ajustes > Skin, por dispositivo): pinta su propia pantalla con los mismos datos
   if (isTvSkinActive()) {
     ACTIVE_HOME_SECTION = selectedSection;
-    return renderTvSkin({ tg, sync, profile, titles, sectionDefs, rows, selectedSection, focusTitleId, focusRowId, libraryViews, showHome, openProfileMenu });
+    const openUpdateDialog = () => showUpdateDialog({
+      onQuick: () => showHome(tg, sync, profile, { reload: true, force: false }),
+      onFull: () => showHome(tg, sync, profile, { reload: true, force: true }),
+    });
+    return renderTvSkin({ tg, sync, profile, titles, sectionDefs, rows, selectedSection, focusTitleId, focusRowId, libraryViews, showHome, openProfileMenu, openUpdateDialog });
   }
   clearTvSkinMarker();
   const isSearch = selectedSection === 'buscar' && titles.length > 0;
@@ -1177,7 +1192,12 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
       }
     }, 2500);
   };
-  const pendingBg = titles.filter(t => !isExternalTitle(t) && (!TMDB_ATTEMPTED.has(t.id) || !t.metadata?.poster) && needsTmdbEnrichment(t));
+  // v0.9.95: la Home ya no relanza TMDB por su cuenta sobre lo guardado (lo hacía en cada apertura con todo
+  // lo que tuviera ficha de caption o sin portada); de eso se encarga la comprobación de la videoteca,
+  // que solo mira lo nuevo. Aquí quedan solo los títulos nunca intentados que no fallaron hace poco.
+  const homeMisses = loadTmdbMisses();
+  const pendingBg = (!BG_LIBRARY_DONE || BG_LIBRARY_PROMISE) ? [] : titles.filter(t => !isExternalTitle(t)
+    && !TMDB_ATTEMPTED.has(t.id) && needsTmdbEnrichment(t) && !isRecentTmdbMiss(homeMisses, t));
   if (BG_ENRICH && BG_ENRICH.profileId === profile.id) {
     if (pendingBg.length) perfLog(`TMDB en segundo plano ya en curso; ${pendingBg.length} pendientes nuevos esperan`);
   } else if (pendingBg.length > 0) {
@@ -1195,7 +1215,8 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
       }
       updateCardPosterInDom(title, profile);
     } }).then(() => {
-      pendingBg.forEach(t => { if (t.metadata?.poster) TMDB_ATTEMPTED.add(t.id); });
+      pendingBg.forEach(t => TMDB_ATTEMPTED.add(t.id));
+      if (!metadataController.signal.aborted) saveTmdbMisses(homeMisses, pendingBg);
       // Tras enriquecer, re-agrupar películas con el mismo TMDB y colecciones automáticas
       if (!metadataController.signal.aborted && TITLES_CACHE) {
         const before = TITLES_CACHE.length;
