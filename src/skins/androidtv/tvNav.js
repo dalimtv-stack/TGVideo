@@ -4,6 +4,7 @@
 // así el manejador global (ui/dpad.js) no interfiere. El carrusel conserva su propio control
 // de izquierda/derecha/abajo; aquí solo se añade "arriba → botón Volver".
 import { findNeighbor } from '../../ui/spatialNav.js';
+import { isAndroidApp } from '../../core/platform.js';
 
 const DIRS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
 
@@ -14,6 +15,35 @@ const DIRS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown:
 const FAST_REPEAT_MS = 260;
 let lastFocusAt = 0;
 
+// v0.9.95: tecla mantenida. El mando repite la flecha 20-30 veces por segundo y cada repetición
+// movía el foco, hacía crecer otra portada y relanzaba el desplazamiento: las tarjetas se veían
+// a medio crecer y la fila daba tirones. Ahora, con la tecla mantenida, el foco avanza como mucho
+// una tarjeta cada HOLD_STEP_MS y el resto de repeticiones se ignora.
+const HOLD_STEP_MS = 140;
+let lastMoveAt = 0;
+let holdTimer = null;
+
+/**
+ * v0.9.95 (APK): las filas se mueven con transform (lo hace la GPU) en vez de desplazar su scroll.
+ * Así el movimiento es fluido en teles con poca potencia y, como la fila ya no tiene scroll propio,
+ * la portada enfocada puede crecer sin que se le corte el borde ni el brillo de arriba.
+ * En Web (ratón y pantallas táctiles) se mantiene el scroll normal para poder arrastrar las filas.
+ */
+const USE_TRANSFORM_ROWS = isAndroidApp();
+
+function moveTrack(track, el, fast) {
+  const cards = track.children;
+  const last = cards[cards.length - 1];
+  const padRight = parseFloat(getComputedStyle(track).paddingRight) || 0;
+  const contentW = last ? last.offsetLeft + last.offsetWidth + padRight : track.clientWidth;
+  const maxX = Math.max(0, contentW - track.clientWidth);
+  const x = Math.min(maxX, Math.max(0, el.offsetLeft - (track.clientWidth - el.offsetWidth) / 2));
+  if (track._tvX === x) return;
+  track._tvX = x;
+  track.classList.toggle('is-fast', !!fast);
+  track.style.transform = `translate3d(${-Math.round(x)}px, 0, 0)`;
+}
+
 export function focusTv(el, { smooth = true } = {}) {
   if (!el) return;
   el.focus({ preventScroll: true });
@@ -22,19 +52,23 @@ export function focusTv(el, { smooth = true } = {}) {
   lastFocusAt = now;
   const behavior = smooth && !repeating ? 'smooth' : 'auto';
   const scroller = el.closest('.tv-skin');
-  if (el.closest('.tv-home-hero') || el.classList.contains('tv-profile') || el.classList.contains('tv-search-trigger') || el.classList.contains('tv-fav-trigger')) {
-    scroller?.scrollTo?.({ top: 0, behavior });
+  if (el.closest('.tv-home-hero') || el.classList.contains('tv-profile') || el.classList.contains('tv-search-trigger') || el.classList.contains('tv-fav-trigger') || el.classList.contains('tv-refresh-trigger')) {
+    if (scroller && scroller.scrollTop > 1) scroller.scrollTo({ top: 0, behavior });
     return;
   }
   const track = el.closest('.tv-row-track');
   if (track) {
-    const left = Math.max(0, el.offsetLeft - (track.clientWidth - el.offsetWidth) / 2);
-    if (Math.abs(track.scrollLeft - left) > 1) track.scrollTo({ left, behavior });
+    if (track.classList.contains('tv-transform-track')) moveTrack(track, el, repeating);
+    else {
+      const left = Math.max(0, el.offsetLeft - (track.clientWidth - el.offsetWidth) / 2);
+      if (Math.abs(track.scrollLeft - left) > 1) track.scrollTo({ left, behavior });
+    }
     const row = el.closest('.tv-row');
     if (row && scroller && row.closest('.tv-home-news')) {
       // Inicio: cada fila ocupa una página entera; se lleva su página arriba del todo
-      const top = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
-      scroller.scrollTo({ top: Math.max(0, Math.round(top)), behavior });
+      // (solo si no está ya: antes se relanzaba en cada flecha izquierda/derecha)
+      const top = Math.max(0, Math.round(row.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop));
+      if (Math.abs(scroller.scrollTop - top) > 1) scroller.scrollTo({ top, behavior });
     } else if (row && !rowFullyVisible(row, scroller)) {
       // Solo si la fila no se ve entera: antes se llamaba en cada flecha izquierda/derecha
       row.scrollIntoView({ block: 'center', inline: 'nearest', behavior });
@@ -50,12 +84,43 @@ function rowFullyVisible(row, scroller) {
   return r.top >= s.top - 1 && r.bottom <= s.bottom + 1;
 }
 
+/** Marca las filas para moverlas con transform (APK). Llamar tras pintar o rehacer filas. */
+export function prepareTvTracks(root) {
+  if (!USE_TRANSFORM_ROWS || !root) return;
+  root.classList.add('tv-transform-rows');
+  root.querySelectorAll('.tv-row-track').forEach(track => {
+    if (track.classList.contains('tv-transform-track')) return;
+    track.classList.add('tv-transform-track');
+    track.scrollLeft = 0;
+  });
+}
+
 export function attachTvNav(root) {
+  prepareTvTracks(root);
+  // Filas que se añaden o rehacen después (Seguir viendo, En directo, Mis enlaces…)
+  let mo = null;
+  if (USE_TRANSFORM_ROWS && typeof MutationObserver !== 'undefined') {
+    mo = new MutationObserver((list) => {
+      const added = list.some(m => [...m.addedNodes].some(n => n.nodeType === 1
+        && (n.classList?.contains('tv-row-track') || n.querySelector?.('.tv-row-track'))));
+      if (added) prepareTvTracks(root);
+    });
+    mo.observe(root, { childList: true, subtree: true });
+  }
   const onKey = (e) => {
     const dir = DIRS[e.key];
     if (!dir) return;
     const cur = document.activeElement;
     if (!cur || !root.contains(cur)) return;
+    // Tecla mantenida: una tarjeta cada HOLD_STEP_MS como mucho (el carrusel de categorías va aparte)
+    if (e.repeat && !cur.classList.contains('carousel-stage') && !cur.closest('.carousel-view')) {
+      const now = Date.now();
+      if (now - lastMoveAt < HOLD_STEP_MS) { e.preventDefault(); e.stopPropagation(); return; }
+      lastMoveAt = now;
+      root.classList.add('tv-holding');
+      clearTimeout(holdTimer);
+      holdTimer = setTimeout(() => root.classList.remove('tv-holding'), 260);
+    } else lastMoveAt = Date.now();
 
     // Carrusel de portadas: izquierda/derecha/abajo las gestiona el propio carrusel
     if (cur.classList.contains('carousel-stage')) {
@@ -113,10 +178,10 @@ export function attachTvNav(root) {
       return;
     }
     // Fila superior de Inicio: Buscar ⇄ Favoritos (estrella) ⇄ Perfil; abajo, a los botones de categoría
-    const TOP_ORDER = ['.tv-search-trigger', '.tv-fav-trigger', '.tv-profile'];
+    const TOP_ORDER = ['.tv-search-trigger', '.tv-fav-trigger', '.tv-refresh-trigger', '.tv-profile'];
     const topIdx = TOP_ORDER.findIndex(sel => cur.matches(sel));
     if (topIdx >= 0 && dir === 'down') {
-      const targetBtn = cur.classList.contains('tv-profile')
+      const targetBtn = (cur.classList.contains('tv-profile') || cur.classList.contains('tv-refresh-trigger'))
         ? (root.querySelector('.tv-menu-btn:last-of-type') || root.querySelector('.tv-menu-btn'))
         : root.querySelector('.tv-menu-btn');
       if (targetBtn) {
@@ -226,5 +291,5 @@ export function attachTvNav(root) {
     if (next) focusTv(next);
   };
   root.addEventListener('keydown', onKey, true);
-  return () => root.removeEventListener('keydown', onKey, true);
+  return () => { root.removeEventListener('keydown', onKey, true); mo?.disconnect(); };
 }
