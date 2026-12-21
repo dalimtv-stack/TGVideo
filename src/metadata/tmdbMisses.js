@@ -7,7 +7,8 @@ import { getTmdbKey } from '../settings/global.js';
 import { needsTmdbEnrichment } from '../library/titles.js';
 
 const TMDB_MISS_KEY = 'tgvideo_tmdb_misses_v1';
-const TMDB_MISS_RETRY_MS = 12 * 3600 * 1000;
+// v0.9.95: 7 días (antes 12 h). Con «Actualizar videoteca» se reintentan siempre.
+const TMDB_MISS_RETRY_MS = 7 * 24 * 3600 * 1000;
 export function loadTmdbMisses() {
   try { return JSON.parse(localStorage.getItem(TMDB_MISS_KEY) || '{}') || {}; } catch (_) { return {}; }
 }
