@@ -16,6 +16,11 @@ const KV_KEY = 'metadata_overrides_v1';
 let state = { v: 1, _syncMessageId: null, updated_at: 0, overrides: {} };
 let syncRef = null;
 let pushTimer = null;
+// v0.9.95: índice tmdbId → override (antes cada consulta recorría TODAS las identificaciones; al abrir
+// un perfil se consulta una vez por título, y con ~1000 títulos y ~1000 identificaciones eran
+// millones de comparaciones). Se rehace en la primera consulta tras cualquier cambio.
+let tmdbIndex = null;
+const dirty = () => { tmdbIndex = null; };
 const TOMBSTONE_TTL_MS = 120 * 24 * 3600 * 1000; // las marcas de borrado se olvidan a los 120 días
 
 const isDeleted = (v) => Boolean(v && v.deleted);
@@ -33,17 +38,22 @@ export function getOverride(key) {
 /** Busca un override por ID de TMDB (útil para reenvíos con otro messageId). */
 export function getOverrideByTmdbId(tmdbId) {
   if (tmdbId == null || tmdbId === '') return null;
-  const want = String(tmdbId);
-  for (const v of Object.values(state.overrides || {})) {
-    if (v && !isDeleted(v) && String(v.id) === want) return v;
+  if (!tmdbIndex) {
+    tmdbIndex = new Map();
+    // Mismo orden que antes (el primero que aparece gana)
+    for (const v of Object.values(state.overrides || {})) {
+      if (!v || isDeleted(v) || v.id == null) continue;
+      const k = String(v.id);
+      if (!tmdbIndex.has(k)) tmdbIndex.set(k, v);
+    }
   }
-  return null;
+  return tmdbIndex.get(String(tmdbId)) || null;
 }
 
 export async function loadOverrides(sync) {
   syncRef = sync || syncRef;
   const local = await kv.get(KV_KEY).catch(() => null);
-  if (local?.overrides) state = local;
+  if (local?.overrides) { state = local; dirty(); }
   if (!syncRef?.pullMetadataOverrides) return state;
   try {
     const remote = await syncRef.pullMetadataOverrides({ ifDifferentThanMsgId: state._syncMessageId });
@@ -60,6 +70,7 @@ export async function loadOverrides(sync) {
         updated_at: Math.max(state.updated_at || 0, remote.updated_at || 0),
         overrides: merged,
       };
+      dirty();
       dropOldTombstones();
       await kv.set(KV_KEY, state).catch(() => {});
     }
@@ -81,6 +92,7 @@ export async function setOverride(key, meta, sync) {
   if (sync) syncRef = sync;
   const now = Date.now();
   state.overrides[String(key)] = { ...meta, rating: Number(meta?.rating) || 0, updated_at: now };
+  dirty();
   state.updated_at = now;
   await kv.set(KV_KEY, state).catch(() => {});
   schedulePush();
@@ -88,12 +100,14 @@ export async function setOverride(key, meta, sync) {
 
 function tombstone(key, now) {
   state.overrides[String(key)] = { deleted: true, updated_at: now };
+  dirty();
 }
 
 function dropOldTombstones(now = Date.now()) {
   for (const [k, v] of Object.entries(state.overrides || {})) {
     if (isDeleted(v) && now - (Number(v.updated_at) || 0) > TOMBSTONE_TTL_MS) delete state.overrides[k];
   }
+  dirty();
 }
 
 export async function removeOverride(key, sync) {
@@ -156,6 +170,7 @@ export async function pruneOverrides(validKeys = [], sync) {
   }
   const removed = before - Object.keys(next).filter(k => !isDeleted(next[k])).length;
   state = { v: 1, _syncMessageId: state._syncMessageId, updated_at: now, overrides: next };
+  dirty();
   await kv.set(KV_KEY, state).catch(() => {});
   schedulePush();
   let bytes = 0;
