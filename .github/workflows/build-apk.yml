@@ -349,6 +349,11 @@ jobs:
           shutil.copyfile("native/android/AudioOutputConfig.java", audio_output_file)
           print("AudioOutputConfig.java copiado desde native/android/.")
 
+          # DisplayModeMatcher.java (Hz de la pantalla = fps del vídeo; lo usa ExoPlayerPlugin, v0.9.93)
+          display_mode_file = os.path.join(java_pkg_dir, "DisplayModeMatcher.java")
+          shutil.copyfile("native/android/DisplayModeMatcher.java", display_mode_file)
+          print("DisplayModeMatcher.java copiado desde native/android/.")
+
           # AppUpdaterPlugin: una sola fuente en native/android/ (también la usa scripts/prepare-android.js)
           updater_plugin_file = os.path.join(java_pkg_dir, "AppUpdaterPlugin.java")
           shutil.copyfile("native/android/AppUpdaterPlugin.java", updater_plugin_file)
