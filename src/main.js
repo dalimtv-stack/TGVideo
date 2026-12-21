@@ -46,7 +46,8 @@ import { hookConsole, isDevLogEnabled, startDevLogging } from './utils/devLogger
 import { groupSportsTitles } from './sports/sportsGroups.js';
 import { loadGlobalConfig, globalConfigLocalReady } from './settings/global.js';
 import { loadTmdbMisses, isRecentTmdbMiss, saveTmdbMisses } from './metadata/tmdbMisses.js';
-import { loadOverrides, getOverride, getOverrideByTmdbId } from './metadata/overrides.js';
+import { loadOverrides } from './metadata/overrides.js';
+import { applyOverridesAndUnbundle } from './library/applyOverrides.js';
 import { showProfileMenu, profileAvatar, applyProfileScale, modal } from './ui/settings.js';
 import { showAdminView } from './ui/adminView.js';
 import { renderExternalsView } from './ui/externalsView.js';
@@ -409,69 +410,6 @@ function sortTitles(items, sortType, sortOrder = 'desc') {
   });
 }
 
-function applyOverridesAndUnbundle(titles = []) {
-  const unbundledTitles = [];
-  for (const t of titles) {
-    let ov = getOverride(t.id);
-    if (!ov && t.tmdbId) ov = getOverrideByTmdbId(t.tmdbId);
-    if (ov) {
-      t.metadata = ov;
-      t.tmdbId = ov.id || t.tmdbId;
-      if (ov.isSaga || ov.isCollection || ov.type === 'collection') {
-        t.isSaga = true;
-        t.grupo = 'Sagas';
-      }
-    }
-    if (t.isSaga && Array.isArray(t.archivos)) {
-      for (const f of t.archivos) {
-        const fileKey = f.key || `${t.channel?.id || t.id}:${f.messageId}`;
-        const fOv = getOverride(fileKey) || (f.tmdbId ? getOverrideByTmdbId(f.tmdbId) : null);
-        if (fOv) {
-          f.metadata = fOv;
-          f.tmdbId = fOv.id;
-          if (fOv.name) f.sagaName = fOv.name;
-        }
-      }
-      unbundledTitles.push(t);
-    } else if (t.tipo === 'pelicula' && Array.isArray(t.archivos) && t.archivos.length > 1) {
-      const remainingFiles = [];
-      const titleTmdbId = String(t.metadata?.id || t.tmdbId || '');
-      for (const f of t.archivos) {
-        const fileKey = f.key || `${t.channel?.id || t.id}:${f.messageId}`;
-        const fOv = getOverride(fileKey);
-        if (fOv) {
-          f.metadata = fOv;
-          f.tmdbId = fOv.id;
-          if (titleTmdbId && String(fOv.id) !== titleTmdbId) {
-            unbundledTitles.push({
-              id: fileKey,
-              tipo: 'pelicula',
-              isSaga: false,
-              grupo: t.grupo || 'Películas',
-              nombre: fOv.name || f.label,
-              yearHint: fOv.date?.slice(0, 4) || null,
-              origen: { tipo: 'año_container', channelId: String(f.channelId || t.channel?.id), messageId: f.messageId },
-              channel: t.channel || f.channel,
-              archivos: [f],
-              ultimoMensajeFecha: f.date || t.ultimoMensajeFecha || 0,
-              tmdbId: fOv.id,
-              metadata: fOv,
-            });
-            continue;
-          }
-        }
-        remainingFiles.push(f);
-      }
-      t.archivos = remainingFiles;
-      if (t.archivos.length > 0) {
-        unbundledTitles.push(t);
-      }
-    } else {
-      unbundledTitles.push(t);
-    }
-  }
-  return unbundledTitles;
-}
 let BG_LIBRARY_PROMISE = null;
 let BG_LIBRARY_DONE = false;
 let BG_LIBRARY_STATUS = '';
@@ -800,17 +738,22 @@ async function showHome(tg, sync, profile, { fast = false, reload = false, force
     perfLog(`showHome(${selectedSection}): procesado reutilizado (${titles.length} títulos)`);
   } else {
     const tProc = perfNow();
-    titles = applyOverridesAndUnbundle(titles);
-    titles = titles.filter(t => isTitleAllowedByProfileAge(t, profile));
-    titles = attachAutoCollections(mergeMoviesByTmdb(titles));
-    titles = titles.filter(t => isTitleAllowedByProfileAge(t, profile));
+    // v0.9.95: tiempo de cada paso en el log [perf] (para ver cuál pesa en cada equipo)
+    const steps = [];
+    let tStep = tProc;
+    const step = (name) => { const t = perfNow(); steps.push(`${name} ${Math.round(t - tStep)}`); tStep = t; };
+    titles = applyOverridesAndUnbundle(titles); step('identificaciones');
+    titles = titles.filter(t => isTitleAllowedByProfileAge(t, profile)); step('edad');
+    titles = mergeMoviesByTmdb(titles); step('agrupar');
+    titles = attachAutoCollections(titles); step('colecciones');
+    titles = titles.filter(t => isTitleAllowedByProfileAge(t, profile)); step('edad2');
     TITLES_CACHE = titles;
-    titles.forEach(t => applyImagePrefs(t, profile));
+    titles.forEach(t => applyImagePrefs(t, profile)); step('imágenes');
     const tPrewarm = perfNow();
     // Precalentar carátulas cacheadas en memoria en segundo plano sin bloquear la UI
     const warm = prewarmPosterCache(titles).catch(() => {}); // con la pantalla de carga delante se espera un poco
     if (isStartupSplashVisible()) await Promise.race([warm, sleepMs(800)]);
-    perfLog(`showHome(${selectedSection}): procesado ${Math.round(tPrewarm - tProc)} ms (${titles.length} títulos)`);
+    perfLog(`showHome(${selectedSection}): procesado ${Math.round(tPrewarm - tProc)} ms (${titles.length} títulos) · ms por paso: ${steps.join(' · ')}`);
     HOME_PROCESSED = { ref: titles, profileId: profile.id };
   }
   const tBuild = perfNow();
