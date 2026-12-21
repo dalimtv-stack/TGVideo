@@ -753,12 +753,15 @@ export async function playExoPlayer(opts) {
         console.info(`[exoplayer] Decodificador de audio: ${ev.decoder}`);
       } else if (ev?.type === 'videoOutput') {
         // v0.9.93: fps del vídeo frente a Hz de la pantalla (microtirones 3:2 si no coinciden)
-        const what = ev.switched ? `cambiada a ${ev.refreshAfter} Hz`
+        // v0.9.95: también la resolución (un vídeo 4K pone la pantalla en 4K si la tele lo admite)
+        const res = ev.resolutionAfter && ev.resolutionAfter !== ev.resolutionBefore ? `${ev.resolutionAfter} ` : '';
+        const what = ev.switched ? `cambiada a ${res}${ev.refreshAfter} Hz`
           : ev.matchesAlready ? 'ya coincide'
+          : !ev.fps ? 'sin cambio (fps aún sin medir)'
           : ev.enabled ? `sin cambio (${ev.reason || 'no hace falta'})`
-          : 'ajuste desactivado';
-        const msg = `[exoplayer] Vídeo ${ev.width}x${ev.height} a ${ev.fps} fps${ev.estimated ? ' (medidos)' : ''} · pantalla a ${ev.refreshBefore} Hz → ${what} · modos: ${ev.modes || '?'}`;
-        if (!ev.matchesAlready && !ev.switched) console.warn(msg); else console.info(msg);
+          : 'ajuste de Hz desactivado';
+        const msg = `[exoplayer] Vídeo ${ev.width}x${ev.height} a ${ev.fps || '?'} fps${ev.estimated ? ' (medidos)' : ''} · pantalla ${ev.resolutionBefore ? `${ev.resolutionBefore} ` : ''}a ${ev.refreshBefore} Hz → ${what}${ev.reason4k ? ` · 4K: ${ev.reason4k}` : ''} · modos: ${ev.modes || '?'}`;
+        if ((!ev.matchesAlready && !ev.switched && ev.fps) || ev.reason4k) console.warn(msg); else console.info(msg);
       } else if (ev?.type === 'audioOutput') {
         // v0.9.91: si el Dolby/DTS sale sin decodificar (passthrough) o como PCM, para diagnosticar tirones
         console.info(`[exoplayer] Salida de audio: ${ev.passthrough ? `passthrough (${ev.encodingName})` : `PCM (${ev.encodingName})`}`
