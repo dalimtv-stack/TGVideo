@@ -43,7 +43,7 @@ const itemsOf = (sectionDefs, id) => sectionDefs.find(s => s.id === id)?.items |
 /**
  * Punto de entrada desde showHome() cuando la skin Android TV está activa en este dispositivo.
  * @param {object} ctx { tg, sync, profile, titles, sectionDefs, rows, selectedSection, focusTitleId,
- *                       focusRowId, libraryViews, showHome, openProfileMenu }
+ *                       focusRowId, libraryViews, showHome, openProfileMenu, openUpdateDialog }
  */
 export function renderTvSkin(ctx) {
   const app = document.getElementById('app');
@@ -109,6 +109,12 @@ function renderTvHome(app, ctx, prevKey) {
           <polygon points="12 2.8 14.85 8.6 21.2 9.5 16.6 14 17.7 20.3 12 17.3 6.3 20.3 7.4 14 2.8 9.5 9.15 8.6"></polygon>
         </svg>
       </button>
+      <button type="button" class="tv-refresh-trigger" data-focusable data-tv-key="refresh" aria-label="Actualizar videoteca" title="Actualizar videoteca">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 11a8 8 0 1 0-2.3 5.7"></path>
+          <polyline points="20 4 20 11 13 11"></polyline>
+        </svg>
+      </button>
       <button type="button" class="tv-profile" data-focusable data-tv-key="profile" aria-label="Perfil y ajustes: ${esc(profile.name)}">
         <span class="avatar small">${profileAvatar(profile)}</span>
         <span class="profile-update-dot tv-update-dot" ${tvUpdateAvailable() ? '' : 'hidden'} title="Nueva versión disponible"></span>
@@ -131,6 +137,10 @@ function renderTvHome(app, ctx, prevKey) {
     btn.onclick = () => showHome(tg, sync, profile, { fast: true, selectedSection: btn.dataset.section });
   });
   root.querySelector('.tv-profile').onclick = () => ctx.openProfileMenu();
+  // v0.9.95: Actualizar videoteca (mismo diálogo que el botón ↻ de la skin predeterminada)
+  const refreshBtn = root.querySelector('.tv-refresh-trigger');
+  if (ctx.openUpdateDialog) refreshBtn.onclick = () => ctx.openUpdateDialog();
+  else refreshBtn.remove();
   root.querySelector('.tv-search-trigger').onclick = () => renderTvSearch(app, ctx);
   root.querySelector('.tv-fav-trigger').onclick = () => showHome(tg, sync, profile, { fast: true, selectedSection: FAV_SECTION.id });
 
