@@ -43,6 +43,7 @@ const SOURCE_TIMEOUT_MS = 30000;
 const SYNC_LOCK_KEY = 'tgvideo_events_sync_lock_v1';
 const SYNC_LOCK_TTL_MS = 3 * 60 * 1000;
 let inFlightSync = null;
+let inFlightManual = false; // v0.9.95: la sincronización en marcha es la completa (pedida por el usuario)
 
 // ============================================================================
 // CONFIGURACIÓN RÁPIDA DE PRUEBAS / DEBUG DE FECHAS
@@ -684,16 +685,29 @@ function guideEventsWithLinks(guideEvents, usedGuides, events) {
 /**
  * Eventos del día. Devuelve la caché si es reciente; si no, sincroniza.
  * onPartial(data): se llama en cuanto se ha leído el archivo del día (antes de las fuentes).
+ *
+ * v0.9.95 — manual: si en "Eventos::Deportes::tgstorage" ya está el archivo de agenda de hoy, las
+ * actualizaciones automáticas (abrir Deportes, contador de la Home, caducidad de la caché…) SOLO
+ * leen ese archivo y los mensajes manuales del canal: no vuelven a leer las fuentes de Telegram ni
+ * las guías de TV. La agenda entera se rehace únicamente cuando el usuario lo pide (↻ o al guardar
+ * fuentes), con manual: true. Si aún no hay archivo de hoy, se hace la sincronización completa
+ * (que lo crea).
  */
-export async function fetchTodayEvents(tg, { force = false, onProgress, onPartial } = {}) {
+export async function fetchTodayEvents(tg, { force = false, manual = false, onProgress, onPartial } = {}) {
   await persistedReady;
   const cached = getCachedEvents();
-  if (!force && isEventsCacheFresh(cached)) return cached;
+  if (!force && !manual && isEventsCacheFresh(cached)) return cached;
   // Una sola sincronización a la vez: si ya hay una en marcha (↻ pulsado varias veces,
-  // volver del reproductor…) se espera a esa en lugar de lanzar otra.
-  if (inFlightSync) return inFlightSync;
-  inFlightSync = runSync(tg, { onProgress, onPartial })
-    .finally(() => { inFlightSync = null; });
+  // volver del reproductor…) se espera a esa en lugar de lanzar otra. Si la que hay es solo de
+  // lectura del archivo y el usuario pide la completa, se lanza la completa al terminar.
+  if (inFlightSync) {
+    if (!manual || inFlightManual) return inFlightSync;
+    await inFlightSync.catch(() => {});
+    if (inFlightSync) return inFlightSync;
+  }
+  inFlightManual = manual;
+  inFlightSync = runSync(tg, { manual, onProgress, onPartial })
+    .finally(() => { inFlightSync = null; inFlightManual = false; });
   return inFlightSync;
 }
 
@@ -770,7 +784,7 @@ async function readSource(tg, client, src, range) {
   return events;
 }
 
-async function runSync(tg, { onProgress, onPartial } = {}) {
+async function runSync(tg, { manual = false, onProgress, onPartial } = {}) {
   const client = tg?.getClient?.() || tg?.client;
   if (!client) throw new Error('Cliente de Telegram no disponible');
   const sources = await loadEventSources();
@@ -780,8 +794,10 @@ async function runSync(tg, { onProgress, onPartial } = {}) {
   const errors = [];
   const total = sources.length + 1;
 
-  // Guías de TV en paralelo desde el principio (no bloquean la lectura del canal)
-  const guidePromise = fetchGuideEvents(guides, range).catch(e => ({ events: [], errors: [{ name: 'Guía TV', message: e?.message || String(e) }] }));
+  // Guías de TV: en la sincronización pedida por el usuario se leen en paralelo desde el principio
+  // (no bloquean la lectura del canal); en las automáticas solo si al final hace falta (sin archivo de hoy)
+  const startGuides = () => fetchGuideEvents(guides, range).catch(e => ({ events: [], errors: [{ name: 'Guía TV', message: e?.message || String(e) }] }));
+  let guidePromise = manual ? startGuides() : null;
 
   onProgress?.({ index: 0, total, name: EVENTS_STORAGE_CHANNEL_TITLE });
 
@@ -807,7 +823,20 @@ async function runSync(tg, { onProgress, onPartial } = {}) {
       errors.push({ name: EVENTS_STORAGE_CHANNEL_TITLE, message: err?.message || String(err) });
     }
   }
+  // v0.9.95: ya hay archivo de hoy y nadie ha pedido actualizar → se usa tal cual (sin fuentes ni guías)
+  if (!manual && agenda.main) {
+    // Los eventos que solo traía la guía de TV (enlaces propios de Telegra.ph…) no van en el archivo:
+    // se conservan los de la última sincronización completa de hoy en este equipo
+    const prev = getCachedEvents();
+    const keptGuide = (prev?.events || []).filter(ev => ev.fromGuide);
+    const display = buildDisplay([...agenda.events, ...channelEvents, ...keptGuide]);
+    memoryCache = { dayKey: range.key, at: Date.now(), events: display, errors, storageChannel: storage, fromAgendaFile: true };
+    await persistEvents(memoryCache);
+    console.info(`[eventos] Agenda de hoy leída del archivo de ${EVENTS_STORAGE_CHANNEL_TITLE} (${display.length} eventos); las fuentes solo se releen al pulsar ↻.`);
+    return memoryCache;
+  }
   onPartial?.({ dayKey: range.key, at: Date.now(), events: buildDisplay([...agenda.events, ...channelEvents]), errors: [...errors], partial: true });
+  guidePromise ||= startGuides();
 
   // 2. Fuentes de Telegram, varias a la vez
   const ownId = storage ? String(storage.id).replace(/^-100/, '') : null;

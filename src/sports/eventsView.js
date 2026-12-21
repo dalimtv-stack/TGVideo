@@ -191,7 +191,9 @@ function openAddManualEventModal({ tg, onSaved, onClosed }) {
 }
 
 /** Muestra la pantalla de Eventos. */
-export async function showEventsView({ tg, sync, profile, showHome, force = false }) {
+// v0.9.95: manual = el usuario ha pedido rehacer la agenda (↻ o al guardar fuentes). Si no, y ya hay
+// archivo de hoy en Eventos::Deportes::tgstorage, solo se lee ese archivo (ver fetchTodayEvents).
+export async function showEventsView({ tg, sync, profile, showHome, force = false, manual = false }) {
   const app = document.getElementById('app');
   if (!app) return;
   const goBack = () => showHome(tg, sync, profile, { fast: true, selectedSection: 'deportes' });
@@ -225,11 +227,11 @@ export async function showEventsView({ tg, sync, profile, showHome, force = fals
   const rerender = (opts = {}) => showEventsView({ tg, sync, profile, showHome, ...opts });
   const ctx = { tg, sync, profile, showHome, rerender };
   app.querySelector('#sports-back').onclick = goBack;
-  app.querySelector('#sports-reload').onclick = () => rerender({ force: true });
+  app.querySelector('#sports-reload').onclick = () => rerender({ force: true, manual: true });
   app.querySelector('#sports-add').onclick = () => openAddManualEventModal({ tg, onSaved: () => rerender({ force: true }) });
-  app.querySelector('#sports-config').onclick = () => openTelegramSourcesModal({ tg, onSaved: () => rerender({ force: true }) });
-  app.querySelector('#sports-config-urls').onclick = () => openUrlSourcesModal({ onSaved: () => rerender({ force: true }) });
-  app.querySelector('#sports-config-guides').onclick = () => openGuideSourcesModal({ onSaved: () => rerender({ force: true }) });
+  app.querySelector('#sports-config').onclick = () => openTelegramSourcesModal({ tg, onSaved: () => rerender({ force: true, manual: true }) });
+  app.querySelector('#sports-config-urls').onclick = () => openUrlSourcesModal({ onSaved: () => rerender({ force: true, manual: true }) });
+  app.querySelector('#sports-config-guides').onclick = () => openGuideSourcesModal({ onSaved: () => rerender({ force: true, manual: true }) });
 
   const setStatus = (text) => {
     if (!status) return;
@@ -255,6 +257,7 @@ export async function showEventsView({ tg, sync, profile, showHome, force = fals
   try {
     const data = await fetchTodayEvents(tg, {
       force: true,
+      manual,
       onPartial: (partial) => {
         // Archivo del día leído: se enseña ya, aunque las fuentes sigan cargando
         if (!shownSignature && partial.events.length) show(partial);
