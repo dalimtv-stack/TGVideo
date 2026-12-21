@@ -11,6 +11,10 @@ export function isExternalTitle(t) {
 
 export function needsTmdbEnrichment(t) {
   if (!t) return false;
+  // v0.9.95: Deportes y Música nunca se identifican con TMDB (sus datos vienen del caption). Antes
+  // contaban siempre como «pendientes» y en cada arranque lanzaban la pasada de TMDB y una reescritura
+  // completa de la videoteca guardada para nada.
+  if (t.tipo !== 'pelicula' && t.tipo !== 'serie') return false;
   if (!t.metadata) return true;
   if (t.metadata.fromCaption) return true;
   if (!t.metadata.poster) return true;
