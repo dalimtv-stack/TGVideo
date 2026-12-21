@@ -825,10 +825,11 @@ async function runSync(tg, { manual = false, onProgress, onPartial } = {}) {
   }
   // v0.9.95: ya hay archivo de hoy y nadie ha pedido actualizar → se usa tal cual (sin fuentes ni guías)
   if (!manual && agenda.main) {
-    // Los eventos que solo traía la guía de TV (enlaces propios de Telegra.ph…) no van en el archivo:
-    // se conservan los de la última sincronización completa de hoy en este equipo
-    const prev = getCachedEvents();
-    const keptGuide = (prev?.events || []).filter(ev => ev.fromGuide);
+    // Desde v0.9.95 los eventos que solo trae la guía de TV (enlaces de Telegra.ph) van dentro del
+    // archivo. Si el archivo es anterior y no los tiene, se usan los de la última sincronización
+    // completa de hoy en este equipo hasta que se pulse ↻.
+    const fileHasGuide = agenda.events.some(ev => ev.fromGuide);
+    const keptGuide = fileHasGuide ? [] : (getCachedEvents()?.events || []).filter(ev => ev.fromGuide);
     const display = buildDisplay([...agenda.events, ...channelEvents, ...keptGuide]);
     memoryCache = { dayKey: range.key, at: Date.now(), events: display, errors, storageChannel: storage, fromAgendaFile: true };
     await persistEvents(memoryCache);
@@ -861,21 +862,26 @@ async function runSync(tg, { manual = false, onProgress, onPartial } = {}) {
   // 3. Lo del archivo que no se ha podido releer ahora (fuente caída o no configurada aquí) se conserva
   // (limpiando títulos antiguos para que el archivo del día se reescriba ya corregido
   // y con los nombres de equipos corregidos, para que casen con la guía y se guarden ya bien)
-  const keptFromFile = normalizeEventTitles(sanitizeEventList(agenda.events.filter(ev => !readKeys.has(ev.sourceKey))));
-  const stored = [...keptFromFile, ...freshEvents];
-
   // 4. Guías de TV: completan hora, competición y deporte
   const guide = await guidePromise;
   errors.push(...guide.errors);
+  // v0.9.95: los eventos «solo de guía» guardados en el archivo se rehacen con la guía recién leída; si
+  // la guía no ha devuelto nada (caída), se conservan los del archivo
+  const guideRead = guide.events.length > 0;
+  const keptFromFile = normalizeEventTitles(sanitizeEventList(agenda.events.filter(ev =>
+    ev.fromGuide ? !guideRead : !readKeys.has(ev.sourceKey))));
+  const keptGuideEvents = keptFromFile.filter(ev => ev.fromGuide);
+  const stored = [...keptFromFile.filter(ev => !ev.fromGuide), ...freshEvents];
   const usedGuides = new Set();
   enrichEventsWithGuide(stored, guide.events, usedGuides);
   enrichEventsWithGuide(channelEvents, guide.events, usedGuides);
   // Eventos de la guía con enlaces propios (Telegra.ph trae AceStream) que no casan con ningún mensaje
-  // de los canales: se muestran también, para no perder sus enlaces.
-  const guideOnly = guideEventsWithLinks(guide.events, usedGuides, [...stored, ...channelEvents]);
+  // de los canales: se muestran y, desde v0.9.95, se guardan en el archivo del día con el resto.
+  const guideOnly = guideRead ? guideEventsWithLinks(guide.events, usedGuides, [...stored, ...channelEvents]) : keptGuideEvents;
+  if (guideRead) for (const ev of guideOnly) readKeys.add(ev.sourceKey); // al unir con otro equipo, no duplicar
 
-  const storedCompact = stored.map(compactStoredEvent);
-  const display = buildDisplay([...storedCompact, ...channelEvents, ...guideOnly]);
+  const storedCompact = [...stored, ...guideOnly].map(compactStoredEvent);
+  const display = buildDisplay([...storedCompact, ...channelEvents]);
   memoryCache = { dayKey: range.key, at: Date.now(), events: display, errors, storageChannel: storage, guideCount: guide.events.length };
   await persistEvents(memoryCache);
 
