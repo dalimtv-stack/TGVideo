@@ -17,6 +17,7 @@ const NATIVE_JAVA_FILES = [
   'DiskBuffer.java',
   'SystemStats.java',
   'AudioOutputConfig.java',
+  'DisplayModeMatcher.java',
   'StreamSnifferPlugin.java',
   'CleanWebViewPlugin.java',
 ];

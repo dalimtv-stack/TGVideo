@@ -775,6 +775,19 @@ function bufferFieldset() {
               <strong>Sonido Dolby/DTS:</strong> si los vídeos con audio AC3 dan tirones o microsaltos de imagen, prueba <strong>Decodificar en este equipo</strong>
               (sale como estéreo/multicanal PCM). Si con esa opción un vídeo se queda sin sonido, este equipo no puede decodificarlo: vuelve a Automático.
             </p>
+            <div class="settings-field-row" style="margin-top:0.45rem;">
+              <label class="settings-label-inline">
+                <span>Ajustar Hz de la pantalla al vídeo:</span>
+                <select name="matchFps" class="settings-select" data-focusable>
+                  ${opt('off', 'No', b.matchFps)}
+                  ${opt('on', 'Sí (como Kodi/Stremio)', b.matchFps)}
+                </select>
+              </label>
+            </div>
+            <p class="settings-hint" style="margin-top:0.35rem;font-size:0.72rem;color:#94a3b8;line-height:1.3;">
+              Las películas van a 24 fotogramas por segundo y la tele normalmente a 60 Hz: en los movimientos de cámara se ven microtirones.
+              Con <strong>Sí</strong> la tele cambia a 24/50/60 Hz según el vídeo (la pantalla se queda en negro 1-2 s al empezar) y vuelve a su modo al cerrar.
+            </p>
             <p class="settings-hint" style="margin-top:0.35rem;font-size:0.72rem;color:#94a3b8;line-height:1.3;">
               Para equipos con mala conexión. <strong>Ampliado</strong> guarda hasta unos minutos en memoria (empieza tras 10 s si no eliges otra espera).
               <strong>Archivo temporal</strong> guarda el vídeo por delante en el almacenamiento del equipo, sigue descargando en pausa y se borra al cerrar el vídeo; usa la espera elegida antes de empezar (puedes pulsar ▶ para empezar antes).
@@ -983,6 +996,7 @@ export function deviceSettings(profile, sync, onChanged, opts = {}) {
         startSec: form.elements.bufferStartSec?.value,
         diskMb: form.elements.bufferDiskMb?.value,
         dolbyAudio: form.elements.dolbyAudio?.value,
+        matchFps: form.elements.matchFps?.value,
       });
     }
     if (form.elements.loadMode) setLoadMode(form.elements.loadMode.value);

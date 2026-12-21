@@ -24,6 +24,7 @@ import android.widget.FrameLayout;
 
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
+import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
@@ -137,6 +138,8 @@ public class ExoPlayerPlugin extends Plugin {
     private String bufferMode = "auto";
     private String activeLoadProfile = "";
     private String dolbyAudioMode = AudioOutputConfig.MODE_AUTO; // v0.9.91: "auto" (passthrough) o "decode" (PCM)
+    private volatile boolean matchFrameRate = false;  // v0.9.93: Hz de la pantalla = fps del vídeo
+    private final DisplayModeMatcher displayMatcher = new DisplayModeMatcher();
     private int startBufferSec = 0;          // segundos de vídeo que se juntan antes de empezar (0 = como siempre)
     private DiskBuffer diskBuffer;           // modo "disk": vídeo guardado por delante en un archivo temporal
     private boolean holdForPrebuffer = false;
@@ -558,6 +561,7 @@ public class ExoPlayerPlugin extends Plugin {
         final int reqStartSec = Math.max(0, Math.min(300, call.getData().optInt("startBufferSec", 0)));
         final long reqDiskBytes = Math.max(0L, call.getData().optLong("diskBufferMb", 2048L)) * 1024L * 1024L;
         final String reqDolby = AudioOutputConfig.normalizeMode(call.getString("dolbyAudio", AudioOutputConfig.MODE_AUTO));
+        matchFrameRate = call.getData().optBoolean("matchFrameRate", false);
         playbackRequestedAt = System.currentTimeMillis();
 
         // Cabeceras HTTP opcionales (Referer, Origin, User-Agent, Cookie...)
@@ -779,9 +783,8 @@ public class ExoPlayerPlugin extends Plugin {
 
     /**
      * Inicializa ExoPlayer con LoadControl optimizado, aceleración por hardware
-     * y listeners analíticos de tiempo de respuesta.
+     * y listeners analíticos de tiempo de respuesta. Salida de sonido: AudioOutputConfig.java.
      */
-    // Colchón de la salida de sonido y modo Dolby/DTS: ver AudioOutputConfig.java (v0.9.91)
 
     private void initExoPlayer(boolean bigFile) {
         bigBufferActive = bigFile;
@@ -885,6 +888,17 @@ public class ExoPlayerPlugin extends Plugin {
                 ev.put("type", "firstFrame");
                 ev.put("elapsedMs", elapsed);
                 notifyListeners("onPerformanceMetric", ev);
+            }
+
+            // v0.9.93: fps del vídeo frente a Hz de la pantalla (y cambio de Hz si está activado)
+            @Override
+            public void onVideoInputFormatChanged(EventTime eventTime, Format format, DecoderReuseEvaluation reuse) {
+                final float fps = format.frameRate;
+                final int w = format.width, h = format.height;
+                getActivity().runOnUiThread(() -> {
+                    JSObject ev = displayMatcher.apply(getActivity(), fps, w, h, matchFrameRate);
+                    if (ev != null) notifyListeners("onPerformanceMetric", ev);
+                });
             }
 
             @Override
@@ -1447,6 +1461,7 @@ public class ExoPlayerPlugin extends Plugin {
         }
         activeLoadProfile = "";
         releaseDiskBuffer();
+        displayMatcher.restore(getActivity());
         if (playerView != null) {
             ViewGroup parent = (ViewGroup) playerView.getParent();
             if (parent != null) parent.removeView(playerView);

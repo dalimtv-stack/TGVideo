@@ -751,6 +751,14 @@ export async function playExoPlayer(opts) {
         console.info(`[exoplayer] Audio: ${ev.mime || '?'}${ev.codecs ? ` (${ev.codecs})` : ''} · ${ev.channels ?? '?'} canales · ${ev.sampleRate ?? '?'} Hz${ev.language ? ` · ${ev.language}` : ''}`);
       } else if (ev?.type === 'audioDecoder') {
         console.info(`[exoplayer] Decodificador de audio: ${ev.decoder}`);
+      } else if (ev?.type === 'videoOutput') {
+        // v0.9.93: fps del vídeo frente a Hz de la pantalla (microtirones 3:2 si no coinciden)
+        const what = ev.switched ? `cambiada a ${ev.refreshAfter} Hz`
+          : ev.matchesAlready ? 'ya coincide'
+          : ev.enabled ? `sin cambio (${ev.reason || 'no hace falta'})`
+          : 'ajuste desactivado';
+        const msg = `[exoplayer] Vídeo ${ev.width}x${ev.height} a ${ev.fps} fps · pantalla a ${ev.refreshBefore} Hz → ${what} · modos: ${ev.modes || '?'}`;
+        if (!ev.matchesAlready && !ev.switched) console.warn(msg); else console.info(msg);
       } else if (ev?.type === 'audioOutput') {
         // v0.9.91: si el Dolby/DTS sale sin decodificar (passthrough) o como PCM, para diagnosticar tirones
         console.info(`[exoplayer] Salida de audio: ${ev.passthrough ? `passthrough (${ev.encodingName})` : `PCM (${ev.encodingName})`}`
@@ -953,7 +961,8 @@ export async function playExoPlayer(opts) {
       bufferMode: bufferPrefs.mode,
       startBufferSec: bufferPrefs.startSec,
       diskBufferMb: bufferPrefs.diskMb,
-      dolbyAudio: bufferPrefs.dolbyAudio
+      dolbyAudio: bufferPrefs.dolbyAudio,
+      matchFrameRate: bufferPrefs.matchFps === 'on'
     });
     if (!startup.done) setStartupStatus('Pidiendo los primeros datos a Telegram…', startupDetail(null));
 

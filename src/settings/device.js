@@ -73,8 +73,10 @@ export const BUFFER_DISK_MB = [512, 1024, 2048, 4096, 8192];
 // lo aceptan, se envía sin decodificar (passthrough). «decode» = lo decodifica el propio equipo y sale como PCM;
 // en algunos equipos el passthrough da tirones o microsaltos de imagen porque el reloj del audio avanza a saltos.
 export const DOLBY_AUDIO_MODES = ['auto', 'decode'];
+// v0.9.93: cambiar los Hz de la pantalla a los fps del vídeo (24p en una tele a 60 Hz da microtirones 3:2)
+export const MATCH_FPS_MODES = ['off', 'on'];
 const BUFFER_KEY = 'tgvideo_device_buffer';
-const BUFFER_DEFAULTS = { mode: 'auto', startSec: 0, diskMb: 2048, dolbyAudio: 'auto' };
+const BUFFER_DEFAULTS = { mode: 'auto', startSec: 0, diskMb: 2048, dolbyAudio: 'auto', matchFps: 'off' };
 
 export function getDeviceBufferSettings() {
   let raw = {};
@@ -83,16 +85,18 @@ export function getDeviceBufferSettings() {
   const startSec = BUFFER_START_SECONDS.includes(Number(raw.startSec)) ? Number(raw.startSec) : BUFFER_DEFAULTS.startSec;
   const diskMb = BUFFER_DISK_MB.includes(Number(raw.diskMb)) ? Number(raw.diskMb) : BUFFER_DEFAULTS.diskMb;
   const dolbyAudio = DOLBY_AUDIO_MODES.includes(raw.dolbyAudio) ? raw.dolbyAudio : BUFFER_DEFAULTS.dolbyAudio;
-  return { mode, startSec, diskMb, dolbyAudio };
+  const matchFps = MATCH_FPS_MODES.includes(raw.matchFps) ? raw.matchFps : BUFFER_DEFAULTS.matchFps;
+  return { mode, startSec, diskMb, dolbyAudio, matchFps };
 }
 
-export function setDeviceBufferSettings({ mode, startSec, diskMb, dolbyAudio } = {}) {
+export function setDeviceBufferSettings({ mode, startSec, diskMb, dolbyAudio, matchFps } = {}) {
   const cur = getDeviceBufferSettings();
   const next = {
     mode: BUFFER_MODES.includes(mode) ? mode : cur.mode,
     startSec: BUFFER_START_SECONDS.includes(Number(startSec)) ? Number(startSec) : cur.startSec,
     diskMb: BUFFER_DISK_MB.includes(Number(diskMb)) ? Number(diskMb) : cur.diskMb,
     dolbyAudio: DOLBY_AUDIO_MODES.includes(dolbyAudio) ? dolbyAudio : cur.dolbyAudio,
+    matchFps: MATCH_FPS_MODES.includes(matchFps) ? matchFps : cur.matchFps,
   };
   try { localStorage.setItem(BUFFER_KEY, JSON.stringify(next)); } catch (_) {}
   return next;
