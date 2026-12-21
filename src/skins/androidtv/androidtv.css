@@ -5,6 +5,7 @@
 .tv-skin {
   --tv-glass: linear-gradient(180deg, rgba(255, 255, 255, 0.17), rgba(255, 255, 255, 0.05));
   --tv-glass-border: rgba(255, 255, 255, 0.18);
+  --tv-top-btn: clamp(28px, 2.35vw, 38px); /* v0.9.95: botones de arriba (avatar, actualizar, favoritos, buscar) algo más pequeños */
   --tv-focus-glow: 0 0 0 3px rgba(255, 255, 255, 0.9), 0 0 42px rgba(167, 139, 250, 0.55);
   --tv-radius: 22px;
   position: fixed !important;
@@ -75,7 +76,7 @@
   cursor: pointer;
   transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
-.tv-profile .avatar.small { width: clamp(32px, 2.7vw, 46px); height: clamp(32px, 2.7vw, 46px); font-size: clamp(0.85rem, 1.1vw, 1.2rem); }
+.tv-profile .avatar.small { width: var(--tv-top-btn); height: var(--tv-top-btn); font-size: clamp(0.75rem, 0.95vw, 1rem); }
 .tv-profile:focus, .tv-profile.dpad-focused { transform: scale(1.12); box-shadow: var(--tv-focus-glow); }
 
 /* ---- Inicio: botones de categoría (Página 1 completa) ---- */
@@ -177,7 +178,7 @@
   gap: clamp(12px, 1.4vw, 26px);
   overflow-x: auto;
   scrollbar-width: none;
-  padding: 18px 4vw 22px;
+  padding: 34px 4vw 22px; /* v0.9.95: antes 18px; la portada enfocada sube y crece y se cortaba arriba */
   scroll-padding: 0 4vw;
 }
 .tv-row-track::-webkit-scrollbar { display: none; }
@@ -188,7 +189,7 @@
 .tv-home .tv-row-track {
   --tv-cw: min(27vh, 40vw);
   gap: max(4.5vh, 22px);
-  padding: 6.5vh calc(50% - var(--tv-cw) / 2) 3vh;
+  padding: 9.5vh calc(50% - var(--tv-cw) / 2) 3vh; /* v0.9.95: más aire arriba para la portada enfocada (crece hacia arriba) */
   scroll-padding: 0;
 }
 .tv-home .tv-row--continue .tv-row-track { --tv-cw: min(52vh, 78vw); }
@@ -276,8 +277,8 @@
    portadas de la skin predeterminada (que multiplicaba por 1,83 y no cabía en una TV de 540 px CSS):
    así la portada enfocada siempre entra entera y centrada, a cualquier resolución. */
 .tv-skin .carousel-view.carousel-mode-posters .carousel-stage {
-  height: 58vh !important;
-  padding: 0 !important;
+  height: 62vh !important;
+  padding: 5vh 0 2vh !important; /* v0.9.95: portadas algo más abajo para que no se corte la enfocada */
 }
 .tv-skin .carousel-view.carousel-mode-posters .carousel-track { gap: 1.2vh; }
 .tv-skin .carousel-view.carousel-mode-posters .carousel-item {
@@ -288,7 +289,7 @@
 .tv-skin .carousel-view.carousel-mode-posters .carousel-stage:focus .carousel-item.is-active,
 .tv-skin .carousel-view.carousel-mode-posters .carousel-stage:focus-visible .carousel-item.is-active,
 .tv-skin .carousel-view.carousel-mode-posters .carousel-stage.dpad-focused .carousel-item.is-active {
-  transform: scale(1.42) !important; /* 38vh × 1,42 ≈ 54vh: cabe en los 58vh del escenario con el borde de foco */
+  transform: scale(1.4) !important; /* 38vh × 1,4 ≈ 53vh: cabe en los 55vh útiles del escenario con el borde de foco */
   margin: 0 5vh !important;
 }
 .tv-skin .carousel-view.carousel-mode-posters .carousel-title { font-size: 3.4vh; max-width: 80vw; }
@@ -362,8 +363,8 @@
   top: max(2.2vh, env(safe-area-inset-top));
   left: max(2.6vw, env(safe-area-inset-left));
   z-index: 5 !important;
-  width: clamp(34px, 2.9vw, 46px);
-  height: clamp(34px, 2.9vw, 46px);
+  width: var(--tv-top-btn);
+  height: var(--tv-top-btn);
   padding: 0;
   display: flex;
   align-items: center;
@@ -391,10 +392,10 @@
 .tv-fav-trigger {
   position: fixed !important;
   top: max(2.2vh, env(safe-area-inset-top));
-  left: calc(max(2.6vw, env(safe-area-inset-left)) + clamp(34px, 2.9vw, 46px) + clamp(10px, 0.9vw, 16px));
+  left: calc(max(2.6vw, env(safe-area-inset-left)) + var(--tv-top-btn) + clamp(8px, 0.8vw, 14px));
   z-index: 5 !important;
-  width: clamp(34px, 2.9vw, 46px);
-  height: clamp(34px, 2.9vw, 46px);
+  width: var(--tv-top-btn);
+  height: var(--tv-top-btn);
   padding: 0;
   display: flex;
   align-items: center;
@@ -923,3 +924,48 @@ html.skin-androidtv .detail #d-play {
   justify-content: center;
   white-space: nowrap;
 }
+
+/* ---- v0.9.95: Actualizar videoteca, junto al avatar y casi invisible hasta que se enfoca ---- */
+.tv-refresh-trigger {
+  position: fixed !important;
+  top: max(2.2vh, env(safe-area-inset-top));
+  right: calc(max(2.6vw, env(safe-area-inset-right)) + var(--tv-top-btn) + clamp(8px, 0.8vw, 14px));
+  z-index: 5 !important;
+  width: var(--tv-top-btn);
+  height: var(--tv-top-btn);
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: none;
+  color: #fff;
+  opacity: 0.16;
+  cursor: pointer;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+}
+.tv-refresh-trigger svg { width: 52%; height: 52%; }
+.tv-refresh-trigger:hover,
+.tv-refresh-trigger:focus,
+.tv-refresh-trigger.dpad-focused {
+  opacity: 1;
+  transform: scale(1.1);
+  border-color: rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.2);
+  box-shadow: var(--tv-focus-glow);
+}
+
+/* ---- v0.9.95 (APK): filas movidas con transform en vez de scroll ----
+   La fila recorta solo en horizontal (overflow-x: clip deja ver lo que sobresale por arriba y abajo:
+   la portada enfocada crece sin cortarse). Si el WebView no entiende «clip», queda overflow: hidden. */
+.tv-transform-rows .tv-row { overflow: hidden; overflow-x: clip; overflow-y: visible; }
+.tv-transform-rows .tv-row-track {
+  overflow: visible;
+  will-change: transform;
+  transition: transform 0.32s cubic-bezier(0.25, 0.8, 0.3, 1);
+}
+.tv-transform-rows .tv-row-track.is-fast { transition-duration: 0.14s; transition-timing-function: linear; }
+
+/* Tecla mantenida: las portadas crecen y encogen al instante, sin animaciones a medias */
+.tv-holding .tv-card-poster { transition-duration: 0.08s !important; }
