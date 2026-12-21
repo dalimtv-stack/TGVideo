@@ -76,6 +76,9 @@ export function compactStoredEvent(ev) {
   if (ev.sport) out.sport = ev.sport;
   if (ev.messageId) out.messageId = ev.messageId;
   if (ev.headers && typeof ev.headers === 'object' && Object.keys(ev.headers).length) out.headers = ev.headers;
+  // v0.9.95: eventos que solo trae la guía de TV (enlaces de Telegra.ph) también van en el archivo
+  if (ev.fromGuide) out.fromGuide = true;
+  if (ev.linkNames && typeof ev.linkNames === 'object' && Object.keys(ev.linkNames).length) out.linkNames = ev.linkNames;
   return out;
 }
 
