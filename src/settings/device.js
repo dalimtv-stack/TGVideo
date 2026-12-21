@@ -69,8 +69,12 @@ export function resolveDevicePlayer({ localPlayer, legacyLocalPlayer, devicePlay
 export const BUFFER_MODES = ['auto', 'large', 'disk'];
 export const BUFFER_START_SECONDS = [0, 10, 30, 60, 120, 300];
 export const BUFFER_DISK_MB = [512, 1024, 2048, 4096, 8192];
+// v0.9.91: sonido Dolby/DTS (AC3, E-AC3, DTS) con ExoPlayer. «auto» = como siempre: si la tele o la barra de sonido
+// lo aceptan, se envía sin decodificar (passthrough). «decode» = lo decodifica el propio equipo y sale como PCM;
+// en algunos equipos el passthrough da tirones o microsaltos de imagen porque el reloj del audio avanza a saltos.
+export const DOLBY_AUDIO_MODES = ['auto', 'decode'];
 const BUFFER_KEY = 'tgvideo_device_buffer';
-const BUFFER_DEFAULTS = { mode: 'auto', startSec: 0, diskMb: 2048 };
+const BUFFER_DEFAULTS = { mode: 'auto', startSec: 0, diskMb: 2048, dolbyAudio: 'auto' };
 
 export function getDeviceBufferSettings() {
   let raw = {};
@@ -78,15 +82,17 @@ export function getDeviceBufferSettings() {
   const mode = BUFFER_MODES.includes(raw.mode) ? raw.mode : BUFFER_DEFAULTS.mode;
   const startSec = BUFFER_START_SECONDS.includes(Number(raw.startSec)) ? Number(raw.startSec) : BUFFER_DEFAULTS.startSec;
   const diskMb = BUFFER_DISK_MB.includes(Number(raw.diskMb)) ? Number(raw.diskMb) : BUFFER_DEFAULTS.diskMb;
-  return { mode, startSec, diskMb };
+  const dolbyAudio = DOLBY_AUDIO_MODES.includes(raw.dolbyAudio) ? raw.dolbyAudio : BUFFER_DEFAULTS.dolbyAudio;
+  return { mode, startSec, diskMb, dolbyAudio };
 }
 
-export function setDeviceBufferSettings({ mode, startSec, diskMb } = {}) {
+export function setDeviceBufferSettings({ mode, startSec, diskMb, dolbyAudio } = {}) {
   const cur = getDeviceBufferSettings();
   const next = {
     mode: BUFFER_MODES.includes(mode) ? mode : cur.mode,
     startSec: BUFFER_START_SECONDS.includes(Number(startSec)) ? Number(startSec) : cur.startSec,
     diskMb: BUFFER_DISK_MB.includes(Number(diskMb)) ? Number(diskMb) : cur.diskMb,
+    dolbyAudio: DOLBY_AUDIO_MODES.includes(dolbyAudio) ? dolbyAudio : cur.dolbyAudio,
   };
   try { localStorage.setItem(BUFFER_KEY, JSON.stringify(next)); } catch (_) {}
   return next;

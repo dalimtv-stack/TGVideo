@@ -4,6 +4,7 @@
 import { getStream, readRange, openStream } from './stream.js';
 import { memBreakdownText } from './memDiag.js';
 import { setLeanCache } from './readAhead.js';
+import { createChunkChannel } from './exoChunkChannel.js';
 import { reportMissingFile } from '../sync/channelRecheck.js';
 import { ensureConnected, locateVideoMessage } from '../core/telegram.js';
 import { formatTime, showToast, bindNextUp } from './ui-helpers.js';
@@ -575,6 +576,7 @@ export async function playExoPlayer(opts) {
   let endedListener = null;
   let metricListener = null;
   let prebufferListener = null;
+  let chunkChannel = null;
   const rebuffers = { count: 0, totalMs: 0, startedAt: 0 }; // cortes reales de ExoPlayer tras empezar
   let nextUp = null;
   let stopCredits = null;
@@ -608,6 +610,12 @@ export async function playExoPlayer(opts) {
     } catch (_) {}
 
     await ExoPlayerPlugin.stop().catch(() => {});
+    if (chunkChannel) {
+      const cs = chunkChannel.stats();
+      console.info(`[exoplayer] Trozos entregados: ${cs.ws} por WebSocket, ${cs.post} por POST.`);
+      chunkChannel.close();
+      chunkChannel = null;
+    }
     if (stream) {
       try { stream.close(); } catch (_) {}
     }
@@ -668,40 +676,39 @@ export async function playExoPlayer(opts) {
       await ExoPlayerPlugin.removeAllListeners().catch(() => {});
     } catch (_) {}
 
+    // v0.9.91: los trozos van por un WebSocket único (exoChunkChannel.js); POST solo como respaldo
+    chunkChannel = createChunkChannel(port);
     rangeListener = await ExoPlayerPlugin.addListener('needRange', async (ev) => {
       const { streamId, start, end, requestId } = ev || {};
       if (!ev || streamId !== stream.id) return;
+      const channel = chunkChannel;
+      if (!channel) return;
       if (destroyed || !requestId) {
-        if (requestId) {
-          fetch(`http://127.0.0.1:${port}/error?requestId=${encodeURIComponent(requestId)}`, { method: 'POST' }).catch(() => {});
-        }
+        if (requestId) channel.sendError(requestId).catch(() => {});
         return;
       }
       const s = getStream(streamId);
       if (!s) {
-        await fetch(`http://127.0.0.1:${port}/error?requestId=${encodeURIComponent(requestId)}`, { method: 'POST' }).catch(() => {});
+        await channel.sendError(requestId).catch(() => {});
         return;
       }
       try {
-        const chunk = await readRange(s, start, end, { view: true });
+        let chunk = await readRange(s, start, end);
         if (destroyed) {
-          await fetch(`http://127.0.0.1:${port}/error?requestId=${encodeURIComponent(requestId)}`, { method: 'POST' }).catch(() => {});
+          await channel.sendError(requestId).catch(() => {});
           return;
         }
-        await fetch(`http://127.0.0.1:${port}/chunk?requestId=${encodeURIComponent(requestId)}`, {
-          method: 'POST',
-          // text/plain = petición «simple»: sin OPTIONS previo (ni conexión extra) por cada bloque
-          headers: { 'Content-Type': 'text/plain' },
-          body: chunk
-        });
-        if (!startup.done) { startup.bytes += chunk?.length || 0; if (chunk?.length) startup.lastByteAt = Date.now(); }
+        const len = chunk?.length || 0;
+        await channel.sendChunk(requestId, chunk);
+        chunk = null;
+        if (!startup.done) { startup.bytes += len; if (len) startup.lastByteAt = Date.now(); }
       } catch (err) {
         console.warn('[exoplayer] Error descargando bloque de Telegram:', err);
         if (!startup.done) {
           startup.retries++;
           setStartupStatus('Reintentando un bloque de Telegram…', startupDetail(null));
         }
-        await fetch(`http://127.0.0.1:${port}/error?requestId=${encodeURIComponent(requestId)}`, { method: 'POST' }).catch(() => {});
+        await channel.sendError(requestId).catch(() => {});
       }
     });
 
@@ -744,6 +751,10 @@ export async function playExoPlayer(opts) {
         console.info(`[exoplayer] Audio: ${ev.mime || '?'}${ev.codecs ? ` (${ev.codecs})` : ''} · ${ev.channels ?? '?'} canales · ${ev.sampleRate ?? '?'} Hz${ev.language ? ` · ${ev.language}` : ''}`);
       } else if (ev?.type === 'audioDecoder') {
         console.info(`[exoplayer] Decodificador de audio: ${ev.decoder}`);
+      } else if (ev?.type === 'audioOutput') {
+        // v0.9.91: si el Dolby/DTS sale sin decodificar (passthrough) o como PCM, para diagnosticar tirones
+        console.info(`[exoplayer] Salida de audio: ${ev.passthrough ? `passthrough (${ev.encodingName})` : `PCM (${ev.encodingName})`}`
+          + ` · ${ev.sampleRate ?? '?'} Hz · modo Dolby ${ev.dolbyMode || 'auto'}`);
       } else if (ev?.type === 'audioUnderrun') {
         // v0.9.82: con lo que había en memoria/disco y la RAM libre, para distinguir «faltan datos» de «la tele no da abasto»
         const extra = (ev.memAheadMs != null ? ` · en memoria ${(Number(ev.memAheadMs) / 1000).toFixed(1)} s` : '')
@@ -941,7 +952,8 @@ export async function playExoPlayer(opts) {
       size,
       bufferMode: bufferPrefs.mode,
       startBufferSec: bufferPrefs.startSec,
-      diskBufferMb: bufferPrefs.diskMb
+      diskBufferMb: bufferPrefs.diskMb,
+      dolbyAudio: bufferPrefs.dolbyAudio
     });
     if (!startup.done) setStartupStatus('Pidiendo los primeros datos a Telegram…', startupDetail(null));
 

@@ -1,5 +1,6 @@
 package com.tgvideo.app;
 
+import android.util.Base64;
 import android.util.Log;
 
 import java.io.BufferedInputStream;
@@ -10,6 +11,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.security.MessageDigest;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Map;
@@ -309,6 +311,26 @@ public class LocalStreamServer {
                 return;
             }
 
+            // v0.9.91: canal WebSocket único para recibir los trozos (ver handleWebSocket)
+            if ("GET".equalsIgnoreCase(method) && uri.startsWith("/ws")) {
+                String wsKey = null;
+                boolean upgrade = false;
+                for (String line : lines) {
+                    String low = line.toLowerCase();
+                    if (low.startsWith("sec-websocket-key:")) wsKey = line.substring(18).trim();
+                    else if (low.startsWith("upgrade:") && low.contains("websocket")) upgrade = true;
+                }
+                if (!upgrade || wsKey == null || wsKey.isEmpty()) {
+                    String resp = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    out.write(resp.getBytes(StandardCharsets.ISO_8859_1));
+                    out.flush();
+                    socket.close();
+                    return;
+                }
+                handleWebSocket(socket, in, out, wsKey);
+                return;
+            }
+
             if ("POST".equalsIgnoreCase(method) && uri.startsWith("/chunk")) {
                 int qIdx = uri.indexOf("requestId=");
                 String reqId = qIdx != -1 ? uri.substring(qIdx + 10) : "";
@@ -496,6 +518,147 @@ public class LocalStreamServer {
             }
         } catch (Exception ignored) {
             try { socket.close(); } catch (Exception ignored2) {}
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // v0.9.91 — Canal WebSocket para los trozos de vídeo.
+    //
+    // Antes la capa web entregaba cada trozo de 512 KB con un fetch POST nuevo a /chunk. Medido con ADB (18/12,
+    // MiTV): con ExoPlayer el proceso del WebView crecía 20-30 MB por minuto, incluso en pausa, hasta que Android
+    // cerraba la app; con ArtPlayer (sin esos POST) se quedaba estable. Ahora la web abre UNA conexión WebSocket
+    // y manda por ella, en orden, un texto "C:<requestId>" seguido del binario con los datos, o "E:<requestId>"
+    // si el trozo falló. /chunk y /error siguen funcionando como respaldo.
+    // ---------------------------------------------------------------------------------------------
+    private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+    private void handleWebSocket(Socket socket, InputStream in, OutputStream out, String key) {
+        try {
+            MessageDigest sha1 = MessageDigest.getInstance("SHA-1");
+            String accept = Base64.encodeToString(
+                    sha1.digest((key + WS_GUID).getBytes(StandardCharsets.ISO_8859_1)), Base64.NO_WRAP);
+            String resp = "HTTP/1.1 101 Switching Protocols\r\n" +
+                    "Upgrade: websocket\r\n" +
+                    "Connection: Upgrade\r\n" +
+                    "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+            out.write(resp.getBytes(StandardCharsets.ISO_8859_1));
+            out.flush();
+            // La conexión vive mientras el vídeo esté abierto, aunque pase un rato sin trozos (pausa)
+            socket.setSoTimeout(0);
+            Log.d(TAG, "Canal WebSocket de trozos abierto");
+
+            String pendingId = null;
+            int msgOpcode = -1;
+            byte[] msgBuf = null;
+            int msgLen = 0;
+            byte[] mask = new byte[4];
+
+            while (running && !socket.isClosed()) {
+                int b0 = in.read();
+                if (b0 == -1) break;
+                int b1 = in.read();
+                if (b1 == -1) break;
+                boolean fin = (b0 & 0x80) != 0;
+                int opcode = b0 & 0x0F;
+                boolean masked = (b1 & 0x80) != 0;
+                long len = b1 & 0x7F;
+                if (len == 126) {
+                    len = ((long) readByteOrThrow(in) << 8) | readByteOrThrow(in);
+                } else if (len == 127) {
+                    len = 0;
+                    for (int i = 0; i < 8; i++) len = (len << 8) | readByteOrThrow(in);
+                }
+                if (masked) readFully(in, mask, 0, 4);
+                if (len < 0 || len > MAX_CHUNK_BODY_BYTES) break;
+                int n = (int) len;
+
+                if (opcode >= 0x8) {
+                    // Control: cierre, ping o pong (nunca vienen fragmentados)
+                    byte[] payload = new byte[n];
+                    readFully(in, payload, 0, n);
+                    if (masked) unmask(payload, 0, n, mask);
+                    if (opcode == 0x8) {
+                        writeControlFrame(out, 0x8, payload.length >= 2 ? Arrays.copyOf(payload, 2) : new byte[0]);
+                        break;
+                    }
+                    if (opcode == 0x9) writeControlFrame(out, 0xA, payload);
+                    continue;
+                }
+
+                if (opcode != 0) {
+                    // Primer fragmento (o mensaje completo, lo normal): array del tamaño justo
+                    msgOpcode = opcode;
+                    msgBuf = new byte[n];
+                    msgLen = 0;
+                } else {
+                    if (msgBuf == null) break; // continuación sin mensaje empezado: protocolo roto
+                    int need = msgLen + n;
+                    if (need > MAX_CHUNK_BODY_BYTES) break;
+                    if (need > msgBuf.length) {
+                        // Crecer al doble para no copiar el mensaje entero en cada fragmento
+                        int cap = Math.min(MAX_CHUNK_BODY_BYTES, Math.max(need, msgBuf.length * 2));
+                        msgBuf = Arrays.copyOf(msgBuf, cap);
+                    }
+                }
+                readFully(in, msgBuf, msgLen, n);
+                if (masked) unmask(msgBuf, msgLen, n, mask);
+                msgLen += n;
+                if (!fin) continue;
+
+                byte[] msg = msgBuf.length == msgLen ? msgBuf : Arrays.copyOf(msgBuf, msgLen);
+                msgBuf = null;
+                msgLen = 0;
+                if (msgOpcode == 0x1) {
+                    String text = new String(msg, StandardCharsets.UTF_8);
+                    if (text.startsWith("C:")) {
+                        pendingId = text.substring(2);
+                    } else if (text.startsWith("E:")) {
+                        failChunk(text.substring(2));
+                        pendingId = null;
+                    }
+                } else if (msgOpcode == 0x2) {
+                    if (pendingId != null) {
+                        putChunk(pendingId, msg);
+                        pendingId = null;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            if (running) Log.w(TAG, "Canal WebSocket de trozos cerrado: " + e.getMessage());
+        } finally {
+            try { socket.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private static int readByteOrThrow(InputStream in) throws java.io.IOException {
+        int b = in.read();
+        if (b == -1) throw new java.io.EOFException("WebSocket cerrado");
+        return b;
+    }
+
+    private static void readFully(InputStream in, byte[] buf, int off, int len) throws java.io.IOException {
+        int done = 0;
+        while (done < len) {
+            int r = in.read(buf, off + done, len - done);
+            if (r == -1) throw new java.io.EOFException("WebSocket cerrado");
+            done += r;
+        }
+    }
+
+    /** Quita la máscara del cliente; la posición de la máscara cuenta desde el inicio de cada fragmento. */
+    private static void unmask(byte[] buf, int off, int len, byte[] mask) {
+        for (int i = 0; i < len; i++) buf[off + i] ^= mask[i & 3];
+    }
+
+    private static void writeControlFrame(OutputStream out, int opcode, byte[] payload) throws java.io.IOException {
+        int n = Math.min(payload.length, 125);
+        byte[] frame = new byte[2 + n];
+        frame[0] = (byte) (0x80 | opcode);
+        frame[1] = (byte) n;
+        System.arraycopy(payload, 0, frame, 2, n);
+        synchronized (out) {
+            out.write(frame);
+            out.flush();
         }
     }
 }

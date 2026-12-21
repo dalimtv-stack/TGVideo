@@ -762,6 +762,19 @@ function bufferFieldset() {
                 </select>
               </label>
             </div>
+            <div class="settings-field-row" style="margin-top:0.45rem;">
+              <label class="settings-label-inline">
+                <span>Sonido Dolby/DTS (AC3):</span>
+                <select name="dolbyAudio" class="settings-select" data-focusable>
+                  ${opt('auto', 'Automático (passthrough)', b.dolbyAudio)}
+                  ${opt('decode', 'Decodificar en este equipo', b.dolbyAudio)}
+                </select>
+              </label>
+            </div>
+            <p class="settings-hint" style="margin-top:0.35rem;font-size:0.72rem;color:#94a3b8;line-height:1.3;">
+              <strong>Sonido Dolby/DTS:</strong> si los vídeos con audio AC3 dan tirones o microsaltos de imagen, prueba <strong>Decodificar en este equipo</strong>
+              (sale como estéreo/multicanal PCM). Si con esa opción un vídeo se queda sin sonido, este equipo no puede decodificarlo: vuelve a Automático.
+            </p>
             <p class="settings-hint" style="margin-top:0.35rem;font-size:0.72rem;color:#94a3b8;line-height:1.3;">
               Para equipos con mala conexión. <strong>Ampliado</strong> guarda hasta unos minutos en memoria (empieza tras 10 s si no eliges otra espera).
               <strong>Archivo temporal</strong> guarda el vídeo por delante en el almacenamiento del equipo, sigue descargando en pausa y se borra al cerrar el vídeo; usa la espera elegida antes de empezar (puedes pulsar ▶ para empezar antes).
@@ -969,6 +982,7 @@ export function deviceSettings(profile, sync, onChanged, opts = {}) {
         mode: form.elements.bufferMode.value,
         startSec: form.elements.bufferStartSec?.value,
         diskMb: form.elements.bufferDiskMb?.value,
+        dolbyAudio: form.elements.dolbyAudio?.value,
       });
     }
     if (form.elements.loadMode) setLoadMode(form.elements.loadMode.value);

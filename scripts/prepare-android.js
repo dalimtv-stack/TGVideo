@@ -16,6 +16,7 @@ const NATIVE_JAVA_FILES = [
   'ExoPlayerPlugin.java',
   'DiskBuffer.java',
   'SystemStats.java',
+  'AudioOutputConfig.java',
   'StreamSnifferPlugin.java',
   'CleanWebViewPlugin.java',
 ];

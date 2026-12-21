@@ -38,8 +38,6 @@ import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.SeekParameters;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.audio.AudioSink;
-import androidx.media3.exoplayer.audio.DefaultAudioSink;
-import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.MediaSource;
@@ -138,6 +136,7 @@ public class ExoPlayerPlugin extends Plugin {
     // Ajuste de búfer de este dispositivo (Ajustes de dispositivo → Búfer): "auto", "large" o "disk"
     private String bufferMode = "auto";
     private String activeLoadProfile = "";
+    private String dolbyAudioMode = AudioOutputConfig.MODE_AUTO; // v0.9.91: "auto" (passthrough) o "decode" (PCM)
     private int startBufferSec = 0;          // segundos de vídeo que se juntan antes de empezar (0 = como siempre)
     private DiskBuffer diskBuffer;           // modo "disk": vídeo guardado por delante en un archivo temporal
     private boolean holdForPrebuffer = false;
@@ -558,6 +557,7 @@ public class ExoPlayerPlugin extends Plugin {
         final String reqMode = call.getString("bufferMode", "auto");
         final int reqStartSec = Math.max(0, Math.min(300, call.getData().optInt("startBufferSec", 0)));
         final long reqDiskBytes = Math.max(0L, call.getData().optLong("diskBufferMb", 2048L)) * 1024L * 1024L;
+        final String reqDolby = AudioOutputConfig.normalizeMode(call.getString("dolbyAudio", AudioOutputConfig.MODE_AUTO));
         playbackRequestedAt = System.currentTimeMillis();
 
         // Cabeceras HTTP opcionales (Referer, Origin, User-Agent, Cookie...)
@@ -591,7 +591,8 @@ public class ExoPlayerPlugin extends Plugin {
                     }
                 }
                 String mode = useDisk ? "disk" : ("large".equals(reqMode) || "disk".equals(reqMode) ? "large" : "auto");
-                String profile = mode + "|" + wantBig + "|" + reqStartSec;
+                // El modo Dolby también se fija al crear el reproductor (salida de sonido)
+                String profile = mode + "|" + wantBig + "|" + reqStartSec + "|" + reqDolby;
                 // Con archivo temporal el reproductor se recrea siempre: el lector del vídeo anterior no debe
                 // seguir vivo leyendo de un búfer que se va a borrar
                 if (player != null && (!profile.equals(activeLoadProfile) || diskBuffer != null)) {
@@ -601,6 +602,7 @@ public class ExoPlayerPlugin extends Plugin {
                 releaseDiskBuffer();
                 bufferMode = mode;
                 startBufferSec = reqStartSec;
+                dolbyAudioMode = reqDolby;
                 if (player == null) {
                     initExoPlayer(wantBig);
                     activeLoadProfile = profile;
@@ -779,10 +781,7 @@ public class ExoPlayerPlugin extends Plugin {
      * Inicializa ExoPlayer con LoadControl optimizado, aceleración por hardware
      * y listeners analíticos de tiempo de respuesta.
      */
-    // Colchón de la salida de sonido (ver initExoPlayer). Por defecto Media3 usa 500 ms.
-    private static final int AUDIO_BUFFER_MIN_US = 1_000_000;
-    private static final int AUDIO_BUFFER_TARGET_US = 1_500_000;
-    private static final int AUDIO_BUFFER_MAX_US = 2_000_000;
+    // Colchón de la salida de sonido y modo Dolby/DTS: ver AudioOutputConfig.java (v0.9.91)
 
     private void initExoPlayer(boolean bigFile) {
         bigBufferActive = bigFile;
@@ -852,18 +851,11 @@ public class ExoPlayerPlugin extends Plugin {
         //  - el decodificador de vídeo trabaja en su propio hilo (modo asíncrono de MediaCodec; Media3 solo
         //    lo activa por defecto desde Android 12 y la MiTV va con Android 11). Antes cada fotograma
         //    esperaba al decodificador dentro del mismo hilo que alimenta el sonido.
+        final String sinkDolbyMode = dolbyAudioMode;
         DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(getContext()) {
             @Override
             protected AudioSink buildAudioSink(Context context, boolean enableFloatOutput, boolean enableAudioOutputPlaybackParams) {
-                return new DefaultAudioSink.Builder(context)
-                        .setEnableFloatOutput(enableFloatOutput)
-                        .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
-                        .setAudioTrackBufferSizeProvider(new DefaultAudioTrackBufferSizeProvider.Builder()
-                                .setMinPcmBufferDurationUs(AUDIO_BUFFER_MIN_US)
-                                .setTargetPcmBufferDurationUs(AUDIO_BUFFER_TARGET_US)
-                                .setMaxPcmBufferDurationUs(AUDIO_BUFFER_MAX_US)
-                                .build())
-                        .build();
+                return AudioOutputConfig.buildSink(context, enableFloatOutput, enableAudioOutputPlaybackParams, sinkDolbyMode);
             }
         }
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
@@ -946,6 +938,18 @@ public class ExoPlayerPlugin extends Plugin {
                 JSObject ev = new JSObject();
                 ev.put("type", "audioDecoder");
                 ev.put("decoder", decoderName);
+                notifyListeners("onPerformanceMetric", ev);
+            }
+
+            // v0.9.91: ¿el Dolby/DTS sale sin decodificar (passthrough) o como PCM? (tirones con AC3)
+            @Override
+            public void onAudioTrackInitialized(EventTime eventTime, AudioSink.AudioTrackConfig audioTrackConfig) {
+                JSObject ev = new JSObject();
+                ev.put("type", "audioOutput");
+                ev.put("passthrough", AudioOutputConfig.isPassthrough(audioTrackConfig.encoding));
+                ev.put("encodingName", AudioOutputConfig.encodingName(audioTrackConfig.encoding));
+                ev.put("sampleRate", audioTrackConfig.sampleRate);
+                ev.put("dolbyMode", sinkDolbyMode);
                 notifyListeners("onPerformanceMetric", ev);
             }
 
