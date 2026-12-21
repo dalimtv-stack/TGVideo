@@ -661,6 +661,59 @@ export function resolveMoveTarget(move, titles) {
   return byName[0];
 }
 
+/**
+ * v0.9.95: índice de series para resolver muchas reubicaciones seguidas. resolveMoveTarget() recorre
+ * y normaliza (NFD) los nombres de TODAS las series en cada llamada; applySeriesMoves la llamaba una
+ * vez por episodio movido, así que con cientos de reubicaciones y ~500 series eran cientos de miles
+ * de normalizaciones al abrir un perfil (varios segundos en una tele). El índice da el MISMO
+ * resultado que resolveMoveTarget (mismo orden de prioridad y «el primero de la lista gana»).
+ */
+function createMoveTargetIndex(titles) {
+  const idx = { byTmdb: new Map(), byId: new Map(), byName: new Map() };
+  for (const t of titles) addToMoveTargetIndex(idx, t);
+  return idx;
+}
+
+function addToMoveTargetIndex(idx, t) {
+  if (!t || t.tipo !== "serie") return;
+  const tmdb = seriesTmdbOf(t);
+  if (tmdb && !idx.byTmdb.has(tmdb)) idx.byTmdb.set(tmdb, t);
+  const ids = [t.id, ...(Array.isArray(t.aliasIds) ? t.aliasIds : [])];
+  for (const id of ids) {
+    if (id == null || id === "") continue;
+    const k = String(id);
+    if (!idx.byId.has(k)) idx.byId.set(k, t);
+  }
+  const names = new Set([normSeriesName(t.nombre), normSeriesName(t.metadata?.name || t.metadata?.title)]);
+  for (const n of names) {
+    if (!n) continue;
+    const list = idx.byName.get(n);
+    if (list) list.push(t); else idx.byName.set(n, [t]);
+  }
+}
+
+function resolveMoveTargetIndexed(move, idx) {
+  if (!move) return null;
+  if (move.targetTmdbId) {
+    const hit = idx.byTmdb.get(String(move.targetTmdbId));
+    if (hit) return hit;
+  }
+  if (move.targetTitleId) {
+    const hit = idx.byId.get(String(move.targetTitleId));
+    if (hit) return hit;
+  }
+  if (move.targetTmdbId) return null;
+  const name = normSeriesName(move.targetTitleName || move.targetSeriesName);
+  if (!name) return null;
+  const byName = idx.byName.get(name);
+  if (!byName?.length) return null;
+  if (move.targetYear) {
+    const y = byName.find(t => seriesYearOf(t) === String(move.targetYear));
+    if (y) return y;
+  }
+  return byName[0];
+}
+
 function hasMoveTarget(move) {
   return Boolean(move && (move.targetTmdbId || move.targetTitleId || move.targetTitleName));
 }
@@ -748,8 +801,9 @@ export function applySeriesMoves(titles) {
   if (!moved.length) return titles;
 
   const touched = new Set();
+  const index = createMoveTargetIndex(titles);
   for (const { f, move, from } of moved) {
-    let target = resolveMoveTarget(move, titles);
+    let target = resolveMoveTargetIndexed(move, index);
     if (target === from) {
       applyMoveNumbers(f, move);
       continue;
@@ -770,6 +824,7 @@ export function applySeriesMoves(titles) {
         ultimoMensajeFecha: f.date || 0,
       };
       titles.push(target);
+      addToMoveTargetIndex(index, target);
     }
     from.archivos = from.archivos.filter(x => !sameFileRef(x, f));
     applyMoveNumbers(f, move);
