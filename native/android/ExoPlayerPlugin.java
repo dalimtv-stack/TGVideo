@@ -895,6 +895,10 @@ public class ExoPlayerPlugin extends Plugin {
             public void onVideoInputFormatChanged(EventTime eventTime, Format format, DecoderReuseEvaluation reuse) {
                 final float fps = format.frameRate;
                 final int w = format.width, h = format.height;
+                if (fps <= 1f && player != null) { // v0.9.94: el archivo no dice sus fps (MKV): se miden
+                    displayMatcher.estimateFps(player, getActivity(), w, h, matchFrameRate, ev -> notifyListeners("onPerformanceMetric", ev));
+                    return;
+                }
                 getActivity().runOnUiThread(() -> {
                     JSObject ev = displayMatcher.apply(getActivity(), fps, w, h, matchFrameRate);
                     if (ev != null) notifyListeners("onPerformanceMetric", ev);

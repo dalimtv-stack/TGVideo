@@ -2,11 +2,19 @@ package com.tgvideo.app;
 
 import android.app.Activity;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
 import android.view.Display;
 import android.view.Window;
 import android.view.WindowManager;
 
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.video.VideoFrameMetadataListener;
+
 import com.getcapacitor.JSObject;
+
+import java.util.Arrays;
 
 /**
  * v0.9.93 — Ajusta la frecuencia de la pantalla (Hz) a la del vídeo, como Kodi o Stremio con
@@ -22,13 +30,26 @@ import com.getcapacitor.JSObject;
  * Al cerrar el vídeo se devuelve la pantalla a su modo normal.
  *
  * Todo se llama desde el hilo principal (UI).
+ *
+ * v0.9.94: muchos MKV no guardan sus fps en la cabecera (ExoPlayer los da como «desconocidos») y entonces
+ * no se hacía nada ni salía nada en el log. Ahora se miden con las marcas de tiempo de los primeros
+ * fotogramas (ver estimateFps) y se aplica lo mismo con el valor medido.
  */
 final class DisplayModeMatcher {
     // 23,976 frente a 24 es un 0,1 %: se acepta, pero se prefiere el exacto
     private static final float MAX_ERROR = 0.0015f;
 
+    private static final String TAG = "TGVideoDisplayMode";
+    private static final int EST_FRAMES = 96;                 // unos 4 s de vídeo a 24 fps
+    // Frecuencias habituales: el valor medido se ajusta a la más cercana si está a menos del 0,05 %
+    private static final float[] STANDARD_FPS = {23.976f, 24f, 25f, 29.97f, 30f, 47.952f, 48f, 50f, 59.94f, 60f};
+
     private boolean changed = false;
     private float lastFps = -1f;
+
+    interface Sink { void emit(JSObject ev); }
+    private VideoFrameMetadataListener estimator;
+    private ExoPlayer estimatorPlayer;
 
     /**
      * Revisa el vídeo que empieza. Devuelve el evento para el log (o null si no hay nada nuevo que contar).
@@ -84,9 +105,88 @@ final class DisplayModeMatcher {
         return ev;
     }
 
+    /**
+     * El archivo no dice sus fps: se miden con las marcas de tiempo de los primeros EST_FRAMES fotogramas
+     * (la mediana de la separación entre ellos, para que un salto no la estropee) y se llama a apply().
+     * Llamar desde el hilo principal; el resultado llega por sink, también en el hilo principal.
+     */
+    void estimateFps(ExoPlayer player, Activity activity, int width, int height, boolean enabled, Sink sink) {
+        if (player == null || activity == null || Build.VERSION.SDK_INT < 23) return;
+        stopEstimate();
+        final long[] pts = new long[EST_FRAMES];
+        final int[] count = {0};
+        final Handler main = new Handler(Looper.getMainLooper());
+        final VideoFrameMetadataListener[] self = new VideoFrameMetadataListener[1];
+        self[0] = (presentationTimeUs, releaseTimeNs, format, mediaFormat) -> {
+            // Hilo de reproducción de ExoPlayer: solo se apuntan las marcas
+            if (count[0] >= EST_FRAMES) return;
+            pts[count[0]++] = presentationTimeUs;
+            if (count[0] == EST_FRAMES) main.post(() -> {
+                if (estimator != self[0]) return; // vídeo cerrado o cambiado entretanto
+                stopEstimate();
+                float fps = fpsFrom(pts);
+                if (fps <= 1f) { Log.w(TAG, "No se pudieron medir los fps del vídeo"); return; }
+                JSObject ev = apply(activity, fps, width, height, enabled);
+                if (ev != null) {
+                    ev.put("estimated", true);
+                    sink.emit(ev);
+                }
+            });
+        };
+        estimator = self[0];
+        estimatorPlayer = player;
+        try {
+            player.setVideoFrameMetadataListener(estimator);
+        } catch (Exception e) {
+            estimator = null;
+            estimatorPlayer = null;
+        }
+    }
+
+    private void stopEstimate() {
+        ExoPlayer p = estimatorPlayer;
+        VideoFrameMetadataListener l = estimator;
+        estimator = null;
+        estimatorPlayer = null;
+        if (p != null && l != null) {
+            try { p.clearVideoFrameMetadataListener(l); } catch (Exception ignored) {}
+        }
+    }
+
+    /** fps a partir de las marcas de tiempo (µs) de fotogramas seguidos; -1 si no salen cuentas. */
+    static float fpsFrom(long[] pts) {
+        long[] d = new long[pts.length - 1];
+        int n = 0;
+        for (int i = 1; i < pts.length; i++) {
+            long dt = pts[i] - pts[i - 1];
+            if (dt > 2000 && dt < 200000) d[n++] = dt; // entre 5 y 500 fps; fuera: saltos o repetidos
+        }
+        if (n < EST_FRAMES / 2) return -1f;
+        Arrays.sort(d, 0, n);
+        long median = d[n / 2];
+        // Media de los cercanos a la mediana: las marcas vienen redondeadas a µs (41708/41709 a 23,976 fps)
+        long sum = 0;
+        int m = 0;
+        for (int i = 0; i < n; i++) {
+            if (Math.abs(d[i] - median) * 20 <= median) { sum += d[i]; m++; }
+        }
+        if (m == 0) return -1f;
+        float fps = 1_000_000f * m / sum;
+        // La más cercana de las habituales, si está a menos del 0,05 % (24 y 23,976 se distinguen: 0,1 %)
+        float best = fps, bestErr = 0.0005f;
+        for (float std : STANDARD_FPS) {
+            float err = Math.abs(fps - std) / std;
+            if (err < bestErr) { best = std; bestErr = err; }
+        }
+        return best;
+    }
+
     /** Devuelve la pantalla a su modo normal (al cerrar el vídeo). */
     void restore(Activity activity) {
         lastFps = -1f;
+        // El reproductor ya está liberado: solo se olvida la medición en curso
+        estimator = null;
+        estimatorPlayer = null;
         if (!changed || activity == null || Build.VERSION.SDK_INT < 23) return;
         changed = false;
         try {

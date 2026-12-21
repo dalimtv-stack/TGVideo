@@ -57,7 +57,46 @@ public class LocalStreamServer {
     private int port = 0;
     private final RangeListener listener;
     private final Map<String, StreamMeta> streams = new ConcurrentHashMap<>();
-    private final Map<String, CompletableFuture<byte[]>> pendingChunks = new ConcurrentHashMap<>();
+    private final Map<String, CompletableFuture<Chunk>> pendingChunks = new ConcurrentHashMap<>();
+
+    /**
+     * v0.9.94 — Trozo recibido de la capa web: los datos y cuántos bytes valen (el array puede ser mayor).
+     *
+     * Medido el 21/12 en la MiTV con un vídeo de ~15 Mbps: a 2 MB/s de descarga el recolector de basura de
+     * Java saltaba 4-6 veces cada 15 s (0,7-1,4 s en total), frente a 1-2 veces con un vídeo de 0,6 MB/s.
+     * Cada trozo de 512 KB era un array nuevo (más una copia si llegaba fragmentado): unos 2 MB de basura por
+     * segundo. Ahora los arrays de 512 KB se reutilizan (ver takeBuffer/release).
+     */
+    static final class Chunk {
+        final byte[] data;
+        final int len;
+        final boolean pooled;
+        Chunk(byte[] data, int len, boolean pooled) { this.data = data; this.len = len; this.pooled = pooled; }
+    }
+    private static final Chunk EMPTY = new Chunk(new byte[0], 0, false);
+
+    // Arrays de 512 KB reutilizables (como mucho POOL_MAX guardados: 4 MB)
+    private static final int POOL_BUF_BYTES = 512 * 1024;
+    private static final int POOL_MAX = 8;
+    private final java.util.ArrayDeque<byte[]> bufPool = new java.util.ArrayDeque<>();
+
+    /** Array para un trozo de n bytes: del almacén si cabe en 512 KB, si no uno nuevo del tamaño justo. */
+    private byte[] takeBuffer(int n) {
+        if (n > POOL_BUF_BYTES) return new byte[n];
+        synchronized (bufPool) {
+            byte[] b = bufPool.pollFirst();
+            if (b != null) return b;
+        }
+        return new byte[POOL_BUF_BYTES];
+    }
+
+    /** Devuelve el array de un trozo ya entregado a ExoPlayer para reutilizarlo. */
+    private void release(Chunk c) {
+        if (c == null || !c.pooled || c.data.length != POOL_BUF_BYTES) return;
+        synchronized (bufPool) {
+            if (bufPool.size() < POOL_MAX) bufPool.addFirst(c.data);
+        }
+    }
     /*
      * Hilos SIN límite fijo (se reciclan y mueren a los 60 s sin uso). Antes había 12 fijos y los
      * compartían las conexiones de ExoPlayer y los POST /chunk que les entregan los datos: cuando
@@ -105,9 +144,9 @@ public class LocalStreamServer {
         final String requestId;
         final long start;
         final long end;
-        final CompletableFuture<byte[]> future;
+        final CompletableFuture<Chunk> future;
 
-        BlockRequest(String requestId, long start, long end, CompletableFuture<byte[]> future) {
+        BlockRequest(String requestId, long start, long end, CompletableFuture<Chunk> future) {
             this.requestId = requestId;
             this.start = start;
             this.end = end;
@@ -117,14 +156,14 @@ public class LocalStreamServer {
 
     private BlockRequest requestBlock(String streamId, long start, long end) {
         String reqId = UUID.randomUUID().toString();
-        CompletableFuture<byte[]> future = new CompletableFuture<>();
+        CompletableFuture<Chunk> future = new CompletableFuture<>();
         pendingChunks.put(reqId, future);
         if (listener != null) listener.onNeedRange(streamId, start, end, reqId);
         return new BlockRequest(reqId, start, end, future);
     }
 
     /** Marca de "ExoPlayer ya no está": se distingue de un bloque fallido para no reintentarlo. */
-    private static final byte[] GONE = new byte[0];
+    private static final Chunk GONE = new Chunk(new byte[0], 0, false);
 
     /**
      * Espera el bloque en tramos cortos comprobando entre medias si ExoPlayer ha cerrado la conexión
@@ -132,7 +171,7 @@ public class LocalStreamServer {
      * pedía otro bloque más de la posición vieja: la descarga anticipada se iba a esa zona y la nueva
      * posición se quedaba sin datos.
      */
-    private byte[] awaitBlock(BlockRequest br, Socket socket, InputStream in) {
+    private Chunk awaitBlock(BlockRequest br, Socket socket, InputStream in) {
         long deadline = System.currentTimeMillis() + BLOCK_WAIT_MS;
         while (running) {
             try {
@@ -222,24 +261,26 @@ public class LocalStreamServer {
     }
 
     public void putChunk(String requestId, byte[] data) {
-        if (requestId == null) return;
-        CompletableFuture<byte[]> future = pendingChunks.remove(requestId);
-        if (future != null) {
-            future.complete(data != null ? data : new byte[0]);
-        }
+        putChunk(requestId, data != null ? new Chunk(data, data.length, false) : EMPTY);
+    }
+
+    private void putChunk(String requestId, Chunk chunk) {
+        if (requestId == null) { release(chunk); return; }
+        CompletableFuture<Chunk> future = pendingChunks.remove(requestId);
+        if (future == null || !future.complete(chunk != null ? chunk : EMPTY)) release(chunk); // nadie lo espera ya
     }
 
     public void failChunk(String requestId) {
         if (requestId == null) return;
-        CompletableFuture<byte[]> future = pendingChunks.remove(requestId);
+        CompletableFuture<Chunk> future = pendingChunks.remove(requestId);
         if (future != null) {
-            future.complete(new byte[0]);
+            future.complete(EMPTY);
         }
     }
 
     public void cleanPending() {
-        for (CompletableFuture<byte[]> f : pendingChunks.values()) {
-            try { f.complete(new byte[0]); } catch (Exception ignored) {}
+        for (CompletableFuture<Chunk> f : pendingChunks.values()) {
+            try { f.complete(EMPTY); } catch (Exception ignored) {}
         }
         pendingChunks.clear();
     }
@@ -482,15 +523,15 @@ public class LocalStreamServer {
                     BlockRequest br = queue.poll();
                     if (br == null) break;
 
-                    byte[] data = awaitBlock(br, socket, in);
+                    Chunk data = awaitBlock(br, socket, in);
                     // Bloque fallido con ExoPlayer aún conectado: se vuelve a pedir (la capa JS ya
                     // ha reintentado cada trozo; aquí se insiste un par de veces más antes de cortar)
-                    for (int attempt = 2; data != GONE && (data == null || data.length == 0)
+                    for (int attempt = 2; data != GONE && (data == null || data.len == 0)
                             && attempt <= BLOCK_ATTEMPTS && running; attempt++) {
                         data = awaitBlock(requestBlock(streamId, br.start, br.end), socket, in);
                     }
                     if (data == GONE) break;
-                    if (data == null || data.length == 0) {
+                    if (data == null || data.len == 0) {
                         if (!headerSent) {
                             String resp = "HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                             out.write(resp.getBytes(StandardCharsets.ISO_8859_1));
@@ -504,15 +545,21 @@ public class LocalStreamServer {
                         headerSent = true;
                     }
                     int expected = (int) (br.end - br.start + 1);
-                    out.write(data, 0, Math.min(data.length, expected));
-                    out.flush();
-                    if (data.length < expected) break; // bloque incompleto: se corta y ExoPlayer reintenta
+                    int got = data.len;
+                    try {
+                        out.write(data.data, 0, Math.min(got, expected));
+                        out.flush();
+                    } finally {
+                        release(data); // ya escrito: el array vuelve al almacén
+                    }
+                    if (got < expected) break; // bloque incompleto: se corta y ExoPlayer reintenta
                 }
             } finally {
                 // ExoPlayer cerró la conexión (salto/parada) o terminó: se descartan los bloques pendientes
                 for (BlockRequest br : queue) {
-                    CompletableFuture<byte[]> f = pendingChunks.remove(br.requestId);
-                    if (f != null) f.complete(new byte[0]);
+                    CompletableFuture<Chunk> f = pendingChunks.remove(br.requestId);
+                    if (f != null) f.complete(EMPTY);
+                    else if (br.future.isDone()) release(br.future.getNow(null)); // llegó pero ya no se escribirá
                 }
                 try { socket.close(); } catch (Exception ignored) {}
             }
@@ -550,6 +597,7 @@ public class LocalStreamServer {
             String pendingId = null;
             int msgOpcode = -1;
             byte[] msgBuf = null;
+            boolean msgPooled = false;
             int msgLen = 0;
             byte[] mask = new byte[4];
 
@@ -588,7 +636,9 @@ public class LocalStreamServer {
                 if (opcode != 0) {
                     // Primer fragmento (o mensaje completo, lo normal): array del tamaño justo
                     msgOpcode = opcode;
-                    msgBuf = new byte[n];
+                    // v0.9.94: los datos de vídeo (binario) van a un array reutilizable de 512 KB
+                    msgPooled = opcode == 0x2 && n <= POOL_BUF_BYTES;
+                    msgBuf = msgPooled ? takeBuffer(n) : new byte[n];
                     msgLen = 0;
                 } else {
                     if (msgBuf == null) break; // continuación sin mensaje empezado: protocolo roto
@@ -598,6 +648,7 @@ public class LocalStreamServer {
                         // Crecer al doble para no copiar el mensaje entero en cada fragmento
                         int cap = Math.min(MAX_CHUNK_BODY_BYTES, Math.max(need, msgBuf.length * 2));
                         msgBuf = Arrays.copyOf(msgBuf, cap);
+                        msgPooled = false; // el array del almacén se queda atrás (lo recoge el recolector)
                     }
                 }
                 readFully(in, msgBuf, msgLen, n);
@@ -605,11 +656,14 @@ public class LocalStreamServer {
                 msgLen += n;
                 if (!fin) continue;
 
-                byte[] msg = msgBuf.length == msgLen ? msgBuf : Arrays.copyOf(msgBuf, msgLen);
+                byte[] msg = msgBuf;
+                int msgSize = msgLen;
+                boolean pooled = msgPooled;
                 msgBuf = null;
                 msgLen = 0;
+                msgPooled = false;
                 if (msgOpcode == 0x1) {
-                    String text = new String(msg, StandardCharsets.UTF_8);
+                    String text = new String(msg, 0, msgSize, StandardCharsets.UTF_8);
                     if (text.startsWith("C:")) {
                         pendingId = text.substring(2);
                     } else if (text.startsWith("E:")) {
@@ -617,9 +671,12 @@ public class LocalStreamServer {
                         pendingId = null;
                     }
                 } else if (msgOpcode == 0x2) {
+                    Chunk chunk = new Chunk(msg, msgSize, pooled);
                     if (pendingId != null) {
-                        putChunk(pendingId, msg);
+                        putChunk(pendingId, chunk);
                         pendingId = null;
+                    } else {
+                        release(chunk);
                     }
                 }
             }

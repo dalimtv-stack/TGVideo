@@ -757,7 +757,7 @@ export async function playExoPlayer(opts) {
           : ev.matchesAlready ? 'ya coincide'
           : ev.enabled ? `sin cambio (${ev.reason || 'no hace falta'})`
           : 'ajuste desactivado';
-        const msg = `[exoplayer] Vídeo ${ev.width}x${ev.height} a ${ev.fps} fps · pantalla a ${ev.refreshBefore} Hz → ${what} · modos: ${ev.modes || '?'}`;
+        const msg = `[exoplayer] Vídeo ${ev.width}x${ev.height} a ${ev.fps} fps${ev.estimated ? ' (medidos)' : ''} · pantalla a ${ev.refreshBefore} Hz → ${what} · modos: ${ev.modes || '?'}`;
         if (!ev.matchesAlready && !ev.switched) console.warn(msg); else console.info(msg);
       } else if (ev?.type === 'audioOutput') {
         // v0.9.91: si el Dolby/DTS sale sin decodificar (passthrough) o como PCM, para diagnosticar tirones

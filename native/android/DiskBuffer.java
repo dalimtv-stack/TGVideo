@@ -128,6 +128,7 @@ final class DiskBuffer {
     private volatile int fastAheadSec = FAST_AHEAD_SEC;
     private volatile long nextPacedAt = 0;      // turno del siguiente bloque a ritmo
     private int blocksSinceSpaceCheck = 0;  // solo el hilo de descarga
+    private final byte[] ioBuf = new byte[64 * 1024]; // v0.9.94: uno para todo el vídeo (antes, uno nuevo por petición)
     private Thread thread;
 
     DiskBuffer(Context ctx, Uri uri, long totalSize, long maxBytes) {
@@ -381,7 +382,7 @@ final class DiskBuffer {
         runLast = last;
         downloading = true;
         int done = 0;
-        byte[] buf = new byte[64 * 1024];
+        byte[] buf = ioBuf;
         try {
             int code = c.getResponseCode();
             if (code != 206 && code != 200) throw new IOException("HTTP " + code);
@@ -503,12 +504,27 @@ final class DiskBuffer {
     // ---------------- Lector para ExoPlayer ----------------
 
     /** DataSource que sirve el vídeo desde los bloques guardados, esperando a que el hilo de descarga los traiga. */
+    /**
+     * v0.9.94 — Lectura con búfer propio. ExoPlayer pide muchas lecturas pequeñas (cabeceras de cada
+     * fotograma en MKV/MP4) y antes cada una era un seek + read al archivo: miles de llamadas al sistema por
+     * segundo. Con un vídeo de ~15 Mbps en la MiTV (21/12) ExoPlayer no conseguía llenar su memoria por
+     * delante (2-7 s de 20 posibles) aunque había 200 MB ya en disco, y en cuanto la tele iba justa de memoria
+     * o de procesador se quedaba sin datos: cortes de 1,4-2 s y audio sin alimentar. Ahora se lee del archivo
+     * en tramos de 256 KB a un array que se reutiliza, y solo se hace seek cuando la posición salta.
+     */
+    private static final int READ_BUF_BYTES = 256 * 1024;
+
     private final class Reader implements DataSource {
         private long pos;
         private long remaining;
         private boolean opened;
         private int fileBlock = -1;
+        private long filePos = -1;              // posición dentro del archivo del bloque (-1 = desconocida)
         @Nullable private RandomAccessFile file;
+        @Nullable private byte[] rbuf;          // se crea en la primera lectura y se reutiliza
+        private int rbufBlock = -1;
+        private long rbufFrom;                  // posición (dentro del bloque) del primer byte del búfer
+        private int rbufLen;
 
         @Override public void addTransferListener(TransferListener transferListener) { /* sin medidor de ancho de banda */ }
 
@@ -519,6 +535,7 @@ final class DiskBuffer {
             if (pos > totalSize) throw new IOException("Posición fuera del archivo");
             remaining = dataSpec.length != C.LENGTH_UNSET ? Math.min(dataSpec.length, totalSize - pos) : totalSize - pos;
             readerPos = pos;
+            rbufBlock = -1;
             if (pos < totalSize && !isHave(blockOf(pos))) {
                 demandPos = pos;
                 // Salto: lo que se estaba bajando ya no hace falta ahora; se corta para atender esto
@@ -536,16 +553,35 @@ final class DiskBuffer {
             if (remaining <= 0) return C.RESULT_END_OF_INPUT;
             while (true) {
                 int b = blockOf(pos);
-                if (fileBlock != b || file == null) openBlock(b);
                 long inBlock = pos - blockStart(b);
-                int toRead = (int) Math.min(Math.min(length, remaining), blockLen(b) - inBlock);
+                int want = (int) Math.min(Math.min(length, remaining), blockLen(b) - inBlock);
+                // 1. Lo pedido ya está en el búfer propio: sin tocar el archivo
+                if (rbufBlock == b && inBlock >= rbufFrom && inBlock < rbufFrom + rbufLen) {
+                    int n = (int) Math.min(want, rbufFrom + rbufLen - inBlock);
+                    System.arraycopy(rbuf, (int) (inBlock - rbufFrom), buffer, offset, n);
+                    pos += n;
+                    remaining -= n;
+                    readerPos = pos;
+                    return n;
+                }
+                if (fileBlock != b || file == null) openBlock(b);
+                boolean direct = want >= READ_BUF_BYTES; // lecturas grandes: directas al array de ExoPlayer
+                if (!direct && rbuf == null) rbuf = new byte[READ_BUF_BYTES];
+                int toRead = direct ? want : (int) Math.min(READ_BUF_BYTES, blockLen(b) - inBlock);
                 int n;
                 try {
-                    file.seek(inBlock);
-                    n = file.read(buffer, offset, toRead);
+                    if (filePos != inBlock) file.seek(inBlock);
+                    n = file.read(direct ? buffer : rbuf, direct ? offset : 0, toRead);
                 } catch (IOException e) {
                     closeFile();
                     throw e;
+                }
+                filePos = n > 0 ? inBlock + n : -1;
+                if (n > 0 && !direct) {
+                    rbufBlock = b;
+                    rbufFrom = inBlock;
+                    rbufLen = n;
+                    continue; // se sirve desde el búfer en la siguiente vuelta
                 }
                 if (n <= 0) {
                     // El archivo del bloque se borró o quedó corto (no debería pasar): se vuelve a pedir
@@ -571,6 +607,7 @@ final class DiskBuffer {
                     try {
                         file = new RandomAccessFile(new File(dir, "b" + b), "r");
                         fileBlock = b;
+                        filePos = 0;
                         if (demandPos >= 0 && blockOf(demandPos) == b) demandPos = -1;
                         return;
                     } catch (IOException e) {
@@ -593,6 +630,8 @@ final class DiskBuffer {
             RandomAccessFile f = file;
             file = null;
             fileBlock = -1;
+            filePos = -1;
+            rbufBlock = -1;
             if (f != null) { try { f.close(); } catch (IOException ignored) {} }
         }
 
